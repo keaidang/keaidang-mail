@@ -215,9 +215,9 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusNotFound, "domain not found")
 		return
 	}
-	localPart := normalizeLocalPart(req.LocalPart)
-	if localPart == "" {
-		badRequest(w, errors.New("localPart is required"))
+	localPart, err := validateAdminLocalPart(req.LocalPart)
+	if err != nil {
+		badRequest(w, err)
 		return
 	}
 	address := localPart + "@" + domain.Name
@@ -243,7 +243,7 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 	}
 	// Same rationale as the admin panel: an API caller with mailbox-write scope is
 	// trusted to exceed a user's quota, but the creation is still counted.
-	mailboxID, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, req.DomainID, localPart, displayName, string(passwordHash), req.QuotaMB, "active", nil)
+	mailboxID, err := a.createMailboxWithPasswordHashTxExact(r.Context(), tx, userID, req.DomainID, localPart, displayName, string(passwordHash), req.QuotaMB, "active", nil)
 	if err != nil {
 		badRequest(w, err)
 		return

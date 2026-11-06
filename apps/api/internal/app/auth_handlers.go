@@ -262,7 +262,16 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 			mailboxDomainID = ""
 		}
 		if mailboxDomainID != "" {
-			mailboxLocalPart = strings.SplitN(email, "@", 2)[0]
+			// Self-registration creates the mailbox from the address local part.
+			// Admin-created accounts may use the RFC 5322 set, but self-service
+			// prefixes stay on the narrower allow-list, so reject rather than
+			// silently creating a different address.
+			cleaned, err := requireCleanLocalPart(strings.SplitN(email, "@", 2)[0])
+			if err != nil {
+				badRequest(w, err)
+				return
+			}
+			mailboxLocalPart = cleaned
 		}
 	}
 	if mailboxDomainID != "" && mailboxLocalPart != "" {

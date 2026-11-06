@@ -69,12 +69,12 @@ func TestValidatePasswordLengthBounds(t *testing.T) {
 // TestRequireCleanLocalPartRejectsRewrites covers L5: normalizeLocalPart used to strip
 // disallowed characters silently, creating an address the user never asked for.
 func TestRequireCleanLocalPartRejectsRewrites(t *testing.T) {
-	for _, item := range []string{"a/b", "a b", "a@b", "user!", ".leading", "trailing.", strings.Repeat("x", 65), "", "   "} {
+	for _, item := range []string{"a/b", "a b", "a@b", "user!", ".leading", "trailing.", "a+b", "a..b", strings.Repeat("x", 65), "", "   "} {
 		if got, err := requireCleanLocalPart(item); err == nil {
 			t.Errorf("requireCleanLocalPart(%q) = %q, want an error", item, got)
 		}
 	}
-	for _, item := range []string{"alice", "Alice", "a.b_c+d-e", "user123"} {
+	for _, item := range []string{"alice", "Alice", "a.b_c-d-e", "user123"} {
 		got, err := requireCleanLocalPart(item)
 		if err != nil {
 			t.Errorf("requireCleanLocalPart(%q) failed: %v", item, err)
@@ -86,8 +86,173 @@ func TestRequireCleanLocalPartRejectsRewrites(t *testing.T) {
 	}
 }
 
-// TestRecipientCapRejectsOversizedSend covers M6: one message could carry unlimited
-// recipients while consuming a single unit of the send quota.
+// TestValidateAdminLocalPartAcceptsRFC5322Specials locks the wider character
+// set used by administrator-created mailboxes. "+" stays reserved because
+// Dovecot's recipient_delimiter is "+" and LMTP removes the detail before the
+// userdb lookup, so a literal "a+b" mailbox could never receive mail.
+func TestValidateAdminLocalPartAcceptsRFC5322Specials(t *testing.T) {
+	valid := []string{
+		"alice",
+		"Alice",
+		"o'brien",
+		"a!b#c$d%e&f'g*h",
+		"a*b-c_d",
+		"a/b=c?d^e`f{g|h}i~j",
+		"first.last",
+		"a%b",
+	}
+	for _, item := range valid {
+		got, err := validateAdminLocalPart(item)
+		if err != nil {
+			t.Errorf("validateAdminLocalPart(%q) failed: %v", item, err)
+			continue
+		}
+		if got != strings.ToLower(item) {
+			t.Errorf("validateAdminLocalPart(%q) = %q, want %q", item, got, strings.ToLower(item))
+		}
+	}
+	if got, err := validateAdminLocalPart(strings.Repeat("x", maxLocalPartBytes)); err != nil || len(got) != maxLocalPartBytes {
+		t.Errorf("64-character local part = %q, %v; want it accepted", got, err)
+	}
+	invalid := []string{
+		"", "   ", " alice", "alice ", "a b", ".alice", "alice.", "a..b",
+		"a+b", "a@b", `a"b`, "a,b", "a:b", "a<b", "a[b",
+		strings.Repeat("x", maxLocalPartBytes+1),
+	}
+	for _, item := range invalid {
+		if got, err := validateAdminLocalPart(item); err == nil {
+			t.Errorf("validateAdminLocalPart(%q) = %q, want an error", item, got)
+		}
+	}
+}
+
+func TestMaildirLocalPartKeyEncodesPathSeparators(t *testing.T) {
+	cases := map[string]string{
+		"alice":    "alice",
+		"a!b":      "a!b",
+		"a/b":      "a%2Fb",
+		"a%b":      "a%25b",
+		"a%2Fb":    "a%252Fb",
+		"a/b%c":    "a%2Fb%25c",
+		"/leading": "%2Fleading",
+	}
+	for input, want := range cases {
+		if got := maildirLocalPartKey(input); got != want {
+			t.Errorf("maildirLocalPartKey(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestNormalizeEmailPreservesRFC5322LocalPart(t *testing.T) {
+	got := normalizeEmail("O'Brien!QA/x@Example.COM")
+	want := "o'brien!qa/x@example.com"
+	if got != want {
+		t.Fatalf("normalizeEmail() = %q, want %q", got, want)
+	}
+}
+
+func TestValidRecipientAddressAcceptsRFC5322Specials(t *testing.T) {
+	for _, address := range []string{
+		"o'brien!qa/x@example.com",
+		"qa!#$%&'*-/=?^_`{|}~@example.com",
+	} {
+		if !validRecipientAddress(normalizeEmail(address)) {
+			t.Errorf("validRecipientAddress(%q) = false, want true", address)
+		}
+	}
+}
+
+func TestAdminMailboxCreateKeepsRFC5322Specials(t *testing.T) {
+	a := newTestApp(t)
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	admin := &testClient{t: t, server: ts}
+	if code := admin.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
+		t.Fatalf("login code=%d", code)
+	}
+	domainID := mustDefaultDomainID(t, a)
+	var domainName string
+	if err := a.db.QueryRow(`SELECT name FROM domains WHERE id=?`, domainID).Scan(&domainName); err != nil {
+		t.Fatal(err)
+	}
+	// Upstream binds admin-created mailboxes to an existing enabled user, so the
+	// owner must exist before the mailbox can be created.
+	var owner AdminUser
+	if code := admin.do("POST", "/api/admin/users", map[string]any{
+		"email":       "rfc-owner@example.test",
+		"displayName": "RFC Owner",
+		"role":        "user",
+		"password":    "Password123!",
+		"disabled":    false,
+	}, &owner); code != http.StatusCreated {
+		t.Fatalf("create owner code=%d", code)
+	}
+	payload := map[string]any{
+		"domainId":    domainID,
+		"localPart":   "o'brien!qa/x",
+		"displayName": "RFC Mailbox",
+		"userId":      owner.ID,
+		"quotaMb":     128,
+	}
+	var mailbox Mailbox
+	if code := admin.do("POST", "/api/admin/mailboxes", payload, &mailbox); code != http.StatusCreated {
+		t.Fatalf("create special mailbox code=%d mailbox=%+v", code, mailbox)
+	}
+	if mailbox.LocalPart != "o'brien!qa/x" || mailbox.Address != "o'brien!qa/x@"+domainName {
+		t.Fatalf("mailbox=%+v", mailbox)
+	}
+	var stored string
+	if err := a.db.QueryRow(`SELECT local_part FROM mailboxes WHERE id=?`, mailbox.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != "o'brien!qa/x" {
+		t.Fatalf("stored local_part=%q", stored)
+	}
+	payload["localPart"] = "a+b"
+	if code := admin.do("POST", "/api/admin/mailboxes", payload, &map[string]any{}); code != http.StatusBadRequest {
+		t.Fatalf("plus-addressed mailbox create code=%d, want 400", code)
+	}
+}
+
+// TestOpenAPIMailboxCreateKeepsRFC5322Specials exercises the API-token path,
+// which uses the same validator but a different transaction and owner-resolution
+// flow from the admin panel.
+func TestOpenAPIMailboxCreateKeepsRFC5322Specials(t *testing.T) {
+	a := newTestApp(t)
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	admin := &testClient{t: t, server: ts}
+	if code := admin.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
+		t.Fatalf("login code=%d", code)
+	}
+	domainID := mustDefaultDomainID(t, a)
+	var domainName string
+	if err := a.db.QueryRow(`SELECT name FROM domains WHERE id=?`, domainID).Scan(&domainName); err != nil {
+		t.Fatal(err)
+	}
+	token := createTestAPITokenWithScopes(t, admin, "rfc-openapi", []string{"mailboxes:write"})
+	openAdmin := &testClient{t: t, server: ts, bearer: token}
+	payload := map[string]any{
+		"domainId":    domainID,
+		"localPart":   "open!qa/x%z",
+		"displayName": "RFC OpenAPI Mailbox",
+		"password":    "Password123!",
+		"ownerEmail":  "rfc-openapi-owner@example.test",
+		"quotaMb":     128,
+	}
+	var mailbox Mailbox
+	if code := openAdmin.do("POST", "/api/open/v1/mailboxes", payload, &mailbox); code != http.StatusCreated {
+		t.Fatalf("create special OpenAPI mailbox code=%d mailbox=%+v", code, mailbox)
+	}
+	if mailbox.LocalPart != "open!qa/x%z" || mailbox.Address != "open!qa/x%z@"+domainName {
+		t.Fatalf("mailbox=%+v", mailbox)
+	}
+	payload["localPart"] = "a+b"
+	if code := openAdmin.do("POST", "/api/open/v1/mailboxes", payload, &map[string]any{}); code != http.StatusBadRequest {
+		t.Fatalf("plus-addressed OpenAPI mailbox create code=%d, want 400", code)
+	}
+}
+
 func TestRecipientCapRejectsOversizedSend(t *testing.T) {
 	a := newTestApp(t)
 	ts := httptest.NewServer(a.Router())

@@ -381,7 +381,7 @@ Content-Type: application/json
 | Field 字段 | Required 必填 | Description 说明 |
 |-------|----------|-------------|
 | `domainId` | Yes | ID of an existing domain / 已存在域名的 ID |
-| `localPart` | Yes | Local part of the address. Normalized to lowercase; only `a-z 0-9 . _ % + -` are kept, other characters stripped / 地址本地部分。会规范化为小写，仅保留 `a-z 0-9 . _ % + -`，其余字符会被移除 |
+| `localPart` | Yes | RFC 5322 dot-atom local part. Lowercased; dots may only appear between characters; `+` is reserved as the recipient delimiter and is rejected. Invalid input returns `400` instead of being silently rewritten / RFC 5322 点原子地址前缀。会转为小写；点只能出现在字符之间；`+` 是收件人分隔符，不允许使用。非法输入返回 `400`，不会被静默改写 |
 | `password` | Yes | At least 8 characters. Used as the mailbox password / 至少 8 位，用作邮箱密码 |
 | `displayName` | No | Defaults to the mailbox address if omitted / 省略时默认使用邮箱地址 |
 | `quotaMb` | No | Mailbox quota in MB / 邮箱配额（MB） |

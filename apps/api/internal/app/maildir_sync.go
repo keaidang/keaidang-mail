@@ -272,7 +272,7 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 func (a *App) maildirScanTargets(ctx context.Context, root string, mailboxes []maildirMailbox) ([]maildirScanTarget, error) {
 	targets := make([]maildirScanTarget, 0, len(mailboxes)*2)
 	for _, mb := range mailboxes {
-		base := filepath.Join(root, mb.Domain, mb.LocalPart, "Maildir")
+		base := filepath.Join(root, mb.Domain, maildirLocalPartKey(mb.LocalPart), "Maildir")
 		if mb.Unregistered {
 			for _, sub := range []string{"new", "cur"} {
 				targets = append(targets, maildirScanTarget{Mailbox: mb, Directory: filepath.Clean(filepath.Join(base, sub))})
@@ -393,7 +393,7 @@ func (a *App) syncUnregisteredMaildir(ctx context.Context, mb maildirMailbox) (i
 }
 
 func (a *App) syncUnregisteredMaildirDetailed(ctx context.Context, mb maildirMailbox, knownFiles map[string]knownMaildirFile, seenFiles map[string]struct{}) (maildirSyncCounts, error) {
-	base := filepath.Join(strings.TrimSpace(a.cfg.MaildirRoot), mb.Domain, mb.LocalPart, "Maildir")
+	base := filepath.Join(strings.TrimSpace(a.cfg.MaildirRoot), mb.Domain, maildirLocalPartKey(mb.LocalPart), "Maildir")
 	counts := maildirSyncCounts{}
 	for _, sub := range []string{"new", "cur"} {
 		select {

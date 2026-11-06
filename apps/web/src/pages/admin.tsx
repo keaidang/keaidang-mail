@@ -4994,7 +4994,15 @@ function CreateMailboxDialog({ domains, users }: { domains: Domain[]; users: Adm
         >
           <DomainSelect domains={domains} value={domainId} onChange={setDomainId} />
           <div className="grid grid-cols-2 gap-3">
-            <Field name="localPart" label={uiText("账号")} placeholder="alice" />
+            <Field
+              name="localPart"
+              label={uiText("账号")}
+              placeholder="alice"
+              maxLength={64}
+              hint={
+                "支持 RFC 5322 特殊字符 !#$%&'*-/=?^_`{|}~；点只能出现在字符之间；+ 为系统子地址分隔符，不能使用。"
+              }
+            />
             <Field name="displayName" label={uiText("显示名")} placeholder="Alice" />
           </div>
           <SelectField
@@ -5263,14 +5271,16 @@ function SwitchRow({
 function Field({
   label,
   required = true,
+  hint,
   ...props
-}: React.InputHTMLAttributes<HTMLInputElement> & { label: string }) {
+}: React.InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
   useUiLanguage()
 
   return (
     <div className="space-y-2">
       <Label>{uiText(label)}</Label>
       <Input required={required} {...props} />
+      {hint ? <p className="text-xs text-muted-foreground">{uiText(hint)}</p> : null}
     </div>
   )
 }

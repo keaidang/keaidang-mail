@@ -258,9 +258,21 @@ func validRecipientAddress(email string) bool {
 
 var localPartRe = regexp.MustCompile(`[^a-z0-9._%+\-]`)
 
+// addressLocalPartRe is the wider RFC 5322 atext set used when normalizing an
+// existing address (login, delivery, aliases, SMTP submission). localPartRe is
+// deliberately narrower because it also governs self-service mailbox creation.
+var addressLocalPartRe = regexp.MustCompile("[^a-z0-9!#$%&'*+/=?^_`{|}~.-]")
+
 func normalizeLocalPart(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = localPartRe.ReplaceAllString(s, "")
+	s = strings.Trim(s, ".")
+	return s
+}
+
+func normalizeAddressLocalPart(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = addressLocalPartRe.ReplaceAllString(s, "")
 	s = strings.Trim(s, ".")
 	return s
 }
@@ -271,7 +283,7 @@ func normalizeEmail(s string) string {
 		return s
 	}
 	parts := strings.SplitN(s, "@", 2)
-	return normalizeLocalPart(parts[0]) + "@" + normalizeDomain(parts[1])
+	return normalizeAddressLocalPart(parts[0]) + "@" + normalizeDomain(parts[1])
 }
 
 // dedupeEmails normalizes, validates and de-duplicates recipient addresses.
@@ -449,10 +461,62 @@ func requireCleanLocalPart(value string) (string, error) {
 		return "", errors.New("邮箱前缀无效")
 	}
 	if normalized != strings.ToLower(trimmed) {
-		return "", errors.New("邮箱前缀只能包含字母、数字以及 . _ % + - ，且不能以点开头或结尾")
+		return "", errors.New("邮箱前缀只能包含字母、数字以及 . _ % - ，且不能以点开头或结尾")
 	}
-	if len(normalized) > 64 {
+	if len(normalized) > maxLocalPartBytes {
 		return "", errors.New("邮箱前缀过长")
 	}
+	if strings.Contains(normalized, "+") {
+		return "", errors.New("邮箱前缀不能包含 +（+ 是系统子地址分隔符）")
+	}
+	if strings.Contains(normalized, "..") {
+		return "", errors.New("邮箱前缀不能包含连续的 ..")
+	}
 	return normalized, nil
+}
+
+const maxLocalPartBytes = 64
+
+// adminLocalPartRe accepts RFC 5322 dot-atom syntax: atext separated by single
+// dots. Quoted local parts are intentionally unsupported because the spaces and
+// quotes they allow are handled inconsistently by MTAs and IMAP clients.
+var adminLocalPartRe = regexp.MustCompile("^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$")
+
+// validateAdminLocalPart accepts the full RFC 5322 dot-atom character set for
+// administrator-created mailboxes. Self-service paths keep using the narrower
+// requireCleanLocalPart allow-list.
+//
+// "+" is rejected even though RFC 5322 permits it: Dovecot's recipient_delimiter
+// is "+", and LMTP removes the detail before the userdb lookup, so a mailbox
+// literally named "a+b" could never receive mail.
+func validateAdminLocalPart(value string) (string, error) {
+	if strings.TrimSpace(value) != value {
+		return "", errors.New("邮箱前缀不能包含首尾空白")
+	}
+	localPart := strings.ToLower(value)
+	if localPart == "" {
+		return "", errors.New("邮箱前缀不能为空")
+	}
+	if len(localPart) > maxLocalPartBytes {
+		return "", fmt.Errorf("邮箱前缀最长 %d 个字符", maxLocalPartBytes)
+	}
+	if strings.Contains(localPart, "+") {
+		return "", errors.New("邮箱前缀不能包含 +（+ 是系统子地址分隔符）")
+	}
+	if !adminLocalPartRe.MatchString(localPart) {
+		return "", errors.New("邮箱前缀只能包含字母、数字以及 RFC 5322 特殊字符 !#$%&'*-/=?^_`{|}~，点只能出现在字符之间")
+	}
+	return localPart, nil
+}
+
+// maildirLocalPartKey maps a validated local part to its Maildir directory name.
+// "%" and "/" are percent-encoded: "/" would create nested directories and make
+// "/x" collide with "x", and encoding "/" without also encoding "%" would make
+// "a/b" and the literal local part "a%2Fb" share a Maildir.
+func maildirLocalPartKey(localPart string) string {
+	if !strings.ContainsAny(localPart, "%/") {
+		return localPart
+	}
+	localPart = strings.ReplaceAll(localPart, "%", "%25")
+	return strings.ReplaceAll(localPart, "/", "%2F")
 }

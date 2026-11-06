@@ -550,7 +550,11 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "domain not found")
 		return
 	}
-	local := normalizeLocalPart(req.LocalPart)
+	local, err := validateAdminLocalPart(req.LocalPart)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
 	address := local + "@" + domain.Name
 
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -580,7 +584,9 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 	// Administrators may deliberately exceed a user's mailbox quota, so no limit
 	// is enforced here. The creation is still counted against the user's total.
 	// Existing owners keep their password and role; new mailboxes inherit the hash.
-	mailboxID, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, req.DomainID, local, displayName, passwordHash, req.QuotaMB, "active", nil)
+	// RFC 5322 requires the administrator-supplied local part to be stored verbatim,
+	// so this uses the exact-local-part variant inside the same transaction.
+	mailboxID, err := a.createMailboxWithPasswordHashTxExact(r.Context(), tx, userID, req.DomainID, local, displayName, passwordHash, req.QuotaMB, "active", nil)
 	if err != nil {
 		badRequest(w, err)
 		return
@@ -992,7 +998,7 @@ func (a *App) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	source := normalizeEmail(req.Source)
 	if !strings.Contains(source, "@") {
-		source = normalizeLocalPart(source) + "@" + domain.Name
+		source = normalizeAddressLocalPart(source) + "@" + domain.Name
 	}
 	destination := normalizeEmail(req.Destination)
 	if source == "" || !strings.HasSuffix(source, "@"+domain.Name) || destination == "" || !strings.Contains(destination, "@") {
@@ -1041,7 +1047,7 @@ func (a *App) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	source := normalizeEmail(req.Source)
 	if !strings.Contains(source, "@") {
-		source = normalizeLocalPart(source) + "@" + domain.Name
+		source = normalizeAddressLocalPart(source) + "@" + domain.Name
 	}
 	destination := normalizeEmail(req.Destination)
 	if source == "" || !strings.HasSuffix(source, "@"+domain.Name) || destination == "" || !strings.Contains(destination, "@") {

@@ -1748,17 +1748,29 @@ func (a *App) createMailboxWithPasswordHash(ctx context.Context, userID, domainI
 	return id, nil
 }
 
-// createMailboxWithPasswordHashTx is the single funnel every mailbox creation
-// goes through, which is why the lifetime counter is incremented here rather
-// than at the call sites.
+// createMailboxWithPasswordHashTx normalizes the local part and forwards to
+// insertMailboxTx. Every non-administrator creation path uses this function.
+func (a *App) createMailboxWithPasswordHashTx(ctx context.Context, tx *sql.Tx, userID, domainID, localPart, displayName, passwordHash string, quotaMB int, status string, enforceQuotaFor *User) (string, error) {
+	return a.insertMailboxTx(ctx, tx, userID, domainID, normalizeLocalPart(localPart), displayName, passwordHash, quotaMB, status, enforceQuotaFor)
+}
+
+// createMailboxWithPasswordHashTxExact is the administrator-input variant. The
+// caller must already have run validateAdminLocalPart: normalizing here would
+// silently strip the RFC 5322 special characters the administrator asked for.
+func (a *App) createMailboxWithPasswordHashTxExact(ctx context.Context, tx *sql.Tx, userID, domainID, localPart, displayName, passwordHash string, quotaMB int, status string, enforceQuotaFor *User) (string, error) {
+	return a.insertMailboxTx(ctx, tx, userID, domainID, localPart, displayName, passwordHash, quotaMB, status, enforceQuotaFor)
+}
+
+// insertMailboxTx is the single funnel every mailbox creation goes through,
+// which is why the lifetime counter is incremented here rather than at the call
+// sites.
 //
 // enforceQuotaFor selects whether the user's mailbox quota is checked: pass the
 // owning user for self-service paths (registration, self-apply), or nil for
 // administrative paths that are deliberately allowed to exceed the quota. It is
 // a required parameter so that adding a new creation path forces an explicit
 // decision instead of silently defaulting to "unchecked".
-func (a *App) createMailboxWithPasswordHashTx(ctx context.Context, tx *sql.Tx, userID, domainID, localPart, displayName, passwordHash string, quotaMB int, status string, enforceQuotaFor *User) (string, error) {
-	localPart = normalizeLocalPart(localPart)
+func (a *App) insertMailboxTx(ctx context.Context, tx *sql.Tx, userID, domainID, localPart, displayName, passwordHash string, quotaMB int, status string, enforceQuotaFor *User) (string, error) {
 	if localPart == "" {
 		return "", errors.New("invalid local part")
 	}

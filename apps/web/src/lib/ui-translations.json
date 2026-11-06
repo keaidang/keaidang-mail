@@ -4615,5 +4615,9 @@
   "界面语言": {
     "zh-TW": "介面語言",
     "en": "Interface language"
+  },
+  "支持 RFC 5322 特殊字符 !#$%&'*-/=?^_`{|}~；点只能出现在字符之间；+ 为系统子地址分隔符，不能使用。": {
+    "zh-TW": "支援 RFC 5322 特殊字元 !#$%&'*-/=?^_`{|}~；點只能出現在字元之間；+ 為系統子地址分隔符，不能使用。",
+    "en": "Supports RFC 5322 special characters !#$%&'*-/=?^_`{|}~; dots may only appear between characters; + is the system subaddress delimiter and cannot be used."
   }
 }
