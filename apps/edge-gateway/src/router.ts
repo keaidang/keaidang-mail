@@ -28,11 +28,110 @@ import {
 } from "./types.ts"
 
 const UPSTREAM_TIMEOUT_MS = 10_000
+const FANOUT_CONCURRENCY = 6
+const MAX_UNIFIED_MAILBOXES = 48
+const CURSOR_DONE_SENTINEL = "__DONE__"
 const encoder = new TextEncoder()
 
 let cachedDomainMap: { expiresAt: number; map: Record<string, string> } = {
   expiresAt: 0,
   map: {},
+}
+
+const cachedUserMailboxes = new Map<
+  string,
+  { expiresAt: number; targets: Array<{ nodeId: string; rawMailboxId: string }> }
+>()
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIdx = 0
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const i = nextIdx++
+      if (i >= items.length) break
+      results[i] = await fn(items[i])
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+function encodeBackendMessageCursor(receivedAt: string, rawId: string): string {
+  const payload = JSON.stringify({ receivedAt, id: rawId })
+  return btoa(payload).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+function normalizeMailListLimit(raw: string | null): number {
+  const n = Number(raw || 30)
+  if (n === 20 || n === 30 || n === 50) return n
+  return 30
+}
+
+async function listActiveUserMailboxes(params: {
+  nodes: NodeConfig[]
+  session: EdgeSession
+  identityMap: UserIdentityMap
+}): Promise<{ targets: Array<{ node: NodeConfig; rawMailboxId: string }>; degraded: string[] }> {
+  const nodeById = new Map(params.nodes.map((n) => [n.id, n]))
+  const cacheKey = `${params.session.email.toLowerCase()}|${params.nodes.map((n) => n.id).join(",")}`
+  const cached = cachedUserMailboxes.get(cacheKey)
+  if (cached && Date.now() < cached.expiresAt && cached.targets.length > 0) {
+    const resolved = cached.targets
+      .map((t) => {
+        const node = nodeById.get(t.nodeId)
+        return node ? { node, rawMailboxId: t.rawMailboxId } : null
+      })
+      .filter((x): x is { node: NodeConfig; rawMailboxId: string } => x !== null)
+    if (resolved.length > 0) {
+      return { targets: resolved, degraded: [] }
+    }
+  }
+
+  const degraded: string[] = []
+  const targets: Array<{ node: NodeConfig; rawMailboxId: string }> = []
+  await Promise.all(
+    params.nodes.map(async (node) => {
+      try {
+        const res = await fetchNode({
+          node,
+          method: "GET",
+          path: "/api/mail/mailboxes",
+          session: params.session,
+          identityMap: params.identityMap,
+          ensureUser: false,
+        })
+        if (res.status === 401 || res.status === 404) return
+        if (!res.ok) {
+          degraded.push(node.id)
+          return
+        }
+        const data = (await res.json()) as {
+          items?: Array<{ id?: string; status?: string }>
+        }
+        for (const mbx of data.items || []) {
+          if (mbx.id && mbx.status !== "disabled" && targets.length < MAX_UNIFIED_MAILBOXES) {
+            targets.push({ node, rawMailboxId: mbx.id })
+          }
+        }
+      } catch {
+        degraded.push(node.id)
+      }
+    })
+  )
+
+  if (degraded.length === 0 && targets.length > 0) {
+    cachedUserMailboxes.set(cacheKey, {
+      expiresAt: Date.now() + 15_000,
+      targets: targets.map((t) => ({ nodeId: t.node.id, rawMailboxId: t.rawMailboxId })),
+    })
+  }
+  return { targets, degraded }
 }
 
 function jsonResponse(
@@ -872,87 +971,221 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       pathname === "/api/mail/threads" ||
       pathname === "/api/mail/starred")
   ) {
-    const degraded: string[] = []
+    const { targets, degraded: listDegraded } = await listActiveUserMailboxes({
+      nodes: activeNodes,
+      session,
+      identityMap,
+    })
+    const degradedSet = new Set<string>(listDegraded)
+
     if (pathname === "/api/mail/folders") {
       const folderMap = new Map<string, Record<string, unknown>>()
-      await Promise.all(
-        activeNodes.map(async (node) => {
-          try {
-            const q = new URLSearchParams(url.searchParams)
-            q.delete("mailboxId")
-            const res = await fetchNode({
-              node,
-              method: "GET",
-              path: "/api/mail/folders",
-              rawQuery: q.toString(),
-              session,
-              identityMap,
-            })
-            if (!res.ok) return
-            const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
-            for (const f of data.items || []) {
-              const key = String(f.slug || f.role || f.name || f.id)
-              const existing = folderMap.get(key)
-              if (!existing) {
-                folderMap.set(key, { ...f })
-              } else {
-                existing.unreadCount = Number(existing.unreadCount || 0) + Number(f.unreadCount || 0)
-                existing.totalCount = Number(existing.totalCount || 0) + Number(f.totalCount || 0)
-              }
-            }
-          } catch {
-            degraded.push(node.id)
-          }
-        })
-      )
-      const headers: Record<string, string> = {}
-      if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
-      return jsonResponse({ items: Array.from(folderMap.values()) }, 200, headers)
-    }
-
-    const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 30), 1), 100)
-    const perNodeCursors = decodeMergedCursor(url.searchParams.get("cursor") || "")
-    const nextCursors: Record<string, string> = {}
-    const merged: Array<Record<string, unknown>> = []
-
-    await Promise.all(
-      activeNodes.map(async (node) => {
+      await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
         try {
           const q = new URLSearchParams(url.searchParams)
-          q.delete("mailboxId")
-          if (perNodeCursors[node.id]) q.set("cursor", perNodeCursors[node.id])
-          else q.delete("cursor")
-          q.set("limit", String(limit))
+          q.set("mailboxId", rawMailboxId)
           const res = await fetchNode({
             node,
             method: "GET",
-            path: pathname,
+            path: "/api/mail/folders",
             rawQuery: q.toString(),
             session,
             identityMap,
           })
           if (res.status === 401 || res.status === 404) return
           if (!res.ok) {
-            degraded.push(node.id)
+            degradedSet.add(node.id)
             return
           }
-          const data = (await res.json()) as {
-            items?: Array<Record<string, unknown>>
-            nextCursor?: string
+          const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
+          for (const f of data.items || []) {
+            const key = String(f.role || f.slug || f.name || f.id).toLowerCase()
+            const existing = folderMap.get(key)
+            if (!existing) {
+              folderMap.set(key, { ...f })
+            } else {
+              existing.unreadCount = Number(existing.unreadCount || 0) + Number(f.unreadCount || 0)
+              existing.totalCount = Number(existing.totalCount || 0) + Number(f.totalCount || 0)
+            }
           }
-          const prefixed = prefixIdsDeep(data.items || [], node.id, node.name, true)
-          merged.push(...prefixed)
-          if (data.nextCursor) nextCursors[node.id] = data.nextCursor
         } catch {
-          degraded.push(node.id)
+          degradedSet.add(node.id)
         }
       })
-    )
-    merged.sort((a, b) => itemTimestamp(b) - itemTimestamp(a))
-    const pageItems = merged.slice(0, limit)
-    const nextCursor = encodeMergedCursor(nextCursors)
+      const headers: Record<string, string> = {}
+      if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      return jsonResponse({ items: Array.from(folderMap.values()) }, 200, headers)
+    }
+
+    if (pathname === "/api/mail/labels") {
+      const labels: Array<Record<string, unknown>> = []
+      const seen = new Set<string>()
+      await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
+        try {
+          const q = new URLSearchParams(url.searchParams)
+          q.set("mailboxId", rawMailboxId)
+          const res = await fetchNode({
+            node,
+            method: "GET",
+            path: "/api/mail/labels",
+            rawQuery: q.toString(),
+            session,
+            identityMap,
+          })
+          if (res.status === 401 || res.status === 404) return
+          if (!res.ok) {
+            degradedSet.add(node.id)
+            return
+          }
+          const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
+          const prefixed = prefixIdsDeep(data.items || [], node.id, node.name, true)
+          for (const item of prefixed) {
+            const id = String(item.id || "")
+            if (id && !seen.has(id)) {
+              seen.add(id)
+              labels.push(item)
+            }
+          }
+        } catch {
+          degradedSet.add(node.id)
+        }
+      })
+      const headers: Record<string, string> = {}
+      if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      return jsonResponse({ items: labels }, 200, headers)
+    }
+
+    const limit = normalizeMailListLimit(url.searchParams.get("limit"))
+    const perTargetCursors = decodeMergedCursor(url.searchParams.get("cursor") || "")
+    const hasIncomingCursor = Boolean(url.searchParams.get("cursor"))
+
+    interface TargetFetchState {
+      tKey: string
+      fetchedCount: number
+      backendNextCursor: string
+      prevCursor: string
+      skippedDone: boolean
+    }
+
+    const targetStates = new Map<string, TargetFetchState>()
+    const merged: Array<{
+      tKey: string
+      rawId: string
+      receivedAt: string
+      item: Record<string, unknown>
+    }> = []
+
+    await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
+      const tKey = `${node.id}:${rawMailboxId}`
+      const prevCursor = perTargetCursors[tKey] || ""
+      if (hasIncomingCursor && prevCursor === CURSOR_DONE_SENTINEL) {
+        targetStates.set(tKey, {
+          tKey,
+          fetchedCount: 0,
+          backendNextCursor: "",
+          prevCursor,
+          skippedDone: true,
+        })
+        return
+      }
+      try {
+        const q = new URLSearchParams(url.searchParams)
+        q.set("mailboxId", rawMailboxId)
+        if (prevCursor && prevCursor !== CURSOR_DONE_SENTINEL) q.set("cursor", prevCursor)
+        else q.delete("cursor")
+        if (pathname !== "/api/mail/threads") {
+          q.set("limit", String(limit))
+        }
+        const res = await fetchNode({
+          node,
+          method: "GET",
+          path: pathname,
+          rawQuery: q.toString(),
+          session,
+          identityMap,
+        })
+        if (res.status === 401 || res.status === 404) return
+        if (!res.ok) {
+          degradedSet.add(node.id)
+          return
+        }
+        const data = (await res.json()) as {
+          items?: Array<Record<string, unknown>>
+          nextCursor?: string
+        }
+        const rawItems = data.items || []
+        const prefixed = prefixIdsDeep(rawItems, node.id, node.name, true)
+        for (let i = 0; i < prefixed.length; i++) {
+          merged.push({
+            tKey,
+            rawId: String(rawItems[i]?.id || ""),
+            receivedAt: String(rawItems[i]?.receivedAt || ""),
+            item: prefixed[i],
+          })
+        }
+        targetStates.set(tKey, {
+          tKey,
+          fetchedCount: prefixed.length,
+          backendNextCursor: data.nextCursor || "",
+          prevCursor,
+          skippedDone: false,
+        })
+      } catch {
+        degradedSet.add(node.id)
+      }
+    })
+
+    merged.sort((a, b) => {
+      const diff = itemTimestamp(b.item) - itemTimestamp(a.item)
+      if (diff !== 0) return diff
+      return String(b.item.id || "").localeCompare(String(a.item.id || ""))
+    })
+
+    const pageEntries = merged.slice(0, limit)
+    const pageItems = pageEntries.map((e) => e.item)
+
+    const includedByTarget = new Map<string, { count: number; last: (typeof pageEntries)[number] }>()
+    for (const entry of pageEntries) {
+      const cur = includedByTarget.get(entry.tKey)
+      includedByTarget.set(entry.tKey, { count: (cur?.count || 0) + 1, last: entry })
+    }
+
+    const nextCursors: Record<string, string> = {}
+    let anyMore = false
+    const supportsExactCursor = pathname === "/api/mail/messages" || pathname === "/api/mail/starred"
+
+    for (const [tKey, st] of targetStates.entries()) {
+      if (st.skippedDone) {
+        nextCursors[tKey] = CURSOR_DONE_SENTINEL
+        continue
+      }
+      const inc = includedByTarget.get(tKey)
+      if (inc && inc.count > 0) {
+        const hasRemainingInBatch = inc.count < st.fetchedCount
+        if (hasRemainingInBatch || st.backendNextCursor) {
+          anyMore = true
+          if (supportsExactCursor && inc.last.receivedAt && inc.last.rawId) {
+            nextCursors[tKey] = encodeBackendMessageCursor(inc.last.receivedAt, inc.last.rawId)
+          } else if (st.backendNextCursor) {
+            nextCursors[tKey] = st.backendNextCursor
+          } else {
+            nextCursors[tKey] = CURSOR_DONE_SENTINEL
+          }
+        } else {
+          nextCursors[tKey] = CURSOR_DONE_SENTINEL
+        }
+      } else if (st.fetchedCount > 0) {
+        // All fetched items for this mailbox were older than this page; keep its previous cursor.
+        anyMore = true
+        if (st.prevCursor) nextCursors[tKey] = st.prevCursor
+      } else {
+        nextCursors[tKey] = CURSOR_DONE_SENTINEL
+      }
+    }
+
+    const nextCursor = anyMore ? encodeMergedCursor(nextCursors) : ""
     const headers: Record<string, string> = {}
-    if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
     return jsonResponse(
       { items: pageItems, ...(nextCursor ? { nextCursor } : {}) },
       200,
@@ -1029,5 +1262,15 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     identityMap,
     clientIP,
   })
+  if (res.ok && method === "DELETE" && pathname.startsWith("/api/admin/domains/")) {
+    cachedDomainMap.expiresAt = 0
+  }
+  if (
+    res.ok &&
+    (method === "POST" || method === "DELETE") &&
+    pathname.startsWith("/api/admin/mailboxes")
+  ) {
+    cachedUserMailboxes.clear()
+  }
   return passthroughNodeJson(res, targetNode, true)
 }

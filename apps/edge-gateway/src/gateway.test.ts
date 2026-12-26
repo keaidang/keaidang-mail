@@ -112,7 +112,40 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
         { status: 201, headers: { "Content-Type": "application/json" } }
       )
     }
+    if (url === "https://sg.example.test/api/mail/mailboxes") {
+      return new Response(
+        JSON.stringify({
+          items: [
+            { id: "mbx_sg1", address: "k@9o.pw", status: "active" },
+            { id: "mbx_sg2", address: "k@ntzt.cn", status: "active" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://us.example.test/api/mail/mailboxes") {
+      return new Response(
+        JSON.stringify({
+          items: [
+            { id: "mbx_us_empty", address: "k@keaidang.top", status: "active" },
+            { id: "mbx_us1", address: "k@cg.ax", status: "active" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
     if (url.startsWith("https://sg.example.test/api/mail/messages")) {
+      const u = new URL(url)
+      if (u.searchParams.get("mailboxId") === "mbx_sg2") {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: "msg_sg2", mailboxId: "mbx_sg2", subject: "SG Extra", receivedAt: "2026-12-26T01:00:00Z" },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
       return new Response(
         JSON.stringify({
           items: [{ id: "msg_sg1", mailboxId: "mbx_sg1", subject: "SG Mail", receivedAt: "2026-12-26T02:00:00Z" }],
@@ -121,6 +154,13 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
       )
     }
     if (url.startsWith("https://us.example.test/api/mail/messages")) {
+      const u = new URL(url)
+      if (u.searchParams.get("mailboxId") === "mbx_us_empty") {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
       return new Response(
         JSON.stringify({
           items: [{ id: "msg_us1", mailboxId: "mbx_us1", subject: "US Mail", receivedAt: "2026-12-26T03:00:00Z" }],
@@ -176,9 +216,10 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     assert.equal(createdDom.id, "us~dom_newus")
     assert.equal(createdDom.nodeId, "us")
 
-    // Step 4: Unified Inbox merges US + SG ordered by receivedAt DESC and maps k@9o.pw -> k@cg.ax on US
+    // Step 4: Unified Inbox merges ALL active mailboxes across US + SG ordered by receivedAt DESC
+    // (including secondary mailboxes when the oldest mailbox on a node is empty) and maps k@9o.pw -> k@cg.ax on US
     const inbox = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/messages?mailboxId=all&limit=10", {
+      request: new Request("https://work.9o.pw/api/mail/messages?mailboxId=all&limit=30", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -186,10 +227,11 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     })
     assert.equal(inbox.status, 200)
     const inboxData = (await inbox.json()) as { items: Array<{ id: string; subject: string }> }
-    assert.equal(inboxData.items.length, 2)
+    assert.equal(inboxData.items.length, 3)
     assert.equal(inboxData.items[0].id, "us~msg_us1")
     assert.equal(inboxData.items[1].id, "sg~msg_sg1")
-    const usCall = calls.find((c) => c.url.startsWith("https://us.example.test/api/mail/messages"))
+    assert.equal(inboxData.items[2].id, "sg~msg_sg2")
+    const usCall = calls.find((c) => c.url.includes("us.example.test/api/mail/messages") && c.url.includes("mailboxId=mbx_us1"))
     assert.equal(usCall?.actAs, "k@cg.ax")
 
     // Step 5: Attachment download redirects 302 to presigned origin URL
