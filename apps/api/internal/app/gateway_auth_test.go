@@ -29,7 +29,7 @@ func signGatewayTestReq(t *testing.T, req *http.Request, secret, actAs, actAsRol
 	if actAsRole != "" {
 		req.Header.Set("X-Keaidang-Act-As-Role", actAsRole)
 	}
-	req.Header.Set("X-Keaidang-Signature", sig)
+	req.Header.Set("X-Keaidang-Gateway-Signature", sig)
 }
 
 func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {

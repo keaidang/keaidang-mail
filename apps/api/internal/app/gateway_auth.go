@@ -85,7 +85,7 @@ func isGatewayOnlyExemptPath(path string) bool {
 }
 
 func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, error) {
-	sig := strings.TrimSpace(r.Header.Get("X-Keaidang-Signature"))
+	sig := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature"))
 	if sig == "" {
 		return false, nil
 	}
@@ -148,7 +148,7 @@ func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, 
 
 func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hasSigHeader := strings.TrimSpace(r.Header.Get("X-Keaidang-Signature")) != ""
+		hasSigHeader := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature")) != ""
 		if hasSigHeader {
 			verified, err := a.verifyGatewaySignature(r, a.cfg.GatewaySecret, a.cfg.RelaySyncSecret)
 			if err != nil || !verified {
@@ -235,7 +235,7 @@ func (a *App) ensureShadowUser(ctx context.Context, email, displayName, role str
 	if !errors.Is(err, errNotFound) {
 		return nil, err
 	}
-	lockedHash, err := bcrypt.GenerateFromPassword([]byte(randomToken()+randomToken()), bcrypt.MinCost)
+	lockedHash, err := bcrypt.GenerateFromPassword([]byte(randomToken()), bcrypt.MinCost)
 	if err != nil {
 		return nil, err
 	}

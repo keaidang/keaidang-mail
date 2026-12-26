@@ -66,7 +66,7 @@ export async function signGatewayHeaders(params: {
     "X-Keaidang-Gateway-Version": "1",
     "X-Keaidang-Timestamp": ts,
     "X-Keaidang-Nonce": nonce,
-    "X-Keaidang-Signature": signature,
+    "X-Keaidang-Gateway-Signature": signature,
   }
   if (actAs) headers["X-Keaidang-Act-As"] = actAs
   if (actAsRole) headers["X-Keaidang-Act-As-Role"] = actAsRole

@@ -73,7 +73,7 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
 
     // Verify HMAC headers exist on every backend call
     assert.equal(headers.get("X-Keaidang-Gateway-Version"), "1")
-    assert.ok(headers.get("X-Keaidang-Signature"))
+    assert.ok(headers.get("X-Keaidang-Gateway-Signature"))
 
     if (url === "https://sg.example.test/api/auth/login") {
       const req = JSON.parse(bodyText)
