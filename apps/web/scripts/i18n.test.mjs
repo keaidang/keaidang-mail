@@ -89,7 +89,7 @@ test("language remains usable when localStorage is blocked", () => {
   assert.equal(getInitialLanguage(), "en")
   setStoredLanguage("zh-TW")
   assert.equal(getInitialLanguage(), "zh-TW")
-  assert.equal(events[0].type, "lanqin:language")
+  assert.equal(events[0].type, "keaidang:language")
 })
 
 test("date and capacity formatting follows the selected language without changing values", () => {

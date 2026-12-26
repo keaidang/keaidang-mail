@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"lanqin-email-api/internal/backup/catalog"
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup/catalog"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 func backupJobFixture(t *testing.T, a *App) (catalog.Entry, []backupDestinationRecord, []byte) {

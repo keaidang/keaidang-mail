@@ -1,4 +1,4 @@
-# LanQin Email
+# Keaidang Mail
 
 [![English](https://img.shields.io/badge/English-README-blue)](./README.md)
 [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-README-green)](./README.zh-CN.md)
@@ -12,7 +12,7 @@
 ![Dovecot](https://img.shields.io/badge/Dovecot-4B8BBE)
 ![Rspamd](https://img.shields.io/badge/Rspamd-FFD045)
 
-LanQin Email 是一个自建邮箱 Webmail 全栈方案：前端使用 React + TypeScript + shadcn/ui，后端使用 Go + SQLite，部署时可用单容器集成 API、Web、Nginx、Postfix、Dovecot、Rspamd。
+Keaidang Mail 是一个自建邮箱 Webmail 全栈方案：前端使用 React + TypeScript + shadcn/ui，后端使用 Go + SQLite，部署时可用单容器集成 API、Web、Nginx、Postfix、Dovecot、Rspamd。
 
 交流群组：[Telegram 群组](https://t.me/+EhII7MSyi3QwNDQ5)
 
@@ -90,7 +90,7 @@ pnpm run dev
 - Web：`http://localhost:5173`
 - API：`http://localhost:8080`
 
-默认管理员邮箱为 `admin@lanqin.local`。建议开发时显式设置 `LANQIN_ADMIN_PASSWORD`；如果未设置，后端首次启动会随机生成密码并输出到日志。
+默认管理员邮箱为 `admin@keaidang.local`。建议开发时显式设置 `KEAIDANG_ADMIN_PASSWORD`；如果未设置，后端首次启动会随机生成密码并输出到日志。
 
 ### Docker 部署（单容器）
 
@@ -108,7 +108,7 @@ docker compose up -d
 
 ```bash
 # 查看日志
-docker compose logs -f lanqin-email
+docker compose logs -f keaidang-mail
 
 # 更新镜像并重启
 docker compose pull
@@ -134,8 +134,8 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 ## 首次部署清单
 
-1. 编辑 `deploy/.env`：至少修改 `LANQIN_PUBLIC_HOSTNAME`、`LANQIN_PUBLIC_BASE_URL`、`LANQIN_ADMIN_EMAIL`、`LANQIN_ADMIN_PASSWORD`。
-2. 生产环境建议挂载真实 TLS 证书，并设置 `LANQIN_TLS_CERT_FILE` / `LANQIN_TLS_KEY_FILE`。
+1. 编辑 `deploy/.env`：至少修改 `KEAIDANG_PUBLIC_HOSTNAME`、`KEAIDANG_PUBLIC_BASE_URL`、`KEAIDANG_ADMIN_EMAIL`、`KEAIDANG_ADMIN_PASSWORD`。
+2. 生产环境建议挂载真实 TLS 证书，并设置 `KEAIDANG_TLS_CERT_FILE` / `KEAIDANG_TLS_KEY_FILE`。
 3. 登录管理后台，添加邮件域名。
 4. 在域名管理中复制并配置 MX、SPF、DKIM、DMARC 记录，然后点击 DNS 检测。
 5. 创建邮箱账号、地址别名或权限组，按需开启注册、2FA、Turnstile、自助申请邮箱。地址别名用于改写投递目标；收件后自动转发在“个人设置 → 收件规则”中配置，目标邮箱必须先通过验证码验证。原邮件会保留在收件箱；历史邮件、自动生成邮件及已自动转发邮件不会再次转发。
@@ -146,13 +146,13 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 Linux.do SSO 默认关闭，在“**管理后台 > 系统设置 > 安全**”中配置：
 
 1. 访问 [Connect.Linux.Do](https://connect.linux.do/)，进入“**我的应用接入 > 申请新接入**”。
-2. 将回调地址填写为 `https://你的站点/api/auth/linuxdo/callback`，必须与 LanQin 后台显示的只读回调地址完全一致。
+2. 将回调地址填写为 `https://你的站点/api/auth/linuxdo/callback`，必须与 Keaidang 后台显示的只读回调地址完全一致。
 3. 把申请得到的 Client ID、Client Secret 填入后台，再启用 Linux.do 登录。Client Secret 不会返回浏览器；以后保存时留空会保留原值。
 4. 可独立开启 Linux.do 用户注册，不受普通“开放注册”开关影响。新用户授权后仍需选择本站活跃邮箱域名和前缀，并设置本地密码；如果启用了 Turnstile，补全注册同样需要完成人机验证。
 
 既有用户必须先用本站账号登录，再到“**个人设置 > 账户资料**”绑定 Linux.do。系统只按 Linux.do 不可变 `id` 绑定，绝不会按用户名或邮箱前缀自动关联。本地密码仍可正常登录；用户启用 TOTP 后，SSO 登录及绑定/解绑也必须通过 TOTP。关闭 SSO 只会隐藏登录入口，不会删除已有绑定。
 
-生产环境必须为 `LANQIN_PUBLIC_BASE_URL` 配置有效 HTTPS 地址。系统固定使用 Linux.do 官方 OAuth 端点，并且只申请 `user` scope。
+生产环境必须为 `KEAIDANG_PUBLIC_BASE_URL` 配置有效 HTTPS 地址。系统固定使用 Linux.do 官方 OAuth 端点，并且只申请 `user` scope。
 
 ## 邀请码注册
 
@@ -182,30 +182,30 @@ SMTP 每日额度按**收件人数**扣减，一封发给 10 个地址的邮件�
 
 | 变量 | 说明 | 默认/示例 |
 |------|------|-----------|
-| `LANQIN_IMAGE` | all-in-one 镜像 | `ghcr.io/lanqin996/lanqin-email:latest` |
-| `LANQIN_PUBLIC_HOSTNAME` | 邮件服务器主机名，影响 Postfix/DNS 展示/链接 | `mail.example.com` |
-| `LANQIN_PUBLIC_BASE_URL` | Webmail 对外访问地址 | `https://mail.example.com` |
-| `LANQIN_ADMIN_EMAIL` | 初始管理员邮箱 | `admin@example.com` |
-| `LANQIN_ADMIN_PASSWORD` | 初始管理员密码，生产必须修改 | `ChangeMe123!` |
-| `LANQIN_DB_PATH` | SQLite 数据库路径 | `/data/lanqin.db` |
-| `LANQIN_ALLOW_INSECURE_HTTP` | 是否允许非 HTTPS Cookie，本地调试可开；同时决定是否放通 localhost 跨域 | `false` |
-| `LANQIN_TRUSTED_PROXY_COUNT` | API 前面可信反向代理的层数。`0` 表示忽略转发头、只用 TCP 对端地址；本仓库 compose 由 Nginx 反代，因此设为 `1` | `0` |
-| `LANQIN_OPEN_REGISTRATION` | 是否开放注册 | `false` |
-| `LANQIN_TWO_FACTOR_ENABLED` | 2FA 功能总开关 | `false` |
-| `LANQIN_TURNSTILE_ENABLED` | 是否启用 Turnstile | `false` |
-| `LANQIN_SMTP_HOST` / `LANQIN_SMTP_PORT` | Webmail 发信 SMTP | `127.0.0.1` / `25` |
-| `LANQIN_MAILDIR_ROOT` | Maildir 根目录 | `/var/mail/vhosts` |
-| `LANQIN_MAILDIR_SCAN_SECONDS` | Maildir 收件扫描间隔（秒） | `5` |
-| `LANQIN_CATCH_ALL_ENABLED` | 未注册收件地址是否进入全部邮件 | `false` |
-| `LANQIN_USER_MAILBOX_APPLY_ENABLED` | 是否允许用户自助申请邮箱 | `false` |
-| `LANQIN_EXTERNAL_IMAP_ENABLED` | 是否启用外部 IMAP 接入；也可在后台“系统设置 > 外部 IMAP”配置 | `false` |
-| `LANQIN_EXTERNAL_IMAP_SECRET_KEY` | 外部 IMAP 密码加密密钥，启用接入前必须设置；也可在后台配置 | 随机长字符串 |
-| `LANQIN_EXTERNAL_IMAP_SYNC_SECONDS` | 外部 IMAP 本地存储模式同步间隔；也可在后台配置 | `300` |
-| `LANQIN_EXTERNAL_IMAP_ALLOW_PRIVATE_HOSTS` | 是否允许外部 IMAP 连接内网/localhost 主机；也可在后台配置 | `false` |
-| `LANQIN_EXTERNAL_IMAP_GMAIL_CLIENT_ID` / `LANQIN_EXTERNAL_IMAP_GMAIL_CLIENT_SECRET` | Gmail 外部 IMAP OAuth2，回调为 `/api/external-imap-oauth/gmail/callback` | 空 |
-| `LANQIN_EXTERNAL_IMAP_OUTLOOK_CLIENT_ID` / `LANQIN_EXTERNAL_IMAP_OUTLOOK_CLIENT_SECRET` | Microsoft 365 / Outlook 外部 IMAP OAuth2，回调为 `/api/external-imap-oauth/outlook/callback` | 空 |
-| `LANQIN_NOTIFICATION_SECRET_KEY` | 用户级 Telegram Bot Token 的加密主密钥，启用 Telegram 规则动作前必须设置；同时用于加密 TOTP 两步验证种子 | 随机长字符串 |
-| `LANQIN_AUTH_POLICY_SECRET` | Dovecot 查询 IMAP/POP3 频率限制的共享密钥。仅在直接暴露 API 8080 时需要设置 | 空 |
+| `KEAIDANG_IMAGE` | all-in-one 镜像 | `ghcr.io/keaidang/keaidang-mail:latest` |
+| `KEAIDANG_PUBLIC_HOSTNAME` | 邮件服务器主机名，影响 Postfix/DNS 展示/链接 | `mail.example.com` |
+| `KEAIDANG_PUBLIC_BASE_URL` | Webmail 对外访问地址 | `https://mail.example.com` |
+| `KEAIDANG_ADMIN_EMAIL` | 初始管理员邮箱 | `admin@example.com` |
+| `KEAIDANG_ADMIN_PASSWORD` | 初始管理员密码，生产必须修改 | `ChangeMe123!` |
+| `KEAIDANG_DB_PATH` | SQLite 数据库路径 | `/data/keaidang.db` |
+| `KEAIDANG_ALLOW_INSECURE_HTTP` | 是否允许非 HTTPS Cookie，本地调试可开；同时决定是否放通 localhost 跨域 | `false` |
+| `KEAIDANG_TRUSTED_PROXY_COUNT` | API 前面可信反向代理的层数。`0` 表示忽略转发头、只用 TCP 对端地址；本仓库 compose 由 Nginx 反代，因此设为 `1` | `0` |
+| `KEAIDANG_OPEN_REGISTRATION` | 是否开放注册 | `false` |
+| `KEAIDANG_TWO_FACTOR_ENABLED` | 2FA 功能总开关 | `false` |
+| `KEAIDANG_TURNSTILE_ENABLED` | 是否启用 Turnstile | `false` |
+| `KEAIDANG_SMTP_HOST` / `KEAIDANG_SMTP_PORT` | Webmail 发信 SMTP | `127.0.0.1` / `25` |
+| `KEAIDANG_MAILDIR_ROOT` | Maildir 根目录 | `/var/mail/vhosts` |
+| `KEAIDANG_MAILDIR_SCAN_SECONDS` | Maildir 收件扫描间隔（秒） | `5` |
+| `KEAIDANG_CATCH_ALL_ENABLED` | 未注册收件地址是否进入全部邮件 | `false` |
+| `KEAIDANG_USER_MAILBOX_APPLY_ENABLED` | 是否允许用户自助申请邮箱 | `false` |
+| `KEAIDANG_EXTERNAL_IMAP_ENABLED` | 是否启用外部 IMAP 接入；也可在后台“系统设置 > 外部 IMAP”配置 | `false` |
+| `KEAIDANG_EXTERNAL_IMAP_SECRET_KEY` | 外部 IMAP 密码加密密钥，启用接入前必须设置；也可在后台配置 | 随机长字符串 |
+| `KEAIDANG_EXTERNAL_IMAP_SYNC_SECONDS` | 外部 IMAP 本地存储模式同步间隔；也可在后台配置 | `300` |
+| `KEAIDANG_EXTERNAL_IMAP_ALLOW_PRIVATE_HOSTS` | 是否允许外部 IMAP 连接内网/localhost 主机；也可在后台配置 | `false` |
+| `KEAIDANG_EXTERNAL_IMAP_GMAIL_CLIENT_ID` / `KEAIDANG_EXTERNAL_IMAP_GMAIL_CLIENT_SECRET` | Gmail 外部 IMAP OAuth2，回调为 `/api/external-imap-oauth/gmail/callback` | 空 |
+| `KEAIDANG_EXTERNAL_IMAP_OUTLOOK_CLIENT_ID` / `KEAIDANG_EXTERNAL_IMAP_OUTLOOK_CLIENT_SECRET` | Microsoft 365 / Outlook 外部 IMAP OAuth2，回调为 `/api/external-imap-oauth/outlook/callback` | 空 |
+| `KEAIDANG_NOTIFICATION_SECRET_KEY` | 用户级 Telegram Bot Token 的加密主密钥，启用 Telegram 规则动作前必须设置；同时用于加密 TOTP 两步验证种子 | 随机长字符串 |
+| `KEAIDANG_AUTH_POLICY_SECRET` | Dovecot 查询 IMAP/POP3 频率限制的共享密钥。仅在直接暴露 API 8080 时需要设置 | 空 |
 
 该密钥无需向 Telegram 申请，由部署者自行生成并保管。例如 PowerShell 可运行 `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($b); [Convert]::ToBase64String($b)`，Linux/macOS 可运行 `openssl rand -base64 32`，再写入部署环境的 `.env` 并重启 API。它是加密根密钥，不会通过后台界面保存；丢失或更换会导致已保存的 Bot Token 无法解密，已加密的 TOTP 种子同样失效。配置该密钥之前写入的种子仍以明文保存、照常可用；受影响的用户可由管理员在“**管理后台 > 用户 > 重置双因素认证**”清除后重新绑定，该操作同时会撤销该用户的会话并停用其 API Token。
 
@@ -213,7 +213,7 @@ SMTP 每日额度按**收件人数**扣减，一封发给 10 个地址的邮件�
 
 ```text
 ┌────────────────────────────────────────────────────────────┐
-│                    lanqin-email 单容器                     │
+│                    keaidang-mail 单容器                     │
 │                                                            │
 │  ┌─────────┐       ┌────────────┐       ┌──────────────┐   │
 │  │  Nginx  │ ───▶  │ Go API     │ ───▶  │ SQLite /data │   │
@@ -231,8 +231,8 @@ SMTP 每日额度按**收件人数**扣减，一封发给 10 个地址的邮件�
 
 1. **收件**：Postfix 接收邮件 → Rspamd 评分/标记 → Dovecot 写入 Maildir → API worker 同步到 SQLite → Webmail 展示。
 2. **发件**：Webmail 调用 API → API 构造 MIME → SMTP 提交给 Postfix 或外部 SMTP → 投递到目标地址。
-3. **本地投递**：开发环境中，系统内邮箱互发可直接写入对方 Inbox；未配置 `LANQIN_SMTP_HOST` 时不会真正投递外部收件人。
-4. **第三方客户端**：可通过 SMTP 465/587、IMAP 993、POP3 995 连接；生产环境请配置匹配 `LANQIN_PUBLIC_HOSTNAME` 的证书。
+3. **本地投递**：开发环境中，系统内邮箱互发可直接写入对方 Inbox；未配置 `KEAIDANG_SMTP_HOST` 时不会真正投递外部收件人。
+4. **第三方客户端**：可通过 SMTP 465/587、IMAP 993、POP3 995 连接；生产环境请配置匹配 `KEAIDANG_PUBLIC_HOSTNAME` 的证书。
 5. **外部邮箱接入**：个人邮箱管理可添加外部 IMAP 账号。本地存储模式会同步入库；远端直连模式每次读取远端，不写入本地邮件表。
 
 ## 开放 API
@@ -261,15 +261,15 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 - Web 可放在宿主机 Nginx/宝塔/边缘网关后，但 SMTP/IMAP/POP3 证书需要单独挂载给容器内 Postfix/Dovecot。
 - 云厂商常默认封禁 25 端口；无法收发公网邮件时先检查端口、安全组、防火墙与反向 DNS。
 - SQLite 适合单机部署；多节点部署前需要迁移数据库，并同步调整 Postfix/Dovecot 查询配置。
-- Dovecot 查询 IMAP/POP3 频率限制的 `/auth-policy` 注册在 `/api` 之外且不校验会话，只依赖它不经 Nginx 反代、仅容器内可达。如果你把 API 的 `8080` 直接暴露到公网，请设置 `LANQIN_AUTH_POLICY_SECRET`，并在 `LANQIN_AUTH_POLICY_URL` 后追加 `?key=<该值>`。
+- Dovecot 查询 IMAP/POP3 频率限制的 `/auth-policy` 注册在 `/api` 之外且不校验会话，只依赖它不经 Nginx 反代、仅容器内可达。如果你把 API 的 `8080` 直接暴露到公网，请设置 `KEAIDANG_AUTH_POLICY_SECRET`，并在 `KEAIDANG_AUTH_POLICY_URL` 后追加 `?key=<该值>`。
 
 ## SMTP 提交
 
-- 第三方客户端的 SMTP 提交 `465/587` 由 LanQin API 进程处理。
-- 启用 SMTP 提交前必须配置 `LANQIN_TLS_CERT_FILE` / `LANQIN_TLS_KEY_FILE`；API 不会用 localhost 自签证书对外提供 465/587。
+- 第三方客户端的 SMTP 提交 `465/587` 由 Keaidang API 进程处理。
+- 启用 SMTP 提交前必须配置 `KEAIDANG_TLS_CERT_FILE` / `KEAIDANG_TLS_KEY_FILE`；API 不会用 localhost 自签证书对外提供 465/587。
 - Postfix 只保留 `25` 端口，用于公网入站邮件和内部/外部 relay。
 - Webmail/API 和第三方客户端发信都会先写入 Sent，再进入发送队列。
-- 发送队列由 LanQin API 后台 worker relay 到 `LANQIN_SMTP_HOST:LANQIN_SMTP_PORT`，失败会记录审计并按退避策略重试。
+- 发送队列由 Keaidang API 后台 worker relay 到 `KEAIDANG_SMTP_HOST:KEAIDANG_SMTP_PORT`，失败会记录审计并按退避策略重试。
 - v1 支持本人邮箱发信；如需 send-as，可使用启用的别名转发 source 指向本人邮箱，或在数据库中配置 `send_as_grants`。
 - 如果客户端随后又通过 IMAP APPEND 写入自己的 Sent 副本，Maildir 同步会按 Sent 文件夹内的 `Message-ID` 去重。
 
@@ -279,9 +279,9 @@ API 现支持 SQLite、MySQL 8.4 和 PostgreSQL 16，SQLite 仍是默认数据�
 
 外部数据库配置：
 
-- `LANQIN_DB_DRIVER=mysql` 或 `LANQIN_DB_DRIVER=postgres`
-- `LANQIN_DATABASE_URL`：MySQL DSN 或 PostgreSQL URL
-- 可通过 `LANQIN_DB_MAX_OPEN_CONNS`、`LANQIN_DB_MAX_IDLE_CONNS` 等变量调整连接池
+- `KEAIDANG_DB_DRIVER=mysql` 或 `KEAIDANG_DB_DRIVER=postgres`
+- `KEAIDANG_DATABASE_URL`：MySQL DSN 或 PostgreSQL URL
+- 可通过 `KEAIDANG_DB_MAX_OPEN_CONNS`、`KEAIDANG_DB_MAX_IDLE_CONNS` 等变量调整连接池
 
 一体化部署支持 SQLite、MySQL 8.4 和 PostgreSQL 16。SQLite 仍是默认数据库；选择 MySQL/PostgreSQL 时，在基础 `docker-compose.yml` 上叠加对应文件即可。现有 SQLite 数据不会自动迁移，跨库导入应使用单独的数据迁移工具。
 
@@ -296,13 +296,13 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/doc
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.postgres.yml up -d
 ```
 
-两种外部数据库模式仍只运行一个 `lanqin-email` 主容器，仅额外增加一个数据库容器。具体必填变量见 `deploy/.env.example`。
+两种外部数据库模式仍只运行一个 `keaidang-mail` 主容器，仅额外增加一个数据库容器。具体必填变量见 `deploy/.env.example`。
 
 ## License
 
-Copyright (c) 2026 LanQin996.
+Copyright (c) 2026 keaidang.
 
-LanQin Email 采用 [GNU 通用公共许可证第 3 版（仅限此版本）](./LICENSE)（`GPL-3.0-only`）。
+Keaidang Mail 采用 [GNU 通用公共许可证第 3 版（仅限此版本）](./LICENSE)（`GPL-3.0-only`）。
 
 本许可证自引入此次许可证变更的提交起适用。此前已按 MIT 许可证发布的版本仍适用其原有 MIT 条款；此次变更不撤销这些版本已经授予的许可。
 
@@ -311,11 +311,11 @@ LanQin Email 采用 [GNU 通用公共许可证第 3 版（仅限此版本）](./
 
 ## Star 趋势
 
-<a href="https://www.star-history.com/?repos=LanQin996%2FLanQin-Email&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=keaidang%2Fkeaidang-mail&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=LanQin996/LanQin-Email&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=LanQin996/LanQin-Email&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=LanQin996/LanQin-Email&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=keaidang/keaidang-mail&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=keaidang/keaidang-mail&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=keaidang/keaidang-mail&type=date&legend=top-left" />
  </picture>
 </a>
 

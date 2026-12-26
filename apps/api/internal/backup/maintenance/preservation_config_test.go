@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup/install"
+	"keaidang-mail-api/internal/backup/install"
 )
 
 func preservationAssetFixture(t *testing.T, name string, data []byte) PathDigest {

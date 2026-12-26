@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/catalog"
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/catalog"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 func TestBackupCaptureWorkerRealArchiveUploadAndRecoveryRuntimeIsolation(t *testing.T) {
@@ -91,7 +91,7 @@ func TestBackupCaptureWorkerRealArchiveUploadAndRecoveryRuntimeIsolation(t *test
 	if _, err := backup.RestorePassword(t.Context(), bytes.NewReader(encrypted), out, backupTestEncryption(t, a).Password, entry.SHA256, backup.DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}
-	frozen, err := openFrozenBackupDB(filepath.Join(out, "snapshot", "data", "lanqin.db"))
+	frozen, err := openFrozenBackupDB(filepath.Join(out, "snapshot", "data", "keaidang.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

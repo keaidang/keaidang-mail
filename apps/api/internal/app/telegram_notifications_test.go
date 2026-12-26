@@ -20,11 +20,11 @@ func newTelegramTestApp(t *testing.T) *App {
 	dir := newTestDir(t)
 	a := newTestAppWithConfig(t, Config{
 		Addr:                  ":0",
-		DBPath:                filepath.Join(dir, "lanqin.db"),
+		DBPath:                filepath.Join(dir, "keaidang.db"),
 		DataDir:               filepath.Join(dir, "data"),
-		CookieName:            "lanqin_test",
+		CookieName:            "keaidang_test",
 		SessionTTLHours:       24,
-		AdminEmail:            "admin@lanqin.local",
+		AdminEmail:            "admin@keaidang.local",
 		AdminPassword:         "ChangeMe123!",
 		PublicHostname:        "mail.example.test",
 		PublicBaseURL:         "https://mail.example.test",
@@ -40,7 +40,7 @@ func loginTelegramTestAdmin(t *testing.T, a *App) (*httptest.Server, *testClient
 	server := httptest.NewServer(a.Router())
 	t.Cleanup(server.Close)
 	client := &testClient{t: t, server: server}
-	if code := client.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
+	if code := client.do("POST", "/api/auth/login", map[string]string{"email": "admin@keaidang.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
 		t.Fatalf("login code=%d", code)
 	}
 	return server, client
@@ -58,10 +58,10 @@ func TestTelegramSettingsEncryptsTokenAndSupportsTestDelivery(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/getMe") {
-			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"keaidang_test_bot"}}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"ok":true,"result":{"from":{"username":"lanqin_test_bot"}}}`)
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"from":{"username":"keaidang_test_bot"}}}`)
 	}))
 	defer telegram.Close()
 	a.telegramAPIBaseURL = telegram.URL
@@ -75,7 +75,7 @@ func TestTelegramSettingsEncryptsTokenAndSupportsTestDelivery(t *testing.T) {
 	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "-1001234567890", "enabled": true}, &saved); code != http.StatusOK {
 		t.Fatalf("save code=%d settings=%+v", code, saved)
 	}
-	if !saved.Configured || !saved.TokenSet || saved.BotUsername != "lanqin_test_bot" || saved.ChatID != "-1001234567890" {
+	if !saved.Configured || !saved.TokenSet || saved.BotUsername != "keaidang_test_bot" || saved.ChatID != "-1001234567890" {
 		t.Fatalf("saved settings=%+v", saved)
 	}
 	var ciphertext string
@@ -90,7 +90,7 @@ func TestTelegramSettingsEncryptsTokenAndSupportsTestDelivery(t *testing.T) {
 		t.Fatalf("decrypt token=%q err=%v", plain, err)
 	}
 
-	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": "", "chatId": "@lanqin_channel", "enabled": true}, &saved); code != http.StatusOK || saved.ChatID != "@lanqin_channel" {
+	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": "", "chatId": "@keaidang_channel", "enabled": true}, &saved); code != http.StatusOK || saved.ChatID != "@keaidang_channel" {
 		t.Fatalf("update code=%d settings=%+v", code, saved)
 	}
 	if code := client.do("POST", "/api/me/telegram/test", nil, nil); code != http.StatusOK {
@@ -108,7 +108,7 @@ func TestTelegramSettingsEncryptsTokenAndSupportsTestDelivery(t *testing.T) {
 	if len(requests) != 3 {
 		t.Fatalf("Telegram request count=%d, want 3", len(requests))
 	}
-	if requests[2]["chat_id"] != "@lanqin_channel" || !strings.Contains(requests[2]["text"].(string), "测试成功") {
+	if requests[2]["chat_id"] != "@keaidang_channel" || !strings.Contains(requests[2]["text"].(string), "测试成功") {
 		t.Fatalf("test request=%v", requests[2])
 	}
 }
@@ -122,7 +122,7 @@ func TestTelegramRuleOutboxIsIdempotentAndRetriesRateLimit(t *testing.T) {
 	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/getMe") {
-			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"keaidang_test_bot"}}`)
 			return
 		}
 		requestCount++
@@ -232,7 +232,7 @@ func TestTelegramSettingsAreUserScopedAndCleanupOnlyPendingOutbox(t *testing.T) 
 			_, _ = io.WriteString(w, `{"ok":false,"description":"temporarily unavailable"}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"keaidang_test_bot"}}`)
 	}))
 	defer telegram.Close()
 	a.telegramAPIBaseURL = telegram.URL
@@ -348,7 +348,7 @@ func TestTelegramWorkerHandlesTransientAndPermanentFailuresWithoutLeakingContent
 	}
 	nowText := now.Format(time.RFC3339Nano)
 	if _, err := a.db.Exec(`INSERT INTO telegram_notification_settings(user_id,bot_token_ciphertext,bot_username,chat_id,enabled,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?)`, user.ID, ciphertext, "lanqin_test_bot", "123456789", 1, nowText, nowText); err != nil {
+		VALUES(?,?,?,?,?,?,?)`, user.ID, ciphertext, "keaidang_test_bot", "123456789", 1, nowText, nowText); err != nil {
 		t.Fatal(err)
 	}
 	payload := telegramNotificationPayload{Text: "private subject and private preview", URL: "https://mail.example.test/?mailboxId=mbx&messageId=mail"}

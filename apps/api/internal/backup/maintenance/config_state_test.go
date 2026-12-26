@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"lanqin-email-api/internal/backup/install"
+	"keaidang-mail-api/internal/backup/install"
 )
 
 func TestMaintenanceConfigExplicitOwnersAndRecoveryInputs(t *testing.T) {
@@ -74,7 +74,7 @@ func TestMaintenanceStatusReadsExactJournalAfterReferencedInputsDisappear(t *tes
 				cfg.Driver = driver
 				cfg.TargetDSNEnv = "SYNTHETIC_NEW_DSN"
 				next := filepath.Join(cfg.ProjectDirectory, "next.env")
-				content := []byte("LANQIN_DB_DRIVER=postgres\nSYNTHETIC_SECRET=synthetic-next-environment\n")
+				content := []byte("KEAIDANG_DB_DRIVER=postgres\nSYNTHETIC_SECRET=synthetic-next-environment\n")
 				if err := os.WriteFile(next, content, 0o600); err != nil {
 					t.Fatal(err)
 				}

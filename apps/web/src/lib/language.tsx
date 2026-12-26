@@ -3,7 +3,7 @@ import * as React from "react"
 
 export type Language = "zh-CN" | "zh-TW" | "en"
 
-export const LANGUAGE_STORAGE_KEY = "lanqin:language"
+export const LANGUAGE_STORAGE_KEY = "keaidang:language"
 
 export const languageOptions: {
   value: Language
@@ -48,7 +48,7 @@ export function setStoredLanguage(language: Language) {
   } catch {
     /* Keep the current session language. */
   }
-  window.dispatchEvent(new CustomEvent("lanqin:language", { detail: language }))
+  window.dispatchEvent(new CustomEvent("keaidang:language", { detail: language }))
 }
 
 export function useLanguage() {
@@ -59,10 +59,10 @@ export function useLanguage() {
       setLanguageState(getInitialLanguage())
     }
     window.addEventListener("storage", sync)
-    window.addEventListener("lanqin:language", sync)
+    window.addEventListener("keaidang:language", sync)
     return () => {
       window.removeEventListener("storage", sync)
-      window.removeEventListener("lanqin:language", sync)
+      window.removeEventListener("keaidang:language", sync)
     }
   }, [])
   const setLanguage = React.useCallback((nextLanguage: Language) => {

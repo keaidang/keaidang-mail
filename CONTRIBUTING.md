@@ -12,8 +12,8 @@
 ### 1. 克隆项目
 
 ```bash
-git clone https://github.com/LanQin996/LanQin-Email.git
-cd LanQin-Email
+git clone https://github.com/keaidang/keaidang-mail.git
+cd keaidang-mail
 ```
 
 ### 2. 设置后端（API）
@@ -41,7 +41,7 @@ pnpm run dev
 
 前端将在 `http://localhost:5173` 运行
 
-默认管理员邮箱是 `admin@lanqin.local`。在开发环境中，明确设置 `LANQIN_ADMIN_PASSWORD`；如果未设置，后端会在首次启动时生成随机密码并打印到日志中。
+默认管理员邮箱是 `admin@keaidang.local`。在开发环境中，明确设置 `KEAIDANG_ADMIN_PASSWORD`；如果未设置，后端会在首次启动时生成随机密码并打印到日志中。
 
 ## 代码质量工具
 

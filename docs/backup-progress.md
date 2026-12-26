@@ -14,7 +14,7 @@
 
 前端 14 项备份 UI 测试、shadcn、1914 项三语言词条/10 项 i18n 测试及全量 ESLint 通过；完整 `pnpm --dir apps/web run check` 仍在原 23 个未修改文件的 Prettier 阶段中断，清单见 [管理端验证记录](backup-admin.md)。单独 TypeScript/Vite 构建通过。实际 Edge/Chromium 浏览器加载正式源码组件与生产构建 CSS，使用合成 API 验证自动阶段变化、503 最后已知状态、401 重新登录提示、恢复连接后查到成功、终态停止轮询及简繁英切换；1280×900 和 390×844 视口无页面错误，测试没有发送 POST。这是模拟响应的实际浏览器验收，不是连接生产后端重新执行覆盖恢复。
 
-已部署 `lanqin-email:restore-progress-20261112`，镜像 `sha256:cf06fe0bf2e7851b112d4501a65f7fde31ea9aa9449491b9f3828f08645df4f5`。API/CLI、host helper、公开 HTML 与 20 个 JS/CSS 资源摘要一致，readiness、Postfix、Dovecot、Rspamd 和 helper 健康；新 helper 能读取原成功请求，批准计划仍可查询，无会话的维护状态请求返回 401。升级前保留停服数据、配置、原镜像和队列材料，环境及密码保持不变，本轮未再次执行生产覆盖恢复。细阶段只在内存观察，原粗状态及终态继续持久化；维护断连期间无法提供实时查询，界面明确显示最后已知状态，重新登录后继续 GET。
+已部署 `keaidang-mail:restore-progress-20261112`，镜像 `sha256:cf06fe0bf2e7851b112d4501a65f7fde31ea9aa9449491b9f3828f08645df4f5`。API/CLI、host helper、公开 HTML 与 20 个 JS/CSS 资源摘要一致，readiness、Postfix、Dovecot、Rspamd 和 helper 健康；新 helper 能读取原成功请求，批准计划仍可查询，无会话的维护状态请求返回 401。升级前保留停服数据、配置、原镜像和队列材料，环境及密码保持不变，本轮未再次执行生产覆盖恢复。细阶段只在内存观察，原粗状态及终态继续持久化；维护断连期间无法提供实时查询，界面明确显示最后已知状态，重新登录后继续 GET。
 
 ## 2026-11-11：继承镜像健康检查的部署被维护预检查误拒绝
 
@@ -132,7 +132,7 @@ Google Drive 地点授权区新增共享 OAuth 客户端配置弹窗。环境变
 
 ## 原 Issue 与 M0–M4 完成核对
 
-依据原 [计划草案](https://github.com/LanQin996/LanQin-Email/issues/34#issuecomment-6490101468)、[多地点补充要求](https://github.com/LanQin996/LanQin-Email/issues/34#issuecomment-6490875106) 及后续确认的不停服备份要求，不能只按已通过的 SQLite 样例缩小交付范围：
+依据原 [计划草案](https://github.com/keaidang/keaidang-mail/issues/34#issuecomment-6490101468)、[多地点补充要求](https://github.com/keaidang/keaidang-mail/issues/34#issuecomment-6490875106) 及后续确认的不停服备份要求，不能只按已通过的 SQLite 样例缩小交付范围：
 
 | 要求 | 代码/实际证据 | 尚缺内容或验收 |
 | --- | --- | --- |
@@ -184,7 +184,7 @@ helper 用持久 root 记录追踪状态；重启遇到未完成阶段一律隔�
 
 管理端现可从地点直接创建 `kind=discover` 任务，复用共享队列、租约、取消及中断处理。128 条结果按 32 条独立加密分页，只有成功且 ready 后可读取；恢复只接受条目 ID，并把源任务、所选页、地点与租约作 CAS 绑定。Drive 可明确读取当前授权可见的原文件夹，下载使用认证原地点 ID/folder 与当前凭据。发现不污染最近上传成功、不触发清理，运行态分页不进入导出或安装副本。
 
-内网 NAS/MinIO 精确白名单已接通部署变量 `LANQIN_BACKUP_NETWORK_ALLOWLIST_JSON`，仅支持明确 host/port 与 RFC1918/ULA IP，默认仍只允许公网 HTTPS。上传、下载、保留和 S3 会话清理使用当前运行期策略，Drive 不采纳该策略；CLI 必须显式 `--network-policy-env`。不放宽 TLS、重定向或云元数据地址规则，详见 [网络策略](backup-storage.md#明确授权内网-nas)。精确绑定、全 DNS 答案、撤销、默认拒绝及本地 TLS 协议回归通过；测试网络适配将合成内网 IP 转接到 loopback fixture，未用真实 NAS 联调。
+内网 NAS/MinIO 精确白名单已接通部署变量 `KEAIDANG_BACKUP_NETWORK_ALLOWLIST_JSON`，仅支持明确 host/port 与 RFC1918/ULA IP，默认仍只允许公网 HTTPS。上传、下载、保留和 S3 会话清理使用当前运行期策略，Drive 不采纳该策略；CLI 必须显式 `--network-policy-env`。不放宽 TLS、重定向或云元数据地址规则，详见 [网络策略](backup-storage.md#明确授权内网-nas)。精确绑定、全 DNS 答案、撤销、默认拒绝及本地 TLS 协议回归通过；测试网络适配将合成内网 IP 转接到 loopback fixture，未用真实 NAS 联调。
 
 ## 本轮续作：分片与跨进程继续
 
@@ -205,15 +205,15 @@ helper 用持久 root 记录追踪状态；重启遇到未完成阶段一律隔�
 
 ## Google Drive 的部署要求
 
-HTTPS 站点根仍由 `LANQIN_PUBLIC_BASE_URL` 指定。未配置环境变量时，超级管理员可直接在备份地点的 Google Drive 授权区点击「配置 OAuth 客户端」，填写 Client ID 和 Client Secret；保存后即时用于授权、回调及令牌刷新，不需要重启或修改 `.env`。客户端配置适用于全部 Drive 地点，修改 ID 或密钥后须重新授权受影响地点。在自己的 Google OAuth Web 客户端注册界面显示的回调地址：
+HTTPS 站点根仍由 `KEAIDANG_PUBLIC_BASE_URL` 指定。未配置环境变量时，超级管理员可直接在备份地点的 Google Drive 授权区点击「配置 OAuth 客户端」，填写 Client ID 和 Client Secret；保存后即时用于授权、回调及令牌刷新，不需要重启或修改 `.env`。客户端配置适用于全部 Drive 地点，修改 ID 或密钥后须重新授权受影响地点。在自己的 Google OAuth Web 客户端注册界面显示的回调地址：
 
 ```text
 https://your-mail.example/api/admin/backups/drive/oauth/callback
 ```
 
-实例还需原有 `LANQIN_BACKUP_SECRET_KEY` 加密凭据库；后台填写的客户端 ID 和密钥也进入加密配置，读取接口仅返回 ID、是否已有密钥及配置版本，不回显密钥。编辑同一 ID 时密钥留空表示保留，换 ID 时必须填写新密钥。客户端配置本身是凭据，不属于待重放任务；备份恢复仍需要原服务器加密主密钥解读它。
+实例还需原有 `KEAIDANG_BACKUP_SECRET_KEY` 加密凭据库；后台填写的客户端 ID 和密钥也进入加密配置，读取接口仅返回 ID、是否已有密钥及配置版本，不回显密钥。编辑同一 ID 时密钥留空表示保留，换 ID 时必须填写新密钥。客户端配置本身是凭据，不属于待重放任务；备份恢复仍需要原服务器加密主密钥解读它。
 
-环境变量 `LANQIN_BACKUP_DRIVE_CLIENT_ID`、`LANQIN_BACKUP_DRIVE_CLIENT_SECRET` 继续优先。只要其中任一项非空，后台入口就只读；不能把一半环境配置与数据库中另一半拼接。完整环境配置可继续沿用，部分缺失需在服务器补齐或移除后使用后台配置。更改客户端会令未完成的旧授权流程失效，旧令牌不会被混用到新客户端。
+环境变量 `KEAIDANG_BACKUP_DRIVE_CLIENT_ID`、`KEAIDANG_BACKUP_DRIVE_CLIENT_SECRET` 继续优先。只要其中任一项非空，后台入口就只读；不能把一半环境配置与数据库中另一半拼接。完整环境配置可继续沿用，部分缺失需在服务器补齐或移除后使用后台配置。更改客户端会令未完成的旧授权流程失效，旧令牌不会被混用到新客户端。
 
 界面不接收网盘密码或 refresh token；客户端尚不可用时授权按钮关闭。新建地点后点击授权，由 Google 同意页完成；每次授权创建独立应用备份文件夹，重新授权不删除旧目录，也不自动导入旧账户内容。
 
@@ -228,8 +228,8 @@ Drive 使用固定 Google HTTPS origins、证书和公网地址验证，拒绝�
 从独立可信位置保管的上传报告取得地点、object key（Drive 为文件 ID）及密文 SHA-256，配置文件仍只放凭据环境变量引用：
 
 ```text
-./tmp/lanqin-backup fetch --config /secure/destinations.json --destination r2 --object-key lanqin/lanqin-0123456789abcdef0123456789abcdef.age --expected-sha256 <trusted-64-hex> --out /staging/download.age
-./tmp/lanqin-backup restore --in /staging/download.age --identity-file /offline/recovery-key.txt --expected-sha256 <trusted-64-hex> --out /staging/new-recovery
+./tmp/keaidang-backup fetch --config /secure/destinations.json --destination r2 --object-key keaidang/keaidang-0123456789abcdef0123456789abcdef.age --expected-sha256 <trusted-64-hex> --out /staging/download.age
+./tmp/keaidang-backup restore --in /staging/download.age --identity-file /offline/recovery-key.txt --expected-sha256 <trusted-64-hex> --out /staging/new-recovery
 ```
 
 输出必须不存在。默认密文上限 1 GiB，可显式调至单 PUT 上限 5 GiB；下载有时限，不自动重试，失败只清除本次临时密文。停用地点可以显式读取，不会被自动启用。S3/WebDAV 只接受本应用生成的对象名及选定前缀；Drive 先验证父目录、地点和可信摘要元数据，再下载媒体。不会遍历或读取不相关云文件，不使用默认 AWS 凭据链。解密后可按恢复指南使用明确维护确认的 `install/rollback`；不是 Web 一键覆盖，也不自动启动服务。
@@ -257,7 +257,7 @@ Drive 使用固定 Google HTTPS origins、证书和公网地址验证，拒绝�
 - 两个独立 PostgreSQL 16.15、MySQL 8.4.13 原生/元数据合同脚本均 exit 0，包含发现队列、认证加密分页和原生运行态页排除；源记录保留。这是 Windows 本机隔离数据库与公开导入 CLI 验证，不是 Docker 部署或 Linux 维护协调端到端。新实例无上传历史/无本地 catalog 的三存储发现→密码重认证→实际 age/SQLite/安装器暂存验证，以及草稿/二进制附件闭环已通过；App 网络为注入，协议另用本地 TLS，不当作真实供应商端到端。
 - Linux 公开 Web 导入/维护 CLI 生命周期已加入测试分支，尚无 CI 运行结果；Windows 不绕过生产平台限制。PostgreSQL/MySQL 公开 Web `import-native`、容器到宿主路径映射及既有原生合同仍通过，临时数据库均已停止。
 - 之前修正的索引失败继续能力已包含在本轮全量中：所有目标密文都成功时不再提供无效的继续上传；mixed 任务只继续未成功的密文，保留原索引失败与 partial 状态。真实 HTTP 409/202、DTO、检查点与旧成功收据保全回归通过。
-- 可选 Compose 备份挂载及镜像中的 `lanqin-backup` 已接通；固定 `compose-go v2.4.9` 使用独立合成环境文件检查 12 个默认/构建/数据库组合通过，未读取或覆盖 `deploy/.env`。CI YAML 的 actionlint 与新增 Bash 片段的 shfmt 检查通过；没有本机 Docker CLI/镜像构建或远端 Actions 运行结果。
+- 可选 Compose 备份挂载及镜像中的 `keaidang-backup` 已接通；固定 `compose-go v2.4.9` 使用独立合成环境文件检查 12 个默认/构建/数据库组合通过，未读取或覆盖 `deploy/.env`。CI YAML 的 actionlint 与新增 Bash 片段的 shfmt 检查通过；没有本机 Docker CLI/镜像构建或远端 Actions 运行结果。
 - 本轮 Web helper UI 的完整 `pnpm --dir apps/web run check` 中 shadcn、i18n（当时 1791 项、10 个测试）与全量 ESLint 通过，仍被原 23 个文件的 Prettier 阶段阻断；单独构建、改动文件格式/lint 均通过，没有全仓格式化。随后补上仅成功/失败终态可关闭本地记录的入口，未知结果或需人工恢复时仍保留编号；最新 i18n 1792 项/10 个测试、shadcn、改动文件格式/lint 及 TypeScript/Vite 构建均通过。维护表单/计划加载/断连状态/未知结果/重新登录提示和终态收起等三语言实际 React SSR 共 126 断言通过，使用合成 Query cache，不是实际浏览器或真实 API/停服交互；此前独立发现的 60 项 SSR 仅为上一阶段证据。失败文件清单见 [管理端验证记录](backup-admin.md)。Computer Use 曾因无法可靠识别 Windows 浏览器 URL 而停止；390px/Portal/键盘等实际浏览器验收仍缺失。已停止的 task-owned 预览源码可逆归档为 `.tsx.txt`。
 - 本地真实 API/SQLite/生产前端保存每日 `23:58 Asia/Shanghai` 并显示正确下次触发；验证 Drive 地点无需手填 token，缺 OAuth 客户端时按钮禁用并明确提示。时间控件提交改为读取命名 FormData 字段，修复原生时间值更新时保存旧值的问题。浏览器未进行真实 Google 同意。
 - 真实本地 TLS 测试覆盖 Drive 多目标隔离、回调到新目录绑定、刷新令牌轮换/CAS、错误授权不阻断 S3、恶意 session URL/元数据/校验值拒绝；日志测试证明 callback code/state/provider error 不入应用请求日志，handler 仍收到真实参数。

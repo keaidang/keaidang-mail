@@ -12,9 +12,9 @@ import (
 	"runtime"
 	"strings"
 
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/nativedb"
-	"lanqin-email-api/internal/backup/online"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/nativedb"
+	"keaidang-mail-api/internal/backup/online"
 )
 
 // NativeDatabasePreparation is called only after the copied payload and report
@@ -41,7 +41,7 @@ func PrepareNativeFiles(ctx context.Context, container, workspace, driver, repor
 	if err != nil || !materializePrivateInfo(info) || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return nil, errInvalid
 	}
-	directory, err := os.MkdirTemp(work, ".lanqin-native-install-")
+	directory, err := os.MkdirTemp(work, ".keaidang-native-install-")
 	if err != nil {
 		return nil, errInvalid
 	}

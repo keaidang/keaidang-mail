@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 // An explicit user cancellation closes known incomplete S3 multipart sessions.

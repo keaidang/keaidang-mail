@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/catalog"
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/catalog"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 const backupRegistryKey = "backup.queue.v1"

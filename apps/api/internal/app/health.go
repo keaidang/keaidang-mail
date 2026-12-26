@@ -133,7 +133,7 @@ func (a *App) checkStorageReady() error {
 }
 
 func checkDirectoryWritable(dir string) error {
-	file, err := os.CreateTemp(dir, ".lanqin-health-*")
+	file, err := os.CreateTemp(dir, ".keaidang-health-*")
 	if err != nil {
 		return err
 	}

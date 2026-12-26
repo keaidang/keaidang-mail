@@ -57,7 +57,7 @@ func CreateDriveBackupFolder(ctx context.Context, client *http.Client, token, na
 	if client == nil || token == "" || !identifierPattern.MatchString(destination) || len(name) > 128 {
 		return "", errors.New("invalid Drive folder request")
 	}
-	data, _ := json.Marshal(map[string]any{"name": "LanQin Backups - " + name, "mimeType": "application/vnd.google-apps.folder", "appProperties": map[string]string{"lanqinDestination": destination}})
+	data, _ := json.Marshal(map[string]any{"name": "Keaidang Backups - " + name, "mimeType": "application/vnd.google-apps.folder", "appProperties": map[string]string{"keaidangDestination": destination}})
 	r, err := driveRequest(ctx, client, "POST", driveFiles+"?fields=id", token, bytes.NewReader(data))
 	if err != nil {
 		return "", err
@@ -76,7 +76,7 @@ func CreateDriveBackupFolder(ctx context.Context, client *http.Client, token, na
 }
 
 func (d *driveUploader) put(ctx context.Context, name string, body *io.SectionReader, a *artifact) error {
-	metadata, _ := json.Marshal(map[string]any{"name": name, "parents": []string{d.folder}, "appProperties": map[string]string{"lanqinDestination": d.destination, "lanqinSHA256": a.sha256}})
+	metadata, _ := json.Marshal(map[string]any{"name": name, "parents": []string{d.folder}, "appProperties": map[string]string{"keaidangDestination": d.destination, "keaidangSHA256": a.sha256}})
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size,md5Checksum,appProperties", bytes.NewReader(metadata))
 	if err != nil {
 		return &uploadError{code: "invalid_request"}
@@ -126,7 +126,7 @@ func (d *driveUploader) put(ctx context.Context, name string, body *io.SectionRe
 		return err
 	}
 	md5Bytes, err := base64.StdEncoding.DecodeString(a.md5)
-	if err != nil || !strings.EqualFold(result.MD5, hex.EncodeToString(md5Bytes)) || !ValidDriveID(result.ID) || result.Size != strconv.FormatInt(a.size, 10) || result.AppProperties["lanqinSHA256"] != a.sha256 || result.AppProperties["lanqinDestination"] != d.destination {
+	if err != nil || !strings.EqualFold(result.MD5, hex.EncodeToString(md5Bytes)) || !ValidDriveID(result.ID) || result.Size != strconv.FormatInt(a.size, 10) || result.AppProperties["keaidangSHA256"] != a.sha256 || result.AppProperties["keaidangDestination"] != d.destination {
 		return &uploadError{code: "invalid_provider_response"}
 	}
 	d.resultID = result.ID

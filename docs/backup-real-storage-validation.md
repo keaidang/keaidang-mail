@@ -54,7 +54,7 @@ MinIO 使用官方仓库固定 release tag 的源码构建。官方二进制下�
 
 详细请求 DTO 见 [API](API.md)、[Web 恢复](backup-web-restore.md) 与 [主机 helper](backup-maintenance-host.md)。日程示例应按本次测试环境选择未来 due，不能照搬已过去的 `05:16`；本轮没有通过倒拨系统时钟或直接造 job 达成定时成功。
 
-本机工作区 `E:\Projet\LanQin-Email` 的关键证据集中为：
+本机工作区 `E:\Projet\keaidang-mail` 的关键证据集中为：
 
 ```text
 tmp/issue34-docker-vm/run24/execution.json

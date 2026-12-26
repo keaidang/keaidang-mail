@@ -13,8 +13,8 @@ import (
 	"runtime"
 	"time"
 
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/install"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/install"
 )
 
 func nativeFileBytes(name string, limit int64) ([]byte, error) {

@@ -6,12 +6,12 @@
 
 ## 发布索引
 
-管理端上传使用已有 `LANQIN_BACKUP_SECRET_KEY`，在密文上传成功后完整回读，再发布不可覆盖的认证索引并回读校验。原始 `state=succeeded` 表示密文上传结果；`index_state=succeeded|failed` 单独表示索引结果。索引失败不能改写密文已经上传的事实，但任务会明确报告部分完成，不据此清理该地点的旧备份。
+管理端上传使用已有 `KEAIDANG_BACKUP_SECRET_KEY`，在密文上传成功后完整回读，再发布不可覆盖的认证索引并回读校验。原始 `state=succeeded` 表示密文上传结果；`index_state=succeeded|failed` 单独表示索引结果。索引失败不能改写密文已经上传的事实，但任务会明确报告部分完成，不据此清理该地点的旧备份。
 
 独立 CLI 必须显式选择包含原主密钥的环境变量，值为 Base64 编码的 32 字节；不要把值写到命令行或配置 JSON：
 
 ```text
-./lanqin-backup upload --config /secure/destinations.json --in /backups/mail.age --expected-sha256 <trusted-sha256> --index-key-env BACKUP_INDEX_KEY --spool-dir /private/spool
+./keaidang-backup upload --config /secure/destinations.json --in /backups/mail.age --expected-sha256 <trusted-sha256> --index-key-env BACKUP_INDEX_KEY --spool-dir /private/spool
 ```
 
 未指定 `--index-key-env` 的旧 CLI 上传保持原行为，不发布独立发现索引。恢复索引与 age 加密各有职责：索引主密钥用于来源认证，归档创建时的备份密码或 age 私钥用于解密；都要在云端之外独立保管。更换实例的凭据库密钥不会让新密钥验证旧索引，需使用原索引主密钥进行发现。
@@ -21,7 +21,7 @@
 若密文已成功而索引发布失败，或要将有独立可信收据的旧对象纳入发现，可显式重试发布，命令会再次完整回读密文，不重新上传密文。管理端「继续任务」只继续尚未成功的密文传输；所有密文均成功而仅索引失败时不展示该入口，API 也拒绝空重试。混合失败任务可以继续其余密文，但不会悄悄清除旧索引错误：
 
 ```text
-./lanqin-backup publish-index --config /secure/destinations.json --destination r2 --object-key lanqin/lanqin-0123456789abcdef0123456789abcdef.age --expected-sha256 <independently-trusted-sha256> --bytes <trusted-ciphertext-bytes> --index-key-env BACKUP_INDEX_KEY
+./keaidang-backup publish-index --config /secure/destinations.json --destination r2 --object-key keaidang/keaidang-0123456789abcdef0123456789abcdef.age --expected-sha256 <independently-trusted-sha256> --bytes <trusted-ciphertext-bytes> --index-key-env BACKUP_INDEX_KEY
 ```
 
 发布不能从同一不可信对象的未认证 metadata 自动取得 trusted SHA。已有索引只在认证后的地点、原地点 ID、对象、SHA、字节数一致时被视为幂等成功，不覆盖原索引。旧报告未记录原 Drive 地点 ID 时，不应猜测该 ID 来给旧媒体生成认证索引。
@@ -41,9 +41,9 @@ Google Drive 默认读取当前授权文件夹；若要找回历史副本，可�
 配置明确的原物理地点和新凭据。配置 ID/显示名称可以改变；S3 endpoint/bucket/prefix、WebDAV 集合或 Drive folder 必须与原索引物理绑定一致。下载仍使用当前配置的 endpoint 和网络策略，不信任索引提供任意 URL。
 
 ```text
-./lanqin-backup discover --config /secure/destinations.json --destination r2 --index-key-env BACKUP_INDEX_KEY --out /private/discovered.json
-./lanqin-backup fetch --config /secure/destinations.json --destination r2 --object-key lanqin/lanqin-0123456789abcdef0123456789abcdef.age --recovery-index-file /private/discovered.json --index-key-env BACKUP_INDEX_KEY --out /private/download.age
-./lanqin-backup restore --in /private/download.age --identity-file /offline/recovery-key.txt --expected-sha256 <authenticated-sha256-from-discover> --out /private/recovered
+./keaidang-backup discover --config /secure/destinations.json --destination r2 --index-key-env BACKUP_INDEX_KEY --out /private/discovered.json
+./keaidang-backup fetch --config /secure/destinations.json --destination r2 --object-key keaidang/keaidang-0123456789abcdef0123456789abcdef.age --recovery-index-file /private/discovered.json --index-key-env BACKUP_INDEX_KEY --out /private/download.age
+./keaidang-backup restore --in /private/download.age --identity-file /offline/recovery-key.txt --expected-sha256 <authenticated-sha256-from-discover> --out /private/recovered
 ```
 
 `discover --out`、`fetch --out` 和 `restore --out` 均不能覆盖现有结果。`fetch` 的索引模式与 `--expected-sha256` 互斥，必须同时提供 `--recovery-index-file` 和 `--index-key-env`。发现文件是包含认证条目的有界 JSON；重新使用时逐条验证 HMAC、格式与地点绑定，不信任其未认证外层顺序或数量。它不是恢复私钥，也不包含凭据。

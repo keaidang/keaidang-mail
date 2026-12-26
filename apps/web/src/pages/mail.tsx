@@ -255,7 +255,7 @@ type MessageContextMenuState = { message: MailMessage; x: number; y: number }
 type SidebarContextMenuState = { item: MailMenuItem; x: number; y: number }
 type FolderDropTarget = { key: string; edge: "before" | "after" | "end" }
 
-const MAIL_PAGE_SIZE_KEY = "lanqin:mail-page-size"
+const MAIL_PAGE_SIZE_KEY = "keaidang:mail-page-size"
 
 function getInitialMailPageSize(): MailPageSize {
   const stored = Number(localStorage.getItem(MAIL_PAGE_SIZE_KEY))
@@ -356,7 +356,7 @@ export function MailPage() {
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const [mailFilter, setMailFilter] = React.useState<MailFilter>("all")
   const [selectedMailboxId, setSelectedMailboxId] = React.useState(
-    () => localStorage.getItem("lanqin:selected-mailbox") || ""
+    () => localStorage.getItem("keaidang:selected-mailbox") || ""
   )
   const [selectedExternalAccountId, setSelectedExternalAccountId] = React.useState("")
   const [expandedExternalAccountIds, setExpandedExternalAccountIds] = React.useState<string[]>([])
@@ -1036,7 +1036,7 @@ export function MailPage() {
         setSelectedMailboxId("")
         setSelectedId(null)
       }
-      localStorage.removeItem("lanqin:selected-mailbox")
+      localStorage.removeItem("keaidang:selected-mailbox")
       return
     }
     if (!selectedMailboxId || !items.some((item) => item.id === selectedMailboxId)) {
@@ -1045,8 +1045,8 @@ export function MailPage() {
   }, [mailboxList.isSuccess, mailboxList.data?.items, selectedMailboxId])
 
   React.useEffect(() => {
-    if (selectedMailboxId) localStorage.setItem("lanqin:selected-mailbox", selectedMailboxId)
-    else localStorage.removeItem("lanqin:selected-mailbox")
+    if (selectedMailboxId) localStorage.setItem("keaidang:selected-mailbox", selectedMailboxId)
+    else localStorage.removeItem("keaidang:selected-mailbox")
   }, [selectedMailboxId])
 
   React.useEffect(() => {
@@ -1179,7 +1179,7 @@ export function MailPage() {
     if ("Notification" in window && Notification.permission === "granted") {
       const notification = new Notification(uiText(title), {
         body: uiText(description),
-        tag: `lanqin-mail-${activeMailboxId}`,
+        tag: `keaidang-mail-${activeMailboxId}`,
       })
       notification.onclick = () => {
         window.focus()
@@ -1190,6 +1190,32 @@ export function MailPage() {
   }, [activeMailboxId, notificationItems, qc, toast])
 
   React.useEffect(() => {
+    if (import.meta.env.VITE_GATEWAY_MODE === "edge") {
+      let stopped = false
+      let lastVersion = ""
+      const poll = async () => {
+        if (stopped || document.visibilityState !== "visible") return
+        try {
+          const data = await api.eventsPoll()
+          if (lastVersion && data.version && data.version !== lastVersion) {
+            qc.invalidateQueries({ queryKey: ["folders"] })
+            qc.invalidateQueries({ queryKey: ["messages"] })
+            qc.invalidateQueries({ queryKey: ["mail-stats"] })
+            qc.invalidateQueries({ queryKey: ["labels"] })
+            qc.invalidateQueries({ queryKey: ["mail-notifications"] })
+          }
+          if (data.version) lastVersion = data.version
+        } catch {
+          // Ignore transient edge poll errors
+        }
+      }
+      const timer = window.setInterval(() => void poll(), 12_000)
+      void poll()
+      return () => {
+        stopped = true
+        window.clearInterval(timer)
+      }
+    }
     const events = new EventSource("/api/events", { withCredentials: true })
     events.addEventListener("sync", () => {
       qc.invalidateQueries({ queryKey: ["folders"] })
@@ -1849,7 +1875,7 @@ export function MailPage() {
       <SidebarHeader className={cn("border-b py-3", sidebarCollapsed ? "px-2" : "px-3")}>
         <AccountHeader
           collapsed={sidebarCollapsed}
-          name={me.data?.user.displayName || selectedMailbox?.address || "LanQin"}
+          name={me.data?.user.displayName || selectedMailbox?.address || "Keaidang"}
           email={me.data?.user.email || selectedMailbox?.address}
           darkMode={darkMode}
           onToggleTheme={() => setDarkMode((value) => !value)}

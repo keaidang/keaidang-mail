@@ -16,10 +16,10 @@ import (
 	"unicode/utf8"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/catalog"
-	"lanqin-email-api/internal/backup/install"
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/catalog"
+	"keaidang-mail-api/internal/backup/install"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 var errBackupRestoreBusy = errors.New("backup_restore_busy")

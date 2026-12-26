@@ -1,6 +1,6 @@
 services:
-  lanqin-email:
-    image: ${LANQIN_IMAGE:-ghcr.io/lanqin996/lanqin-email:latest}
+  keaidang-mail:
+    image: ${KEAIDANG_IMAGE:-ghcr.io/keaidang/keaidang-mail:latest}
     env_file: .env
     ports:
       - "80:80"

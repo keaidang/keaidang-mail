@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup/preservation"
+	"keaidang-mail-api/internal/backup/preservation"
 )
 
 var ErrPreservation = errors.New("maintenance preservation could not be verified; retain original containers and all preservation artifacts")

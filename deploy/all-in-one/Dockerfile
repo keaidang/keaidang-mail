@@ -9,9 +9,9 @@ COPY apps/api ./
 ARG TARGETOS
 ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/lanqin-api ./cmd/server
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/keaidang-api ./cmd/server
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/lanqin-backup ./cmd/backup
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/keaidang-backup ./cmd/backup
 
 FROM --platform=$BUILDPLATFORM node:20-bookworm-slim AS web-build
 WORKDIR /src
@@ -19,7 +19,7 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web/package.json apps/web/package.json
 RUN corepack enable && corepack prepare pnpm@10.28.2 --activate
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile --filter lanqin-email-web...
+    pnpm install --frozen-lockfile --filter keaidang-mail-web...
 COPY apps/web apps/web
 ARG VITE_APP_VERSION=""
 ARG VITE_RELEASE_URL=""
@@ -36,25 +36,26 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sqlite dovecot-mysql dovecot-pgsql ssl-cert \
     rspamd
 
-COPY --from=api-build /out/lanqin-api /usr/local/bin/lanqin-api
-COPY --from=api-build /out/lanqin-backup /usr/local/bin/lanqin-backup
+COPY --from=api-build /out/keaidang-api /usr/local/bin/keaidang-api
+COPY --from=api-build /out/keaidang-backup /usr/local/bin/keaidang-backup
 COPY --from=web-build /src/apps/web/dist /usr/share/nginx/html
 
-COPY deploy/all-in-one/supervisord.conf /etc/supervisor/conf.d/lanqin.conf
+COPY deploy/all-in-one/supervisord.conf /etc/supervisor/conf.d/keaidang.conf
 COPY deploy/all-in-one/nginx.conf /etc/nginx/sites-enabled/default
 COPY deploy/all-in-one/entrypoint.sh /entrypoint.sh
 
 COPY deploy/postfix/main.cf /etc/postfix/main.cf
 COPY deploy/postfix/master.cf /etc/postfix/master.cf
 COPY deploy/postfix/sqlite-*.cf /etc/postfix/
-COPY deploy/postfix/configure-db.sh /usr/local/bin/lanqin-postfix-configure-db
+COPY deploy/postfix/configure-db.sh /usr/local/bin/keaidang-postfix-configure-db
+COPY deploy/postfix/configure-backup-mx.sh /usr/local/bin/keaidang-postfix-configure-backup-mx
 COPY deploy/dovecot/dovecot.conf /etc/dovecot/dovecot.conf
 COPY deploy/dovecot/dovecot-sql.conf.ext /etc/dovecot/dovecot-sql.conf.ext
-COPY deploy/dovecot/configure-db.sh /usr/local/bin/lanqin-dovecot-configure-db
+COPY deploy/dovecot/configure-db.sh /usr/local/bin/keaidang-dovecot-configure-db
 COPY deploy/rspamd/local.d/ /etc/rspamd/local.d/
-COPY deploy/rspamd/sync-dkim.sh /usr/local/bin/lanqin-rspamd-sync-dkim
+COPY deploy/rspamd/sync-dkim.sh /usr/local/bin/keaidang-rspamd-sync-dkim
 
-RUN chmod +x /entrypoint.sh /usr/local/bin/lanqin-rspamd-sync-dkim /usr/local/bin/lanqin-postfix-configure-db /usr/local/bin/lanqin-dovecot-configure-db && mkdir -p /run/nginx /run/rspamd /var/mail/vhosts /data /var/lib/rspamd/dkim
+RUN chmod +x /entrypoint.sh /usr/local/bin/keaidang-rspamd-sync-dkim /usr/local/bin/keaidang-postfix-configure-db /usr/local/bin/keaidang-postfix-configure-backup-mx /usr/local/bin/keaidang-dovecot-configure-db && mkdir -p /run/nginx /run/rspamd /var/mail/vhosts /data /var/lib/rspamd/dkim
 
 EXPOSE 80 443 25 465 587 993 995
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \

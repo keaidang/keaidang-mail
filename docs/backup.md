@@ -32,7 +32,7 @@
 ```text
 offline-snapshot/
   data/
-    lanqin.db
+    keaidang.db
     attachments/...
     ...其他 data 持久化文件
   mail/...
@@ -49,9 +49,9 @@ offline-snapshot/
 
 ## 格式与密钥
 
-格式为 `age(tar(manifest + data + mail + dkim))`，使用 `filippo.io/age`，不自行实现密码算法。第一版不压缩。加密清单 `lanqin-backup.json` 为 `version=1`、`driver=sqlite`；旧命令使用 `scope=offline-data`，在线命令使用 `scope=online-data`，后者还要求有效的 `data/backup-online.json` 完成清单。旧版只理解离线 scope 的恢复器会拒绝在线归档，不应绕过检查。
+格式为 `age(tar(manifest + data + mail + dkim))`，使用 `filippo.io/age`，不自行实现密码算法。第一版不压缩。加密清单 `keaidang-backup.json` 为 `version=1`、`driver=sqlite`；旧命令使用 `scope=offline-data`，在线命令使用 `scope=online-data`，后者还要求有效的 `data/backup-online.json` 完成清单。旧版只理解离线 scope 的恢复器会拒绝在线归档，不应绕过检查。
 
-后台新备份使用管理员自设密码的 age scrypt 加密；密码通过 `LANQIN_BACKUP_SECRET_KEY` 加密保存以供计划任务使用。该主密钥负责配置加密及云端索引认证，不是备份恢复密码。历史密码归档仍需当时密码，不会随改密自动更新。
+后台新备份使用管理员自设密码的 age scrypt 加密；密码通过 `KEAIDANG_BACKUP_SECRET_KEY` 加密保存以供计划任务使用。该主密钥负责配置加密及云端索引认证，不是备份恢复密码。历史密码归档仍需当时密码，不会随改密自动更新。
 
 历史公钥归档及原始 CLI 的显式 X25519 公钥模式仍兼容，不会自动回退到环境公钥。该模式恢复私钥由管理员离线保管，不需留在邮件服务器上。CLI 不接受命令行私钥值，也不将私钥打印到终端。丢失历史密码或私钥不能通过重置站点密码恢复旧备份。下文公钥命令是独立 CLI 的显式选择，不是后台新备份的启用步骤。
 
@@ -66,25 +66,25 @@ age 的认证加密可以检测密文被修改/截断，**不等于签名证明�
 在源码根目录构建（Go 版本以 `apps/api/go.mod` 为准）：
 
 ```text
-go -C apps/api build -o ../../tmp/lanqin-backup ./cmd/backup
+go -C apps/api build -o ../../tmp/keaidang-backup ./cmd/backup
 ```
 
 Windows 的构建输出可加 `.exe` 后缀。以下命令以 Linux、已准备好的隔离离线快照为例；私钥、密文、恢复目录均放在源快照之外，输出父目录需预先存在且权限合适：
 
 ```text
-./tmp/lanqin-backup keygen --identity-file /secure/offline/recovery-key.txt
+./tmp/keaidang-backup keygen --identity-file /secure/offline/recovery-key.txt
 ```
 
 仅标准输出公钥（例如 `age1...`），私钥文件独占创建，不会覆盖同名文件。将私钥安全转移离线保存后，备份机只需公钥：
 
 ```text
-./tmp/lanqin-backup create --snapshot /staging/offline-snapshot --recipient age1... --out /backups/sample.age --confirm-offline-snapshot
+./tmp/keaidang-backup create --snapshot /staging/offline-snapshot --recipient age1... --out /backups/sample.age --confirm-offline-snapshot
 ```
 
 命令会输出密文 SHA-256 收据，必须与备份分开保管在可信位置。输出文件只有在导出完成、关闭并同步后才以不覆盖现有文件的方式发布；文件系统需支持同目录硬链接。不支持时失败，不退化为覆盖式重命名。
 
 ```text
-./tmp/lanqin-backup restore --in /backups/sample.age --identity-file /secure/offline/recovery-key.txt --expected-sha256 <trusted-64-hex-receipt> --out /staging/restore-attempt
+./tmp/keaidang-backup restore --in /backups/sample.age --identity-file /secure/offline/recovery-key.txt --expected-sha256 <trusted-64-hex-receipt> --out /staging/restore-attempt
 ```
 
 `--out` 必须是不存在的新目录，不接受已有空目录，更不允许覆盖运行目录。成功结果为：
@@ -107,8 +107,8 @@ restore-attempt/
 维护保全包使用不同的 `maintenance-preservation` scope，不能交给普通 `restore` 冒充 data/mail/dkim 恢复。取得独立可信的密文收据和私钥文件后，只做完整验证或恢复到不存在的隔离证据目录：
 
 ```text
-./tmp/lanqin-backup preservation-verify --in /private/preservation.age --identity-file /offline/preservation-key.txt --expected-sha256 <trusted-cipher-sha256>
-./tmp/lanqin-backup preservation-restore --in /private/preservation.age --identity-file /offline/preservation-key.txt --expected-sha256 <trusted-cipher-sha256> --out /private/new-preservation-evidence
+./tmp/keaidang-backup preservation-verify --in /private/preservation.age --identity-file /offline/preservation-key.txt --expected-sha256 <trusted-cipher-sha256>
+./tmp/keaidang-backup preservation-restore --in /private/preservation.age --identity-file /offline/preservation-key.txt --expected-sha256 <trusted-cipher-sha256> --out /private/new-preservation-evidence
 ```
 
 两条命令均核验完整密文和 payload；`preservation-verify` 不写明文文件，`preservation-restore` 只生成私有 manifest、顺序编号的 opaque payload 和最后的 `READY`，不按 manifest 中的来源说明写回原路径或展开 spool。默认上限为总 payload 256 MiB、160 项，可用 `--max-bytes/--max-entries` 收紧。实际部署资产选择、队列隔离确认及所有阶段证据保留规则见 [维护保全](backup-preservation.md)。

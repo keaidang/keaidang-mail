@@ -17,7 +17,7 @@ for (const [key, translations] of Object.entries(exactTranslations)) {
 
 // Protocols, product names, sample addresses and punctuation are not interface prose.
 const literalExemptions = new Set([
-  "LanQin Email", "DNS", "SMTP", "HTML", "SSL/TLS", "STARTTLS", "Message-ID",
+  "Keaidang Mail", "DNS", "SMTP", "HTML", "SSL/TLS", "STARTTLS", "Message-ID",
   "Message-ID：", "Telegram", "GitHub", "Gmail OAuth2", "Microsoft 365 / Outlook OAuth2",
   "Linux.do SSO", "Turnstile", "API Token", "● IMAP", "● POP3", "● SMTP", "MB",
   "TTL:", "s", "mail.example.com", "https://mail.example.com", "127.0.0.1",

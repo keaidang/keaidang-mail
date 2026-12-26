@@ -267,7 +267,7 @@ func lockExternalSchema(ctx context.Context, conn *sql.Conn, driver string) (fun
 		}, nil
 	case databaseDriverMySQL:
 		var acquired sql.NullInt64
-		if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK('lanqin_email_external_schema_v1', 30)`).Scan(&acquired); err != nil {
+		if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK('keaidang_mail_external_schema_v1', 30)`).Scan(&acquired); err != nil {
 			return nil, fmt.Errorf("external schema: acquire MySQL lock: %w", err)
 		}
 		if !acquired.Valid || acquired.Int64 != 1 {
@@ -276,7 +276,7 @@ func lockExternalSchema(ctx context.Context, conn *sql.Conn, driver string) (fun
 		return func() {
 			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = conn.ExecContext(unlockCtx, `SELECT RELEASE_LOCK('lanqin_email_external_schema_v1')`)
+			_, _ = conn.ExecContext(unlockCtx, `SELECT RELEASE_LOCK('keaidang_mail_external_schema_v1')`)
 		}, nil
 	default:
 		return nil, fmt.Errorf("external schema: unsupported database driver %q", driver)
@@ -319,7 +319,7 @@ func validateExternalSchema(ctx context.Context, conn dbQueryer, actual []string
 	sort.Strings(actual)
 	if strings.Join(actual, "\x00") != strings.Join(expected, "\x00") {
 		return fmt.Errorf(
-			"external schema: database is not empty and does not match LanQin schema v%d; use a new empty database or run an explicit import (found tables: %s)",
+			"external schema: database is not empty and does not match Keaidang schema v%d; use a new empty database or run an explicit import (found tables: %s)",
 			externalSchemaVersion,
 			strings.Join(actual, ", "),
 		)
@@ -429,7 +429,7 @@ func migrateExternalSchemaV2(ctx context.Context, conn *sql.Conn, driver string,
 	got := append([]string(nil), actual...)
 	sort.Strings(got)
 	if strings.Join(got, "\x00") != strings.Join(legacy, "\x00") {
-		return fmt.Errorf("external schema: database does not match LanQin schema v1 (found tables: %s)", strings.Join(got, ", "))
+		return fmt.Errorf("external schema: database does not match Keaidang schema v1 (found tables: %s)", strings.Join(got, ", "))
 	}
 	var name string
 	if err := conn.QueryRowContext(ctx, `SELECT name FROM schema_migrations WHERE version=1`).Scan(&name); err != nil || name != migrationName {
@@ -494,7 +494,7 @@ func migrateExternalSchemaV3(ctx context.Context, conn *sql.Conn, driver string,
 	got := append([]string(nil), actual...)
 	sort.Strings(got)
 	if strings.Join(got, "\x00") != strings.Join(legacy, "\x00") {
-		return fmt.Errorf("external schema: database does not match LanQin schema v2 (found tables: %s)", strings.Join(got, ", "))
+		return fmt.Errorf("external schema: database does not match Keaidang schema v2 (found tables: %s)", strings.Join(got, ", "))
 	}
 	statements := registrationInviteExternalSchemaStatements()
 	if driver == databaseDriverMySQL {
@@ -588,7 +588,7 @@ func migrateExternalSchemaV4(ctx context.Context, conn *sql.Conn, driver string,
 	got := append([]string(nil), actual...)
 	sort.Strings(got)
 	if strings.Join(got, "\x00") != strings.Join(legacy, "\x00") {
-		return fmt.Errorf("external schema: database does not match LanQin schema v3 (found tables: %s)", strings.Join(got, ", "))
+		return fmt.Errorf("external schema: database does not match Keaidang schema v3 (found tables: %s)", strings.Join(got, ", "))
 	}
 	statements := telegramNotificationExternalSchemaStatements()
 	if driver == databaseDriverMySQL {
@@ -666,7 +666,7 @@ func migrateExternalSchemaV5(ctx context.Context, conn *sql.Conn, driver string,
 	got := append([]string(nil), actual...)
 	sort.Strings(got)
 	if strings.Join(got, "\x00") != strings.Join(legacy, "\x00") {
-		return fmt.Errorf("external schema: database does not match LanQin schema v4 (found tables: %s)", strings.Join(got, ", "))
+		return fmt.Errorf("external schema: database does not match Keaidang schema v4 (found tables: %s)", strings.Join(got, ", "))
 	}
 	statements := loginRateLimitExternalSchemaStatements()
 	if driver == databaseDriverMySQL {

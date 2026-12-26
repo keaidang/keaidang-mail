@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 type backupDriveTestTransport func(*http.Request) (*http.Response, error)
@@ -291,7 +291,7 @@ func TestBackupDriveOAuthCallbackCompletesWithLocalTLSFolderAndEncryptedBinding(
 			MimeType   string            `json:"mimeType"`
 			Properties map[string]string `json:"appProperties"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&metadata); err != nil || metadata.MimeType != "application/vnd.google-apps.folder" || metadata.Properties["lanqinDestination"] != id {
+		if err := json.NewDecoder(r.Body).Decode(&metadata); err != nil || metadata.MimeType != "application/vnd.google-apps.folder" || metadata.Properties["keaidangDestination"] != id {
 			t.Error("folder not app-owned", err)
 		}
 		w.Header().Set("Content-Type", "application/json")

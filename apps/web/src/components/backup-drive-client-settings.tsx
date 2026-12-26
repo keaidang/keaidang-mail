@@ -112,7 +112,7 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
   }
 
   return (
-    <div className="space-y-3" data-lanqin-i18n-ignore>
+    <div className="space-y-3" data-keaidang-i18n-ignore>
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/20 p-3">
         <div className="flex min-w-0 items-center gap-2">
           <ShieldCheck className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -184,7 +184,7 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
       <Dialog open={open} onOpenChange={setDialog}>
         <DialogContent
           aria-describedby={undefined}
-          data-lanqin-i18n-ignore
+          data-keaidang-i18n-ignore
           className="max-h-[90svh] overflow-y-auto"
         >
           <DialogHeader>

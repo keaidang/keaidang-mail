@@ -3,6 +3,7 @@ import type {
   User,
   AdminUser,
   AdminOverview,
+  GatewayNode,
   Domain,
   Mailbox,
   MailboxShare,
@@ -77,6 +78,45 @@ export * from "./api-types"
 
 const REQUEST_TIMEOUT_MS = 15_000
 const MAIL_DELIVERY_TIMEOUT_MS = 60_000
+const EDGE_DIRECT_UPLOAD_THRESHOLD_BYTES = 700_000
+const IS_EDGE_GATEWAY = import.meta.env.VITE_GATEWAY_MODE === "edge"
+
+async function sendViaGatewayOrPresigned<T>(
+  path: string,
+  kind: "send" | "draft" | "draft_update",
+  payload: SendPayload | DraftPayload,
+  draftId?: string
+): Promise<T> {
+  const serialized = JSON.stringify(payload)
+  const byteLength = new TextEncoder().encode(serialized).length
+  if (IS_EDGE_GATEWAY && byteLength >= EDGE_DIRECT_UPLOAD_THRESHOLD_BYTES) {
+    const ticket = await request<{ url: string; payloadMailboxId?: string }>(
+      "/api/gateway/presign-send",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          mailboxId: payload.mailboxId,
+          kind,
+          draftId: draftId || "",
+        }),
+      }
+    )
+    const directPayload = ticket.payloadMailboxId
+      ? { ...payload, mailboxId: ticket.payloadMailboxId }
+      : payload
+    return request<T>(ticket.url, {
+      method: "POST",
+      credentials: "omit",
+      body: JSON.stringify(directPayload),
+      timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
+    })
+  }
+  return request<T>(path, {
+    method: "POST",
+    body: serialized,
+    timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
+  })
+}
 
 async function request<T>(
   path: string,
@@ -428,9 +468,14 @@ export const api = {
     request<{ items: { id: string; targetMailboxId: string; status: string; attempts: number }[] }>(
       "/api/admin/local-delivery-jobs"
     ),
+  gatewayNodes: () => request<{ items: GatewayNode[] }>("/api/gateway/nodes"),
+  eventsPoll: () => request<{ version: string; nodes: Record<string, string> }>("/api/events/poll"),
   domains: () => request<ListResponse<Domain>>("/api/admin/domains"),
-  createDomain: (name: string) =>
-    request<Domain>("/api/admin/domains", { method: "POST", body: JSON.stringify({ name }) }),
+  createDomain: (name: string, nodeId?: string) =>
+    request<Domain>("/api/admin/domains", {
+      method: "POST",
+      body: JSON.stringify(nodeId ? { name, nodeId } : { name }),
+    }),
   updateDomain: (id: string, payload: { status: string }) =>
     request<Domain>(`/api/admin/domains/${id}`, { method: "POST", body: JSON.stringify(payload) }),
   deleteDomain: (id: string) =>
@@ -843,11 +888,7 @@ export const api = {
       }
     ),
   send: (payload: SendPayload) =>
-    request<MailMessage>("/api/mail/send", {
-      method: "POST",
-      body: JSON.stringify(payload),
-      timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
-    }),
+    sendViaGatewayOrPresigned<MailMessage>("/api/mail/send", "send", payload),
   scheduledSends: (mailboxId?: string) =>
     request<ListResponse<ScheduledSend>>(
       `/api/mail/scheduled-sends${mailboxId ? `?mailboxId=${encodeURIComponent(mailboxId)}` : ""}`
@@ -892,11 +933,12 @@ export const api = {
   cancelSendQueue: (id: string) =>
     request<SendQueueItem>(`/api/mail/send-queue/${id}`, { method: "DELETE" }),
   saveDraft: (payload: DraftPayload, id?: string) =>
-    request<MailMessage>(id ? `/api/mail/drafts/${id}` : "/api/mail/drafts", {
-      method: "POST",
-      body: JSON.stringify(payload),
-      timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
-    }),
+    sendViaGatewayOrPresigned<MailMessage>(
+      id ? `/api/mail/drafts/${id}` : "/api/mail/drafts",
+      id ? "draft_update" : "draft",
+      payload,
+      id
+    ),
   deleteDraft: (id: string) =>
     request<{ ok: boolean }>(`/api/mail/drafts/${id}`, { method: "DELETE" }),
   markRead: (id: string, read: boolean) =>

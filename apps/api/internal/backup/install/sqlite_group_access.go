@@ -7,11 +7,11 @@ import (
 )
 
 func validateSQLiteGroupSource(data string) error {
-	info, err := pinnedInfo(filepath.Join(data, "lanqin.db"), false)
+	info, err := pinnedInfo(filepath.Join(data, "keaidang.db"), false)
 	if err != nil || !sqliteSingleFile(info) {
 		return ErrSwitchUnsafe
 	}
-	for _, name := range []string{"lanqin-native.jsonl", "lanqin.db-wal", "lanqin.db-shm", "lanqin.db-journal"} {
+	for _, name := range []string{"keaidang-native.jsonl", "keaidang.db-wal", "keaidang.db-shm", "keaidang.db-journal"} {
 		if requireAbsent(filepath.Join(data, name)) != nil {
 			return ErrSwitchUnsafe
 		}
@@ -23,7 +23,7 @@ func setSQLiteGroupAccess(data string, owner Owner, ops switchOps) error {
 	if err := validateSQLiteGroupSource(data); err != nil {
 		return err
 	}
-	db, err := os.OpenFile(filepath.Join(data, "lanqin.db"), os.O_RDWR, 0)
+	db, err := os.OpenFile(filepath.Join(data, "keaidang.db"), os.O_RDWR, 0)
 	if err != nil {
 		return ErrSwitchUnsafe
 	}
@@ -80,12 +80,12 @@ func VerifySQLiteGroupAccess(ctx context.Context, journalFile string, targets Ta
 	if err != nil || !sqliteGroupDirectory(data, j.DataReadGID) {
 		return ErrSwitchUnsafe
 	}
-	for _, name := range []string{"lanqin.db", "lanqin.db-wal", "lanqin.db-shm"} {
+	for _, name := range []string{"keaidang.db", "keaidang.db-wal", "keaidang.db-shm"} {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		before, err := root.Lstat(name)
-		if os.IsNotExist(err) && name != "lanqin.db" {
+		if os.IsNotExist(err) && name != "keaidang.db" {
 			continue
 		}
 		if err != nil || !sqliteGroupFile(before, data, j.DataReadGID) {

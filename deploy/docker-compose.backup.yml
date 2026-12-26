@@ -1,11 +1,11 @@
 # Opt-in only: layer after docker-compose.yml. Pre-create all three private
 # directories as documented; never let Compose create public plaintext roots.
 services:
-  lanqin-email:
+  keaidang-mail:
     environment:
-      LANQIN_BACKUP_WORKSPACE: /backups/work
-      LANQIN_BACKUP_ARTIFACT_DIR: /backups/artifacts
-      LANQIN_BACKUP_RESTORE_DIR: /backups/restore
+      KEAIDANG_BACKUP_WORKSPACE: /backups/work
+      KEAIDANG_BACKUP_ARTIFACT_DIR: /backups/artifacts
+      KEAIDANG_BACKUP_RESTORE_DIR: /backups/restore
     volumes:
       - type: bind
         source: ./backups/work

@@ -74,7 +74,7 @@ func (s *s3Uploader) resume(ctx context.Context, a *artifact, store CheckpointSt
 		}
 		created, err := api.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
 			Bucket: aws.String(s.bucket), Key: aws.String(key), ContentType: aws.String("application/octet-stream"),
-			Metadata: map[string]string{"lanqin-sha256": a.sha256, "lanqin-destination": s.destination.ID, "lanqin-transfer": state.Name},
+			Metadata: map[string]string{"keaidang-sha256": a.sha256, "keaidang-destination": s.destination.ID, "keaidang-transfer": state.Name},
 		})
 		if err != nil {
 			return "", classify(err)
@@ -208,7 +208,7 @@ func (s *s3Uploader) verifyMultipartObject(ctx context.Context, api *s3.Client, 
 	if s.prefix != "" {
 		name = strings.TrimPrefix(key, s.prefix+"/")
 	}
-	if result.Metadata["lanqin-sha256"] != a.sha256 || result.Metadata["lanqin-destination"] != s.destination.ID || result.Metadata["lanqin-transfer"] != name || result.ContentLength != nil && *result.ContentLength >= 0 && *result.ContentLength != a.size {
+	if result.Metadata["keaidang-sha256"] != a.sha256 || result.Metadata["keaidang-destination"] != s.destination.ID || result.Metadata["keaidang-transfer"] != name || result.ContentLength != nil && *result.ContentLength >= 0 && *result.ContentLength != a.size {
 		result.Body.Close()
 		return false, &uploadError{code: "remote_verification_failed"}
 	}

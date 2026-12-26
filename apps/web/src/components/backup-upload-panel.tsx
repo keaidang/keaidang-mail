@@ -360,7 +360,7 @@ export function BackupUploadPanel({
   }
 
   return (
-    <section className="min-w-0 rounded-xl border bg-background" data-lanqin-i18n-ignore>
+    <section className="min-w-0 rounded-xl border bg-background" data-keaidang-i18n-ignore>
       <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
         <div className="flex items-center gap-2 text-sm font-medium">
           <Clock3 className="h-4 w-4" aria-hidden="true" />
@@ -445,7 +445,7 @@ export function BackupUploadPanel({
         )}
         {artifacts.data && !artifacts.data.available && (
           <div role="status" className="text-sm text-muted-foreground">
-            {uiText("请先配置 LANQIN_BACKUP_ARTIFACT_DIR 并由宿主机发布加密归档")}
+            {uiText("请先配置 KEAIDANG_BACKUP_ARTIFACT_DIR 并由宿主机发布加密归档")}
           </div>
         )}
         {artifacts.data?.available && !artifacts.data.items.length && (
@@ -546,7 +546,7 @@ export function BackupUploadPanel({
         <DialogContent
           className="max-h-[90svh] overflow-y-auto"
           aria-describedby={undefined}
-          data-lanqin-i18n-ignore
+          data-keaidang-i18n-ignore
         >
           <form onSubmit={submit} className="space-y-4">
             <DialogHeader>
@@ -576,7 +576,7 @@ export function BackupUploadPanel({
                   <SelectTrigger id="backup-artifact">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent data-lanqin-i18n-ignore>
+                  <SelectContent data-keaidang-i18n-ignore>
                     {artifacts.data?.items.map((item) => (
                       <SelectItem key={item.id} value={item.id}>
                         {formatDateTime(item.publishedAt)} · {formatBytes(item.bytes)} ·{" "}
@@ -668,7 +668,7 @@ export function BackupUploadPanel({
         <DialogContent
           className="max-h-[90svh] overflow-y-auto sm:max-w-2xl"
           aria-describedby={undefined}
-          data-lanqin-i18n-ignore
+          data-keaidang-i18n-ignore
         >
           <DialogHeader>
             <DialogTitle>

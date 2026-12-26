@@ -12,7 +12,7 @@
 {
   "preservation": {
     "recipient": "age1replace-with-a-real-x25519-public-key",
-    "identityEnv": "LANQIN_MAINTENANCE_PRESERVATION_IDENTITY",
+    "identityEnv": "KEAIDANG_MAINTENANCE_PRESERVATION_IDENTITY",
     "quarantineQueues": true,
     "assets": [
       { "path": "/private/deployment/tls/fullchain.pem", "sha256": "<trusted-64-hex>" },
@@ -49,8 +49,8 @@
 使用受保护、匹配公钥的独立私钥文件，以及可信收据中的 `cipherSHA256`：
 
 ```text
-./lanqin-backup preservation-verify --in /private/preservation-<manifest-sha256>.age --identity-file /offline/preservation-key.txt --expected-sha256 <trusted-cipher-sha256>
-./lanqin-backup preservation-restore --in /private/preservation-<manifest-sha256>.age --identity-file /offline/preservation-key.txt --expected-sha256 <trusted-cipher-sha256> --out /private/new-preservation-evidence
+./keaidang-backup preservation-verify --in /private/preservation-<manifest-sha256>.age --identity-file /offline/preservation-key.txt --expected-sha256 <trusted-cipher-sha256>
+./keaidang-backup preservation-restore --in /private/preservation-<manifest-sha256>.age --identity-file /offline/preservation-key.txt --expected-sha256 <trusted-cipher-sha256> --out /private/new-preservation-evidence
 ```
 
 `preservation-verify` 流式检查同一条密文的可信 SHA-256、age 最终认证、严格 manifest/tar、全部 payload 摘要和资源上限，不写明文文件。两条命令只输出计数、操作/计划绑定及验证状态，不打印来源说明、资产名或正文。

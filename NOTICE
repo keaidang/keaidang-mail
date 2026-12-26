@@ -1,0 +1,11 @@
+Keaidang Mail — Open Source License & Attribution Notice
+
+This project (Keaidang Mail) is a distributed email service derivative work
+based on the open-source LanQin-Email project (originally authored by LanQin996).
+
+In accordance with the GNU General Public License v3.0 (GPL-3.0):
+- The original license text is preserved verbatim in the root `LICENSE` file.
+- This derivative work continues to be distributed under GPL-3.0.
+- Substantial modifications have been made for multi-node distributed routing,
+  unified EdgeOne control-plane aggregation, mutual backup MX relay, and
+  Keaidang Mail rebranding.

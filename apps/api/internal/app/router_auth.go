@@ -24,6 +24,7 @@ func (a *App) Router() http.Handler {
 	r.Use(backupOAuthSafeLogger)
 	r.Use(middleware.Recoverer)
 	r.Use(a.corsMiddleware)
+	r.Use(a.gatewayAuthMiddleware)
 
 	r.Post("/auth-policy", a.handleAuthPolicy)
 	r.Get("/livez", a.handleLiveness)
@@ -112,6 +113,19 @@ func (a *App) Router() http.Handler {
 		r.Post("/open/v1/delivery-events", a.handleOpenAPIDeliveryWebhook)
 		r.Route("/open", func(r chi.Router) { a.registerOpenAPIRoutes(r) })
 		r.Route("/open/v1", func(r chi.Router) { a.registerOpenAPIRoutes(r) })
+
+		r.Route("/internal", func(r chi.Router) {
+			r.Get("/presigned/attachments/{id}", a.handlePresignedAttachment)
+			r.Post("/presigned/send", a.handlePresignedSend)
+			r.Group(func(r chi.Router) {
+				r.Use(a.requireGatewaySigned)
+				r.Get("/node-info", a.handleInternalNodeInfo)
+				r.Get("/sync-cursor", a.handleInternalSyncCursor)
+				r.Post("/users/sync", a.handleInternalUserSync)
+				r.Get("/relay-map", a.handleInternalRelayMap)
+				r.Post("/backup/snapshot", a.handleInternalBackupSnapshot)
+			})
+		})
 
 		r.Group(func(r chi.Router) {
 			r.Use(a.requireAuth)
@@ -317,6 +331,14 @@ func (a *App) corsMiddleware(next http.Handler) http.Handler {
 		// own machine would otherwise be unable to talk to the API. In production it
 		// only widens the attack surface, so it is tied to insecure-HTTP mode.
 		allowed := origin != "" && origin == a.cfg.PublicBaseURL
+		if !allowed && origin != "" && a.cfg.GatewayAllowedOrigins != "" {
+			for _, candidate := range strings.Split(a.cfg.GatewayAllowedOrigins, ",") {
+				if strings.TrimSpace(candidate) == origin {
+					allowed = true
+					break
+				}
+			}
+		}
 		if !allowed && origin != "" && a.cfg.AllowInsecureHTTP {
 			allowed = strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:")
 		}
@@ -378,6 +400,9 @@ func currentUser(r *http.Request) *User {
 }
 
 func (a *App) authenticateRequest(r *http.Request) (*User, error) {
+	if u, ok := r.Context().Value(gatewayUserContextKey).(*User); ok && u != nil {
+		return u, nil
+	}
 	cookie, err := r.Cookie(a.cfg.CookieName)
 	if err != nil || cookie.Value == "" {
 		return nil, errors.New("no session")

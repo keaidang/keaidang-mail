@@ -11,7 +11,7 @@ func TestRestoreIncompleteMarkerPreventsOpeningDatabaseOrStartingWorkers(t *test
 	for _, kind := range []string{"file", "directory", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
-			marker := filepath.Join(dir, ".lanqin-restore-incomplete")
+			marker := filepath.Join(dir, ".keaidang-restore-incomplete")
 			switch kind {
 			case "file":
 				if err := os.WriteFile(marker, []byte("not an activation authorization"), 0o600); err != nil {
@@ -26,7 +26,7 @@ func TestRestoreIncompleteMarkerPreventsOpeningDatabaseOrStartingWorkers(t *test
 					t.Skipf("symlink unavailable: %v", err)
 				}
 			}
-			db := filepath.Join(dir, "unopened", "lanqin.db")
+			db := filepath.Join(dir, "unopened", "keaidang.db")
 			a, err := New(Config{DBPath: db, DataDir: dir}, nil)
 			if a != nil || !errors.Is(err, errRestoreIncomplete) {
 				t.Fatal("partly restored data activated", err)
@@ -39,7 +39,7 @@ func TestRestoreIncompleteMarkerPreventsOpeningDatabaseOrStartingWorkers(t *test
 }
 
 func TestRestoreStagedAndPreparedDataCannotStartApplication(t *testing.T) {
-	for _, name := range []string{"backup-online.json", ".lanqin-restore-not-activated"} {
+	for _, name := range []string{"backup-online.json", ".keaidang-restore-not-activated"} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("untrusted marker content cannot authorize startup"), 0o600); err != nil {
 			t.Fatal(err)

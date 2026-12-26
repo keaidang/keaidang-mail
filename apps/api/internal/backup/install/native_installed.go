@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/nativedb"
-	"lanqin-email-api/internal/backup/online"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/nativedb"
+	"keaidang-mail-api/internal/backup/online"
 )
 
 func VerifyNativeInstalled(ctx context.Context, journal string, targets Targets, driver, reportSHA256, planSHA256 string, limits backup.Limits) (JournalInfo, error) {
@@ -52,7 +52,7 @@ func verifyInstalledPayload(ctx context.Context, journal string, targets Targets
 	databaseName := nativedb.Filename
 	if driver == "sqlite" {
 		version = 1
-		databaseName = "data/lanqin.db"
+		databaseName = "data/keaidang.db"
 	}
 	if json.Unmarshal(content, &report) != nil || report.Version != version || report.Scope != driver+"-reference-closure" || !report.Complete {
 		return JournalInfo{}, ErrSwitchUnsafe
@@ -87,7 +87,7 @@ func verifyInstalledPayload(ctx context.Context, journal string, targets Targets
 		if err != nil || len(decoded) != sha256.Size {
 			return JournalInfo{}, ErrSwitchUnsafe
 		}
-		stat, err := dataRoot.Lstat("lanqin.db")
+		stat, err := dataRoot.Lstat("keaidang.db")
 		if err != nil || !stat.Mode().IsRegular() || stat.Size() < 1 || stat.Size() > limits.MaxBytes {
 			return JournalInfo{}, ErrSwitchUnsafe
 		}
@@ -135,7 +135,7 @@ func verifyInstalledPayload(ctx context.Context, journal string, targets Targets
 				return ErrSwitchUnsafe
 			}
 			remaining -= stat.Size()
-			if name == ".lanqin-restore-"+info.TransactionID {
+			if name == ".keaidang-restore-"+info.TransactionID {
 				return nil
 			}
 			want, ok := expected[full]

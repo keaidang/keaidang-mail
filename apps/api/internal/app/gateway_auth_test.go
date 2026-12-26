@@ -1,0 +1,142 @@
+package app
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func signGatewayTestReq(t *testing.T, req *http.Request, secret, actAs, actAsRole string, body []byte) {
+	t.Helper()
+	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+	nonce := newID("nonce")
+	sum := sha256.Sum256(body)
+	sig := computeGatewaySignature(secret, req.Method, req.URL.Path, req.URL.RawQuery, hex.EncodeToString(sum[:]), ts, nonce, actAs, actAsRole)
+	req.Header.Set("X-Keaidang-Gateway-Version", "1")
+	req.Header.Set("X-Keaidang-Timestamp", ts)
+	req.Header.Set("X-Keaidang-Nonce", nonce)
+	if actAs != "" {
+		req.Header.Set("X-Keaidang-Act-As", actAs)
+	}
+	if actAsRole != "" {
+		req.Header.Set("X-Keaidang-Act-As-Role", actAsRole)
+	}
+	req.Header.Set("X-Keaidang-Signature", sig)
+}
+
+func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
+	const secret = "test-gateway-secret-32bytes-minimum!"
+	dir := newTestDir(t)
+	a := newTestAppWithConfig(t, Config{
+		Addr:              ":0",
+		DBPath:            filepath.Join(dir, "keaidang.db"),
+		DataDir:           filepath.Join(dir, "data"),
+		CookieName:        "keaidang_test",
+		SessionTTLHours:   24,
+		AdminEmail:        "admin@keaidang.local",
+		AdminPassword:     "ChangeMe123!",
+		PublicHostname:    "mail.example.test",
+		PublicBaseURL:     "http://localhost:5173",
+		AllowInsecureHTTP: true,
+		NodeID:            "us",
+		NodeName:          "US Buffalo",
+		NodeRegion:        "us-east",
+		GatewaySecret:     secret,
+		GatewayOnlyMode:   true,
+	})
+	router := a.Router()
+
+	// 1. Direct non-loopback request blocked when GatewayOnlyMode=true
+	reqDirect := httptest.NewRequest(http.MethodGet, "/api/public/settings", nil)
+	reqDirect.RemoteAddr = "203.0.113.10:54321"
+	recDirect := httptest.NewRecorder()
+	router.ServeHTTP(recDirect, reqDirect)
+	if recDirect.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for direct non-loopback in gateway-only mode, got %d: %s", recDirect.Code, recDirect.Body.String())
+	}
+
+	// 2. Signed request with Ensure-User provisions shadow user and authenticates /api/me
+	reqShadow := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	reqShadow.RemoteAddr = "203.0.113.11:54321"
+	reqShadow.Header.Set("X-Keaidang-Ensure-User", "true")
+	reqShadow.Header.Set("X-Keaidang-Act-As-Name", "Alice Shadow")
+	signGatewayTestReq(t, reqShadow, secret, "alice@example.com", "user", nil)
+	recShadow := httptest.NewRecorder()
+	router.ServeHTTP(recShadow, reqShadow)
+	if recShadow.Code != http.StatusOK {
+		t.Fatalf("expected 200 for signed shadow user /api/me, got %d: %s", recShadow.Code, recShadow.Body.String())
+	}
+	var meResp struct {
+		User User `json:"user"`
+	}
+	if err := json.Unmarshal(recShadow.Body.Bytes(), &meResp); err != nil {
+		t.Fatalf("unmarshal /api/me: %v", err)
+	}
+	if meResp.User.Email != "alice@example.com" || meResp.User.Role != "user" {
+		t.Fatalf("unexpected shadow user: %+v", meResp.User)
+	}
+
+	// 3. Replaying the exact same nonce must fail with 401
+	reqReplay := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	reqReplay.Header = reqShadow.Header.Clone()
+	recReplay := httptest.NewRecorder()
+	router.ServeHTTP(recReplay, reqReplay)
+	if recReplay.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed nonce, got %d", recReplay.Code)
+	}
+
+	// 4. Internal cluster endpoints work with gateway signature
+	reqNode := httptest.NewRequest(http.MethodGet, "/api/internal/node-info", nil)
+	signGatewayTestReq(t, reqNode, secret, "", "", nil)
+	recNode := httptest.NewRecorder()
+	router.ServeHTTP(recNode, reqNode)
+	if recNode.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/internal/node-info, got %d: %s", recNode.Code, recNode.Body.String())
+	}
+
+	// 5. Internal user sync disables shadow user
+	syncBody := []byte(`{"email":"alice@example.com","displayName":"Alice Shadow","role":"user","disabled":true}`)
+	reqSync := httptest.NewRequest(http.MethodPost, "/api/internal/users/sync", bytes.NewReader(syncBody))
+	reqSync.Header.Set("Content-Type", "application/json")
+	signGatewayTestReq(t, reqSync, secret, "", "", syncBody)
+	recSync := httptest.NewRecorder()
+	router.ServeHTTP(recSync, reqSync)
+	if recSync.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/internal/users/sync, got %d: %s", recSync.Code, recSync.Body.String())
+	}
+
+	reqDisabled := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReq(t, reqDisabled, secret, "alice@example.com", "user", nil)
+	recDisabled := httptest.NewRecorder()
+	router.ServeHTTP(recDisabled, reqDisabled)
+	if recDisabled.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for disabled shadow user, got %d", recDisabled.Code)
+	}
+
+	// 6. Reserved SQLite snapshot hook works
+	reqSnap := httptest.NewRequest(http.MethodPost, "/api/internal/backup/snapshot", nil)
+	signGatewayTestReq(t, reqSnap, secret, "", "", nil)
+	recSnap := httptest.NewRecorder()
+	router.ServeHTTP(recSnap, reqSnap)
+	if recSnap.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for /api/internal/backup/snapshot, got %d: %s", recSnap.Code, recSnap.Body.String())
+	}
+
+	// 7. Presigned attachment link rejects expired/invalid sig
+	badExp := strconv.FormatInt(time.Now().UTC().Add(-time.Minute).Unix(), 10)
+	badSig := computePresignedAttachmentSig(secret, "att_123", badExp, "admin@keaidang.local", "0")
+	reqPresign := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_123?exp=%s&uid=admin@keaidang.local&admin=0&sig=%s", badExp, badSig), nil)
+	recPresign := httptest.NewRecorder()
+	router.ServeHTTP(recPresign, reqPresign)
+	if recPresign.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for expired presigned link, got %d", recPresign.Code)
+	}
+}

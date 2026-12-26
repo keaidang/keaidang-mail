@@ -110,7 +110,7 @@ type PendingConfirm = {
   confirmText: string
   onConfirm: () => void
 }
-const projectRepositoryUrl = "https://github.com/LanQin996/LanQin-Email"
+const projectRepositoryUrl = "https://github.com/keaidang/keaidang-mail"
 const projectTelegramUrl = "https://t.me/+EhII7MSyi3QwNDQ5"
 const projectTag = import.meta.env.VITE_APP_VERSION || ""
 const projectReleaseUrl =
@@ -529,7 +529,7 @@ function UsersSection({
     onError: (e) => toast({ title: "删除失败", description: errorMessage(e) }),
   })
   return (
-    <div className="space-y-4" data-lanqin-i18n-ignore>
+    <div className="space-y-4" data-keaidang-i18n-ignore>
       {!loading && !failed && (
         <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           <Stat icon={<Users />} label={uiText("用户总数")} value={uiText("{0}", [users.length])} />
@@ -1321,6 +1321,9 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {(domain.nodeName || domain.nodeId) && (
+                <Badge variant="outline">{domain.nodeName || domain.nodeId}</Badge>
+              )}
               <Badge variant={domain.status === "active" ? "default" : "secondary"}>
                 {domain.status === "active" ? uiText("启用") : uiText("停用")}
               </Badge>
@@ -2440,7 +2443,7 @@ function SystemSettingsSection({
       api.updateSystemSettings({
         publicHostname: fieldValue(form, "publicHostname", settings?.publicHostname || ""),
         publicBaseUrl: fieldValue(form, "publicBaseUrl", settings?.publicBaseUrl || ""),
-        siteTitle: fieldValue(form, "siteTitle", settings?.siteTitle || "LanQin Email"),
+        siteTitle: fieldValue(form, "siteTitle", settings?.siteTitle || "Keaidang Mail"),
         smtpHost: fieldValue(form, "smtpHost", settings?.smtpHost || ""),
         smtpPort: fieldValue(form, "smtpPort", settings?.smtpPort || "25"),
         smtpUsername: fieldValue(form, "smtpUsername", settings?.smtpUsername || ""),
@@ -2604,7 +2607,7 @@ function SystemSettingsSection({
             <Field
               name="siteTitle"
               label={uiText("网站标题")}
-              defaultValue={settings?.siteTitle || "LanQin Email"}
+              defaultValue={settings?.siteTitle || "Keaidang Mail"}
               maxLength={80}
             />
             <Field
@@ -2893,7 +2896,7 @@ function SystemSettingsSection({
                     <div className="font-medium">Gmail OAuth2</div>
                     <div className="text-xs text-muted-foreground">
                       {uiText("回调地址：{0}/api/external-imap-oauth/gmail/callback", [
-                        (settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(/\/$/, ""),
+                        (settings?.publicBaseUrl || "${KEAIDANG_PUBLIC_BASE_URL}").replace(/\/$/, ""),
                       ])}
                     </div>
                   </div>
@@ -2922,7 +2925,7 @@ function SystemSettingsSection({
                     <div className="font-medium">Microsoft 365 / Outlook OAuth2</div>
                     <div className="text-xs text-muted-foreground">
                       {uiText("回调地址：{0}/api/external-imap-oauth/outlook/callback", [
-                        (settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(/\/$/, ""),
+                        (settings?.publicBaseUrl || "${KEAIDANG_PUBLIC_BASE_URL}").replace(/\/$/, ""),
                       ])}
                     </div>
                   </div>
@@ -3549,7 +3552,7 @@ function AboutProjectCard() {
   const latestRelease = useQuery({
     queryKey: ["github", "latest-release"],
     queryFn: async () => {
-      const res = await fetch("https://api.github.com/repos/LanQin996/LanQin-Email/releases/latest")
+      const res = await fetch("https://api.github.com/repos/keaidang/keaidang-mail/releases/latest")
       if (!res.ok) throw new Error("rate limited or unavailable")
       return res.json() as Promise<{ tag_name: string; html_url: string }>
     },
@@ -4175,7 +4178,7 @@ function UserDetailsDialog({
       <DialogContent
         className="max-h-[90svh] overflow-y-auto sm:max-w-2xl"
         aria-describedby={undefined}
-        data-lanqin-i18n-ignore
+        data-keaidang-i18n-ignore
         onCloseAutoFocus={(event) => {
           event.preventDefault()
           onRestoreFocus()
@@ -4903,8 +4906,23 @@ function CreateDomainDialog() {
   const qc = useQueryClient()
   const { toast } = useToast()
   const [open, setOpen] = React.useState(false)
+  const [nodeId, setNodeId] = React.useState("")
+  const nodesQuery = useQuery({
+    queryKey: ["gateway-nodes"],
+    queryFn: api.gatewayNodes,
+    retry: false,
+    enabled: open,
+  })
+  const nodes = nodesQuery.data?.items || []
+  React.useEffect(() => {
+    if (!nodeId && nodes.length > 0) {
+      const preferred = nodes.find((n) => n.enabled && n.healthy) || nodes[0]
+      if (preferred) setNodeId(preferred.id)
+    }
+  }, [nodeId, nodes])
   const mut = useMutation({
-    mutationFn: (form: FormData) => api.createDomain(String(form.get("name"))),
+    mutationFn: (form: FormData) =>
+      api.createDomain(String(form.get("name")), nodes.length > 0 ? nodeId : undefined),
     onSuccess: () => {
       invalidateAdmin(qc)
       setOpen(false)
@@ -4932,6 +4950,17 @@ function CreateDomainDialog() {
           }}
         >
           <Field name="name" label={uiText("域名")} placeholder="example.com" />
+          {nodes.length > 0 && (
+            <SelectField
+              label={uiText("部署节点")}
+              value={nodeId}
+              onValueChange={setNodeId}
+              items={nodes.map((n) => [
+                n.id,
+                `${n.name}${n.mxHost ? ` (${n.mxHost})` : ""}${n.healthy ? "" : " [offline]"}`,
+              ])}
+            />
+          )}
           <DialogFooter>
             <Button disabled={mut.isPending}>{uiText("创建")}</Button>
           </DialogFooter>
@@ -4982,7 +5011,7 @@ function CreateMailboxDialog({ domains, users }: { domains: Domain[]; users: Adm
           {uiText("添加邮箱")}
         </Button>
       </DialogTrigger>
-      <DialogContent aria-describedby={undefined} data-lanqin-i18n-ignore>
+      <DialogContent aria-describedby={undefined} data-keaidang-i18n-ignore>
         <DialogHeader>
           <DialogTitle>{uiText("添加邮箱")}</DialogTitle>
         </DialogHeader>
@@ -5341,6 +5370,7 @@ function DomainSelect({
           {domains.map((d) => (
             <SelectItem key={d.id} value={d.id}>
               {d.name}
+              {d.nodeName ? ` (${d.nodeName})` : ""}
             </SelectItem>
           ))}
         </SelectContent>

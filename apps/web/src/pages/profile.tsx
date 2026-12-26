@@ -193,7 +193,7 @@ export function ProfilePage() {
   const sidebarPanelRef = React.useRef<ImperativePanelHandle>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const [mailboxId, setMailboxId] = React.useState(
-    () => localStorage.getItem("lanqin:selected-mailbox") || ""
+    () => localStorage.getItem("keaidang:selected-mailbox") || ""
   )
   const [darkMode, setDarkMode] = React.useState(getInitialTheme)
   const [displayMode, setDisplayMode] = useDisplayMode()
@@ -689,14 +689,14 @@ export function ProfilePage() {
     const items = mailboxes.data?.items || []
     if (items.length === 0) {
       if (mailboxId) setMailboxId("")
-      localStorage.removeItem("lanqin:selected-mailbox")
+      localStorage.removeItem("keaidang:selected-mailbox")
       return
     }
     if (!mailboxId || !items.some((m) => m.id === mailboxId)) setMailboxId(items[0].id)
   }, [mailboxId, mailboxes.isSuccess, mailboxes.data?.items])
   React.useEffect(() => {
-    if (mailboxId) localStorage.setItem("lanqin:selected-mailbox", mailboxId)
-    else localStorage.removeItem("lanqin:selected-mailbox")
+    if (mailboxId) localStorage.setItem("keaidang:selected-mailbox", mailboxId)
+    else localStorage.removeItem("keaidang:selected-mailbox")
   }, [mailboxId])
   React.useEffect(() => {
     applyTheme(darkMode, themeMountedRef.current)
@@ -764,7 +764,7 @@ export function ProfilePage() {
       <SidebarHeader className={cn("border-b py-4", sidebarCollapsed ? "px-2" : "px-4")}>
         <AccountHeader
           collapsed={sidebarCollapsed}
-          name={user.displayName || selectedMailbox?.address || "LanQin"}
+          name={user.displayName || selectedMailbox?.address || "Keaidang"}
           email={user.email || selectedMailbox?.address}
           darkMode={darkMode}
           onToggleTheme={() => setDarkMode((v) => !v)}
@@ -5094,7 +5094,7 @@ function StatsSection({
     }
   }
   return (
-    <div className="space-y-4" data-lanqin-i18n-ignore>
+    <div className="space-y-4" data-keaidang-i18n-ignore>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Select
           value={mailbox?.id || ""}
@@ -5104,7 +5104,7 @@ function StatsSection({
           <SelectTrigger className="w-full sm:w-72" aria-label={uiText("选择邮箱")}>
             <SelectValue placeholder={uiText("未选择邮箱")} />
           </SelectTrigger>
-          <SelectContent data-lanqin-i18n-ignore>
+          <SelectContent data-keaidang-i18n-ignore>
             {mailboxes.map((item) => (
               <SelectItem key={item.id} value={item.id}>
                 {item.address}

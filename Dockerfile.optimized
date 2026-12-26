@@ -29,11 +29,11 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -trimpath \
     -ldflags="-w -s -X main.version=${VERSION:-dev} -X main.buildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    -o /out/lanqin-api \
+    -o /out/keaidang-api \
     ./cmd/server
 
 # 验证二进制文件
-RUN /out/lanqin-api --version || echo "Binary built successfully"
+RUN /out/keaidang-api --version || echo "Binary built successfully"
 
 # ============ 阶段 2: Web 构建 ============
 FROM node:20-alpine AS web-build
@@ -53,7 +53,7 @@ RUN corepack enable && \
 
 # 安装依赖，使用 BuildKit cache mount
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile --filter lanqin-email-web...
+    pnpm install --frozen-lockfile --filter keaidang-mail-web...
 
 # 复制源代码
 COPY apps/web apps/web
@@ -72,9 +72,9 @@ RUN pnpm --dir apps/web run build && \
 # ============ 阶段 3: 最终运行镜像 ============
 FROM alpine:3.19
 
-LABEL maintainer="LanQin Email Team" \
-      description="LanQin Email - Self-hosted Webmail with SMTP/IMAP" \
-      org.opencontainers.image.source="https://github.com/LanQin996/LanQin-Email"
+LABEL maintainer="Keaidang Mail Team" \
+      description="Keaidang Mail - Self-hosted Webmail with SMTP/IMAP" \
+      org.opencontainers.image.source="https://github.com/keaidang/keaidang-mail"
 
 # 安装运行时依赖
 RUN apk add --no-cache \
@@ -99,37 +99,37 @@ RUN apk add --no-cache \
     && rm -rf /var/cache/apk/*
 
 # 创建运行用户（安全最佳实践）
-RUN addgroup -g 1000 lanqin && \
-    adduser -D -u 1000 -G lanqin lanqin
+RUN addgroup -g 1000 keaidang && \
+    adduser -D -u 1000 -G keaidang keaidang
 
 # 从构建阶段复制二进制文件
-COPY --from=api-build /out/lanqin-api /usr/local/bin/lanqin-api
+COPY --from=api-build /out/keaidang-api /usr/local/bin/keaidang-api
 COPY --from=web-build /src/apps/web/dist /usr/share/nginx/html
 
 # 复制配置文件
-COPY deploy/all-in-one/supervisord.conf /etc/supervisor/conf.d/lanqin.conf
+COPY deploy/all-in-one/supervisord.conf /etc/supervisor/conf.d/keaidang.conf
 COPY deploy/all-in-one/nginx.conf /etc/nginx/http.d/default.conf
 COPY deploy/all-in-one/entrypoint.sh /entrypoint.sh
 
 COPY deploy/postfix/main.cf /etc/postfix/main.cf
 COPY deploy/postfix/master.cf /etc/postfix/master.cf
 COPY deploy/postfix/sqlite-*.cf /etc/postfix/
-COPY deploy/postfix/configure-db.sh /usr/local/bin/lanqin-postfix-configure-db
+COPY deploy/postfix/configure-db.sh /usr/local/bin/keaidang-postfix-configure-db
 
 COPY deploy/dovecot/dovecot.conf /etc/dovecot/dovecot.conf
 COPY deploy/dovecot/dovecot-sql.conf.ext /etc/dovecot/dovecot-sql.conf.ext
-COPY deploy/dovecot/configure-db.sh /usr/local/bin/lanqin-dovecot-configure-db
+COPY deploy/dovecot/configure-db.sh /usr/local/bin/keaidang-dovecot-configure-db
 
 COPY deploy/rspamd/local.d/ /etc/rspamd/local.d/
-COPY deploy/rspamd/sync-dkim.sh /usr/local/bin/lanqin-rspamd-sync-dkim
+COPY deploy/rspamd/sync-dkim.sh /usr/local/bin/keaidang-rspamd-sync-dkim
 
 # 设置权限和创建必要的目录
 RUN chmod +x /entrypoint.sh \
-    /usr/local/bin/lanqin-rspamd-sync-dkim \
-    /usr/local/bin/lanqin-postfix-configure-db \
-    /usr/local/bin/lanqin-dovecot-configure-db && \
+    /usr/local/bin/keaidang-rspamd-sync-dkim \
+    /usr/local/bin/keaidang-postfix-configure-db \
+    /usr/local/bin/keaidang-dovecot-configure-db && \
     mkdir -p /run/nginx /run/rspamd /var/mail/vhosts /data /var/lib/rspamd/dkim && \
-    chown -R lanqin:lanqin /data /var/mail/vhosts /var/lib/rspamd/dkim
+    chown -R keaidang:keaidang /data /var/mail/vhosts /var/lib/rspamd/dkim
 
 # 健康检查
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \
@@ -146,6 +146,6 @@ EXPOSE 80 443 25 465 587 993 995
 WORKDIR /data
 
 # 使用非 root 用户运行（部分服务需要 root，由 supervisor 管理）
-# USER lanqin
+# USER keaidang
 
 CMD ["/entrypoint.sh"]

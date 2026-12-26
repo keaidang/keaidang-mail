@@ -54,7 +54,7 @@ func OpenFileCheckpointStore(directory, namespace string, key []byte) (*FileChec
 		return nil, errCheckpointFile
 	}
 	fail := func() (*FileCheckpointStore, error) { root.Close(); return nil, errCheckpointFile }
-	name := ".lanqin-" + namespace + ".lock"
+	name := ".keaidang-" + namespace + ".lock"
 	lockInfo, lockErr := root.Lstat(name)
 	if lockErr == nil && !lockInfo.Mode().IsRegular() || lockErr != nil && !errors.Is(lockErr, os.ErrNotExist) {
 		return fail()
@@ -70,7 +70,7 @@ func OpenFileCheckpointStore(directory, namespace string, key []byte) (*FileChec
 		return fail()
 	}
 	derived := make([]byte, 32)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, key, nil, []byte("lanqin/backup/upload-checkpoints/v1/"+namespace)), derived); err != nil {
+	if _, err := io.ReadFull(hkdf.New(sha256.New, key, nil, []byte("keaidang/backup/upload-checkpoints/v1/"+namespace)), derived); err != nil {
 		lock.Close()
 		return fail()
 	}
@@ -112,7 +112,7 @@ func (s *FileCheckpointStore) name(id string) (string, []byte, error) {
 	if s.root == nil || !identifierPattern.MatchString(id) {
 		return "", nil, errCheckpointFile
 	}
-	aad := []byte("lanqin-upload-checkpoint-v1\x00" + s.namespace + "\x00" + id)
+	aad := []byte("keaidang-upload-checkpoint-v1\x00" + s.namespace + "\x00" + id)
 	hash := sha256.Sum256(aad)
 	return "checkpoint-" + hex.EncodeToString(hash[:]) + ".bin", aad, nil
 }
@@ -252,7 +252,7 @@ type checkpointIndex struct {
 }
 
 func (s *FileCheckpointStore) indexName() (string, []byte) {
-	aad := []byte("lanqin-upload-checkpoint-index-v1\x00" + s.namespace)
+	aad := []byte("keaidang-upload-checkpoint-index-v1\x00" + s.namespace)
 	hash := sha256.Sum256(aad)
 	return "checkpoint-" + hex.EncodeToString(hash[:]) + ".index", aad
 }

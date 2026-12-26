@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/go-sql-driver/mysql"
-	"lanqin-email-api/internal/backup/nativedb"
+	"keaidang-mail-api/internal/backup/nativedb"
 )
 
 var errNativeDatabaseBackup = errors.New("native database snapshot cannot be safely created or restored")

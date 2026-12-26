@@ -100,7 +100,7 @@ export function MailHtmlFrame({
   return (
     <iframe
       ref={iframeRef}
-      data-lanqin-i18n-ignore
+      data-keaidang-i18n-ignore
       title={translateUiText("邮件正文", language)}
       className={className || "block w-full border-0 bg-white"}
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"

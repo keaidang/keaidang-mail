@@ -105,11 +105,11 @@ function scheduleToIcs(schedule: ScheduleDraft) {
   const end = schedule.allDay
     ? new Date(start.getTime() + 24 * 60 * 60 * 1000)
     : new Date(start.getTime() + schedule.durationMinutes * 60 * 1000)
-  const uid = `${Date.now()}-${Math.random().toString(36).slice(2)}@lanqin-email`
+  const uid = `${Date.now()}-${Math.random().toString(36).slice(2)}@keaidang-mail`
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
-    "PRODID:-//LanQin Email//Webmail//CN",
+    "PRODID:-//Keaidang Mail//Webmail//CN",
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
     "BEGIN:VEVENT",

@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup/preservation"
+	"keaidang-mail-api/internal/backup/preservation"
 )
 
 type preservationCLIFixture struct {

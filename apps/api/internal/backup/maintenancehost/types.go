@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode"
 
-	"lanqin-email-api/internal/backup/maintenance"
+	"keaidang-mail-api/internal/backup/maintenance"
 )
 
 var (

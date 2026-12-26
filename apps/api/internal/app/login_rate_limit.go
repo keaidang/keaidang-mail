@@ -65,7 +65,7 @@ func normalizeLoginClientIP(remoteAddr string) string {
 }
 
 func loginRateLimitHash(scope, value string) string {
-	sum := sha256.Sum256([]byte("lanqin-login-rate-limit\x00" + scope + "\x00" + value))
+	sum := sha256.Sum256([]byte("keaidang-login-rate-limit\x00" + scope + "\x00" + value))
 	return hex.EncodeToString(sum[:])
 }
 

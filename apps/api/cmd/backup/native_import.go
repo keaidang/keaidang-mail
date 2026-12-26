@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"lanqin-email-api/internal/app"
-	"lanqin-email-api/internal/backup"
+	"keaidang-mail-api/internal/app"
+	"keaidang-mail-api/internal/backup"
 )
 
 func runImportNative(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -47,7 +47,7 @@ func runImportNative(ctx context.Context, args []string, stdout, stderr io.Write
 		if !ok || stateDSN == "" || len(stateDSN) > 16384 || stateDSN == value {
 			return errors.New("native Web task DSN unavailable or not separate from the empty target")
 		}
-		result, err := app.ImportWebNativeBackupAt(ctx, app.Config{DBDriver: *driver, DBDSN: value}, stateDSN, *webRoot, *webRecordedRoot, os.Getenv("LANQIN_BACKUP_SECRET_KEY"), *webJob, *workspace, limits)
+		result, err := app.ImportWebNativeBackupAt(ctx, app.Config{DBDriver: *driver, DBDSN: value}, stateDSN, *webRoot, *webRecordedRoot, os.Getenv("KEAIDANG_BACKUP_SECRET_KEY"), *webJob, *workspace, limits)
 		return writeNativeImportReceipt(stdout, result, err)
 	}
 	if *passwordFile != "" {

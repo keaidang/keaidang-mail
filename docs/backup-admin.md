@@ -6,12 +6,12 @@
 
 ## 配置主密钥
 
-在 API 进程的受保护环境中设置 `LANQIN_BACKUP_SECRET_KEY`，值必须是 **Base64 编码的 32 字节随机密钥**，例如通过 `openssl rand -base64 32` 生成。不要使用站点密码、S3 Secret 或 age 恢复私钥替代。
+在 API 进程的受保护环境中设置 `KEAIDANG_BACKUP_SECRET_KEY`，值必须是 **Base64 编码的 32 字节随机密钥**，例如通过 `openssl rand -base64 32` 生成。不要使用站点密码、S3 Secret 或 age 恢复私钥替代。
 
 - 主密钥只从环境读取，不接受管理端修改、不写入数据库、不通过 API 返回。未配置/格式不正确不会阻止邮件应用启动，但无法新增、编辑或删除地点。
 - 全部地点记录（包括地址、ID、名称及凭据）使用标准 AES-256-GCM、独立随机 nonce 和固定用途 AAD 加密，保存在已有 `system_settings` 的 `backup.destinations.v1` 项。没有新增数据表或修改现有表结构。
 - 不能只把数据库内的 endpoint 改成另一个地址以复用旧凭据：认证会失败；地址及凭据属于同一加密记录。管理员通过 API 更换地址时也必须重新填写凭据。
-- 主密钥与 age 离线恢复私钥用途不同。数据库快照内的加密配置不是主密钥副本；整站恢复后要重新使用这些地点凭据，仍需原始 `LANQIN_BACKUP_SECRET_KEY`。在独立可信位置离线保存它，不要连同配置数据库一起暴露。
+- 主密钥与 age 离线恢复私钥用途不同。数据库快照内的加密配置不是主密钥副本；整站恢复后要重新使用这些地点凭据，仍需原始 `KEAIDANG_BACKUP_SECRET_KEY`。在独立可信位置离线保存它，不要连同配置数据库一起暴露。
 - **尚无主密钥轮换工具。** 不要直接更换或丢弃已有密钥。错误/缺失密钥或被篡改密文会使已有配置读取失败（`503`），不会清空后悄悄覆盖。需恢复原密钥或另行设计可审计迁移。
 - Compose 的 `env_file` 会传递所配置的环境；仅向需要的 API 进程提供该密钥。此变更没有改写 `deploy/.env`、重启服务或触碰生产数据。
 
@@ -19,7 +19,7 @@
 
 ### 管理员自设备份密码与历史公钥归档
 
-超级管理员必须在备份设置中输入并确认自己的备份密码；未设置时不能新建备份或启用计划，也不会自动生成密码。`LANQIN_BACKUP_RECIPIENT` 即使保留旧值也不能启用后台新备份。新密码为 8–128 个 Unicode 字符（按码点计数），不能全为空白或包含控制字符；首尾空格按原样保留。归档使用标准 age scrypt 密码加密，服务端为自动任务保存的密码通过既有主密钥加密后落库，读取接口仅返回已设置状态与不透明配置标识，不回显密码。
+超级管理员必须在备份设置中输入并确认自己的备份密码；未设置时不能新建备份或启用计划，也不会自动生成密码。`KEAIDANG_BACKUP_RECIPIENT` 即使保留旧值也不能启用后台新备份。新密码为 8–128 个 Unicode 字符（按码点计数），不能全为空白或包含控制字符；首尾空格按原样保留。归档使用标准 age scrypt 密码加密，服务端为自动任务保存的密码通过既有主密钥加密后落库，读取接口仅返回已设置状态与不透明配置标识，不回显密码。
 
 8–128 字符限制仅用于新设置或修改的密码；旧规则下已保存的密码继续可读、可执行备份及验证旧密码，历史归档恢复也不受新长度限制影响。字符按 Unicode 码点计数，不按 UTF-8 字节或浏览器 UTF-16 长度计数，不进行 Unicode 归一化。
 
@@ -27,7 +27,7 @@
 
 后台不再提供公钥模式。历史 age 公钥归档仍可用对应 `AGE-SECRET-KEY-...` 私钥恢复，原始 CLI 的显式 `--recipient` / 私钥恢复参数仍兼容，但不会自动回退到环境公钥。保留历史私钥，不要因设置新密码而丢弃；应用不会自动持有它或重新加密旧归档。
 
-密码、age 私钥与 `LANQIN_BACKUP_SECRET_KEY` 分别承担归档解密、归档解密与凭据库/索引认证职责。**在另一台服务器离线解密已取得的密码归档，只需该归档的密码及独立可信 SHA-256 收据，不依赖原应用主密钥；从远端自动发现和验证旧索引仍需要原主密钥及云端访问权限。** 只记住备份密码，不代表新实例能自动发现所有旧备份，也不能解开原数据库内的地点凭据。见 [密码归档恢复](backup-restore.md#1-取回并验证) 与 [独立发现](backup-discovery.md)。
+密码、age 私钥与 `KEAIDANG_BACKUP_SECRET_KEY` 分别承担归档解密、归档解密与凭据库/索引认证职责。**在另一台服务器离线解密已取得的密码归档，只需该归档的密码及独立可信 SHA-256 收据，不依赖原应用主密钥；从远端自动发现和验证旧索引仍需要原主密钥及云端访问权限。** 只记住备份密码，不代表新实例能自动发现所有旧备份，也不能解开原数据库内的地点凭据。见 [密码归档恢复](backup-restore.md#1-取回并验证) 与 [独立发现](backup-discovery.md)。
 
 接口需要会话认证以及实际 `role=admin`，不向开放 API Token 增加备份接口。即使普通用户被授予全部系统设置权限，仍不能读取或修改地点。
 
@@ -49,7 +49,7 @@
         "endpoint": "https://s3.example.invalid",
         "region": "auto",
         "bucket": "mail-backups",
-        "prefix": "lanqin",
+        "prefix": "keaidang",
         "pathStyle": true
       }
     }
@@ -80,11 +80,11 @@
 
 ### 启用管理端新建备份
 
-除既有 `LANQIN_BACKUP_SECRET_KEY`、`LANQIN_BACKUP_ARTIFACT_DIR` 外，还需配置工作目录并设置备份密码：
+除既有 `KEAIDANG_BACKUP_SECRET_KEY`、`KEAIDANG_BACKUP_ARTIFACT_DIR` 外，还需配置工作目录并设置备份密码：
 
-- 在后台自行设置并确认备份密码；不要求 `LANQIN_BACKUP_RECIPIENT`，也不自动生成密码。
+- 在后台自行设置并确认备份密码；不要求 `KEAIDANG_BACKUP_RECIPIENT`，也不自动生成密码。
 - 旧环境公钥或旧公钥模式记录不能代替该设置；未设置密码的旧计划不能继续生成新归档，需设置密码后重新确认计划。历史归档和恢复能力不因此改密或删除。
-- `LANQIN_BACKUP_WORKSPACE`：预先存在的私有可写工作目录，真实路径必须在 data/mail 源根之外。Unix 权限只允许属主访问；Windows 需设置私有 ACL。认证归档目录也必须在源根之外，新建任务需要 API 对它有写权限；只有手动发布+上传时 API 可只读挂载。
+- `KEAIDANG_BACKUP_WORKSPACE`：预先存在的私有可写工作目录，真实路径必须在 data/mail 源根之外。Unix 权限只允许属主访问；Windows 需设置私有 ACL。认证归档目录也必须在源根之外，新建任务需要 API 对它有写权限；只有手动发布+上传时 API 可只读挂载。
 
 浏览器只提交当前密码配置的 `expectedRecipient`（`password:<opaque-generation>`），不是密码本身或任意加密目标。地点 revision、加密配置标识和幂等 nonce 在打开确认窗时固定；配置变化返回 `409` 或在执行前失败，不能悄悄使用另一密码或公钥。每个父任务串行使用现有租约队列，采集最多三十分钟、SQLite 子步骤五分钟、全任务一小时；上传仍有限并发/重试。管理端目前将采集 payload 限为 896 MiB，并另设 1 GiB 密文硬上限，超过即失败而非生成残缺对象。加上明文、密文、认证目录副本及上传 spool，磁盘峰值可接近上限的 3–4 倍。
 
@@ -92,7 +92,7 @@
 
 ### 容器部署的可选备份挂载
 
-API 和 all-in-one 镜像现在都构建并包含 `/usr/local/bin/lanqin-backup`。需使用包含该改动的新构建或版本；本地源码改变不等于已发布的 `latest` 镜像已经更新。默认 Compose 不新增备份挂载，`deploy/.env.example` 的旧公钥兼容项、工作区、归档/恢复目录和 Drive OAuth 客户端值均留空，部署者显式启用并在后台自设备份密码。
+API 和 all-in-one 镜像现在都构建并包含 `/usr/local/bin/keaidang-backup`。需使用包含该改动的新构建或版本；本地源码改变不等于已发布的 `latest` 镜像已经更新。默认 Compose 不新增备份挂载，`deploy/.env.example` 的旧公钥兼容项、工作区、归档/恢复目录和 Drive OAuth 客户端值均留空，部署者显式启用并在后台自设备份密码。
 
 选用 `deploy/docker-compose.backup.yml`（all-in-one）或 `deploy/docker-compose.stack.backup.yml`（分体，仅 API 服务）。覆盖文件把宿主机 `deploy/backups/work`、`deploy/backups/artifacts`、`deploy/backups/restore` 分别挂到容器 `/backups/work`、`/backups/artifacts`、`/backups/restore`，独立于邮件源根；工作区和恢复区会包含私密明文。挂载声明 `create_host_path: false`，不会依赖 Compose 自动创建可能过宽的目录。
 
@@ -103,9 +103,9 @@ install -d -m 0700 -o "$API_UID" -g "$API_GID" \
   deploy/backups deploy/backups/work deploy/backups/artifacts deploy/backups/restore
 ```
 
-在已有的受保护 `deploy/.env` 中设置 `LANQIN_BACKUP_SECRET_KEY`，然后由管理员在后台自行设置并确认备份密码；仅配置旧 `LANQIN_BACKUP_RECIPIENT` 不会启用新备份。选用的覆盖文件会设置三个 `/backups` 容器路径，不在 `.env` 放恢复私钥。需要 Drive 时，可在地点授权区配置共享 OAuth Client ID 和 Client Secret，加密保存后即时生效，无需编辑环境文件。若任一 Drive 客户端环境变量非空，则继续以环境配置优先，后台只读；部分环境参数缺失时不能混用数据库配置。不要为启用备份重新复制 `.env.example` 覆盖已有部署密码。
+在已有的受保护 `deploy/.env` 中设置 `KEAIDANG_BACKUP_SECRET_KEY`，然后由管理员在后台自行设置并确认备份密码；仅配置旧 `KEAIDANG_BACKUP_RECIPIENT` 不会启用新备份。选用的覆盖文件会设置三个 `/backups` 容器路径，不在 `.env` 放恢复私钥。需要 Drive 时，可在地点授权区配置共享 OAuth Client ID 和 Client Secret，加密保存后即时生效，无需编辑环境文件。若任一 Drive 客户端环境变量非空，则继续以环境配置优先，后台只读；部分环境参数缺失时不能混用数据库配置。不要为启用备份重新复制 `.env.example` 覆盖已有部署密码。
 
-仅需要内网 NAS 时再设置 `LANQIN_BACKUP_NETWORK_ALLOWLIST_JSON`；空值保留公网默认。精确 JSON 示例和约束见 [网络策略](backup-storage.md#明确授权内网-nas)，不要将它替换成全网段/CIDR或允许任意私网的标志。分体部署只给 API 挂备份目录并授予该策略；其他邮件服务不需要这项访问配置。
+仅需要内网 NAS 时再设置 `KEAIDANG_BACKUP_NETWORK_ALLOWLIST_JSON`；空值保留公网默认。精确 JSON 示例和约束见 [网络策略](backup-storage.md#明确授权内网-nas)，不要将它替换成全网段/CIDR或允许任意私网的标志。分体部署只给 API 挂备份目录并授予该策略；其他邮件服务不需要这项访问配置。
 
 先渲染检查所选组合，再在计划的部署变更窗口应用。以下为 all-in-one 默认数据库示例；使用 MySQL/PostgreSQL 时，在基础文件和备份文件之间保留已有的对应数据库覆盖文件。构建型部署也继续保留原构建覆盖文件和镜像配置：
 
@@ -145,12 +145,12 @@ CI 配置检查覆盖 all-in-one 默认/MySQL/PostgreSQL 加备份文件及分�
 
 ### 上传操作员已发布的归档
 
-API 额外配置 `LANQIN_BACKUP_ARTIFACT_DIR` 为预先存在的私有目录（容器内外路径按挂载对应）；发布端需要写权限，API 仅需读权限，可只读挂载。不要放在 Web 静态目录，也不要放入需要递归采集的 data/mail/dkim 源目录，避免把旧备份再次打包。不配置时不启动上传 worker，邮箱功能继续运行。API 从不接收浏览器传入的本地路径，也不直接上传当前运行中的数据库文件。
+API 额外配置 `KEAIDANG_BACKUP_ARTIFACT_DIR` 为预先存在的私有目录（容器内外路径按挂载对应）；发布端需要写权限，API 仅需读权限，可只读挂载。不要放在 Web 静态目录，也不要放入需要递归采集的 data/mail/dkim 源目录，避免把旧备份再次打包。不配置时不启动上传 worker，邮箱功能继续运行。API 从不接收浏览器传入的本地路径，也不直接上传当前运行中的数据库文件。
 
-操作员先用现有 `create` 得到真实的离线加密归档及可信 SHA-256 收据，再使用同一 `LANQIN_BACKUP_SECRET_KEY` 的受控环境执行：
+操作员先用现有 `create` 得到真实的离线加密归档及可信 SHA-256 收据，再使用同一 `KEAIDANG_BACKUP_SECRET_KEY` 的受控环境执行：
 
 ```text
-./tmp/lanqin-backup publish --catalog /backups/published --in /backups/sample.age --expected-sha256 <trusted-64-hex-receipt>
+./tmp/keaidang-backup publish --catalog /backups/published --in /backups/sample.age --expected-sha256 <trusted-64-hex-receipt>
 ```
 
 发布复制并校验实际字节，独占创建随机 ID，先发布密文再发布 HMAC 认证元数据，不覆盖现有文件。目录 HMAC 使用主密钥派生的独立用途密钥；更换主密钥会使原目录认证失败。该检查只证明发布内容与可信收据一致、有 age 格式头；没有恢复私钥时，不能证明密文能解密、包含本应用备份或已经过恢复验证。CLI 产生的真归档另有加解密往返测试。

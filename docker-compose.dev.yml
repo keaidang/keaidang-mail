@@ -9,7 +9,7 @@ services:
       dockerfile: Dockerfile.dev
       cache_from:
         - golang:1.27.3-bookworm
-    container_name: lanqin-api-dev
+    container_name: keaidang-api-dev
     working_dir: /workspace/apps/api
     volumes:
       # 挂载整个项目代码以支持热重载
@@ -20,16 +20,16 @@ services:
     ports:
       - "8080:8080"
     environment:
-      - LANQIN_ADDR=:8080
-      - LANQIN_DB_DRIVER=sqlite
-      - LANQIN_DB_PATH=/data/lanqin.db
-      - LANQIN_DATA_DIR=/data
-      - LANQIN_ADMIN_EMAIL=admin@lanqin.local
-      - LANQIN_ADMIN_PASSWORD=DevPassword123!
-      - LANQIN_PUBLIC_HOSTNAME=localhost
-      - LANQIN_PUBLIC_BASE_URL=http://localhost:5173
-      - LANQIN_ALLOW_INSECURE_HTTP=true
-      - LANQIN_LOG_LEVEL=debug
+      - KEAIDANG_ADDR=:8080
+      - KEAIDANG_DB_DRIVER=sqlite
+      - KEAIDANG_DB_PATH=/data/keaidang.db
+      - KEAIDANG_DATA_DIR=/data
+      - KEAIDANG_ADMIN_EMAIL=admin@keaidang.local
+      - KEAIDANG_ADMIN_PASSWORD=DevPassword123!
+      - KEAIDANG_PUBLIC_HOSTNAME=localhost
+      - KEAIDANG_PUBLIC_BASE_URL=http://localhost:5173
+      - KEAIDANG_ALLOW_INSECURE_HTTP=true
+      - KEAIDANG_LOG_LEVEL=debug
     volumes:
       - ./apps/api:/workspace/apps/api
       - go-pkg-cache:/go/pkg/mod
@@ -42,12 +42,12 @@ services:
       retries: 3
       start_period: 10s
     networks:
-      - lanqin-dev
+      - keaidang-dev
 
   # Web 前端服务 - Vite 开发服务器
   web:
     image: node:20-bookworm-slim
-    container_name: lanqin-web-dev
+    container_name: keaidang-web-dev
     working_dir: /workspace/apps/web
     volumes:
       - ./apps/web:/workspace/apps/web
@@ -71,67 +71,67 @@ services:
       api:
         condition: service_healthy
     networks:
-      - lanqin-dev
+      - keaidang-dev
 
   # PostgreSQL 数据库（可选，用于测试 PostgreSQL 支持）
   postgres:
     image: postgres:16-alpine
-    container_name: lanqin-postgres-dev
+    container_name: keaidang-postgres-dev
     environment:
-      - POSTGRES_DB=lanqin
-      - POSTGRES_USER=lanqin
-      - POSTGRES_PASSWORD=lanqin_dev_password
+      - POSTGRES_DB=keaidang
+      - POSTGRES_USER=keaidang
+      - POSTGRES_PASSWORD=keaidang_dev_password
     ports:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U lanqin -d lanqin"]
+      test: ["CMD-SHELL", "pg_isready -U keaidang -d keaidang"]
       interval: 5s
       timeout: 5s
       retries: 5
     networks:
-      - lanqin-dev
+      - keaidang-dev
     profiles:
       - postgres
 
   # MySQL 数据库（可选，用于测试 MySQL 支持）
   mysql:
     image: mysql:8.4
-    container_name: lanqin-mysql-dev
+    container_name: keaidang-mysql-dev
     environment:
-      - MYSQL_DATABASE=lanqin
-      - MYSQL_USER=lanqin
-      - MYSQL_PASSWORD=lanqin_dev_password
+      - MYSQL_DATABASE=keaidang
+      - MYSQL_USER=keaidang
+      - MYSQL_PASSWORD=keaidang_dev_password
       - MYSQL_ROOT_PASSWORD=root_dev_password
     ports:
       - "3306:3306"
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ulanqin", "-planqin_dev_password"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ukeaidang", "-pkeaidang_dev_password"]
       interval: 5s
       timeout: 5s
       retries: 10
     networks:
-      - lanqin-dev
+      - keaidang-dev
     profiles:
       - mysql
 
   # Mailhog - 邮件测试工具（捕获所有发出的邮件）
   mailhog:
     image: mailhog/mailhog:latest
-    container_name: lanqin-mailhog-dev
+    container_name: keaidang-mailhog-dev
     ports:
       - "1025:1025"  # SMTP 端口
       - "8025:8025"  # Web UI 端口
     networks:
-      - lanqin-dev
+      - keaidang-dev
     profiles:
       - mail-testing
 
 networks:
-  lanqin-dev:
+  keaidang-dev:
     driver: bridge
 
 volumes:

@@ -113,7 +113,7 @@ func VerifyCommitted(ctx context.Context, journal string, targets Targets) (Jour
 			return JournalInfo{}, err
 		}
 	}
-	for _, name := range []string{switchActivationName, ".lanqin-restore-incomplete", "backup-online.json"} {
+	for _, name := range []string{switchActivationName, ".keaidang-restore-incomplete", "backup-online.json"} {
 		if requireAbsent(filepath.Join(roots[0], name)) != nil {
 			return JournalInfo{}, ErrSwitchUnsafe
 		}

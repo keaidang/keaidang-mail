@@ -12,7 +12,7 @@
 
 ## 配置与使用
 
-在原有 `LANQIN_BACKUP_SECRET_KEY` 之外，设置 `LANQIN_BACKUP_RESTORE_DIR` 为预先存在的私有、可写目录。路径须与 live data、数据库父目录、Maildir、备份工作区和密文目录双向不重叠；Unix 应为 `0700`，Windows 另行设置私有 ACL。不要挂到静态资源、用户可读目录或公开文件服务器。
+在原有 `KEAIDANG_BACKUP_SECRET_KEY` 之外，设置 `KEAIDANG_BACKUP_RESTORE_DIR` 为预先存在的私有、可写目录。路径须与 live data、数据库父目录、Maildir、备份工作区和密文目录双向不重叠；Unix 应为 `0700`，Windows 另行设置私有 ACL。不要挂到静态资源、用户可读目录或公开文件服务器。
 
 管理端打开成功/部分成功任务的详情，点击「恢复此备份」，选择尚未被清理、且配置仍匹配的地点副本。先核对发布时间、文件大小及本实例保存的可信 SHA-256；选择创建该归档时的备份密码或 age X25519 私钥，再填写当前管理员密码，开启两步认证时还须输入**未使用过**的 TOTP，并明确确认将解密凭据提交给当前邮件服务器进行此次验证。当前站点登录密码与备份密码是不同字段，改过备份密码后仍须使用旧归档当时的历史密码。
 
@@ -34,19 +34,19 @@
 
 ## 维护窗口安装交接
 
-SQLite 实例使用 `install`，PostgreSQL/MySQL 实例使用 `install-native`。两者均需操作者先停止全部写入者，并显式提供原任务数据库、原恢复根和 Web 恢复任务 ID；在受保护的环境中提供原 `LANQIN_BACKUP_SECRET_KEY`，不把密钥放在命令行。原生流程另需要**不同的**新目标数据库 DSN；不得把 Web 状态库 DSN 当成新目标。其他 target/runtime/UID/GID/journal 参数仍遵守 [恢复指南](backup-restore.md) 和 [原生恢复指南](backup-native-databases.md)，不能从浏览器输入推断。
+SQLite 实例使用 `install`，PostgreSQL/MySQL 实例使用 `install-native`。两者均需操作者先停止全部写入者，并显式提供原任务数据库、原恢复根和 Web 恢复任务 ID；在受保护的环境中提供原 `KEAIDANG_BACKUP_SECRET_KEY`，不把密钥放在命令行。原生流程另需要**不同的**新目标数据库 DSN；不得把 Web 状态库 DSN 当成新目标。其他 target/runtime/UID/GID/journal 参数仍遵守 [恢复指南](backup-restore.md) 和 [原生恢复指南](backup-native-databases.md)，不能从浏览器输入推断。
 
 ```sh
-./lanqin-backup install \
+./keaidang-backup install \
   --web-job bkj_0123456789abcdef0123456789abcdef \
-  --web-state-db /srv/lanqin/data/lanqin.db \
-  --web-restore-root /srv/lanqin/backups/restore \
+  --web-state-db /srv/keaidang/data/keaidang.db \
+  --web-restore-root /srv/keaidang/backups/restore \
   --web-recorded-root /backups/restore \
   --workspace /private/install-work \
   --runtime-data-root /data --runtime-mail-root /var/mail/vhosts \
-  --data-target /srv/lanqin/data \
-  --mail-target /srv/lanqin/mail \
-  --dkim-target /srv/lanqin/dkim \
+  --data-target /srv/keaidang/data \
+  --mail-target /srv/keaidang/mail \
+  --dkim-target /srv/keaidang/dkim \
   --journal-dir /private/restore-journals \
   --data-uid "$DATA_UID" --data-gid "$DATA_GID" \
   --mail-uid "$MAIL_UID" --mail-gid "$MAIL_GID" \
@@ -56,19 +56,19 @@ SQLite 实例使用 `install`，PostgreSQL/MySQL 实例使用 `install-native`�
 
 `--web-job`、`--web-state-db`、`--web-restore-root` 必须一起使用，与 `--staged` 互斥。CLI 使用独立只读 SQLite 连接，不调用 `App.New`、迁移或业务 worker。它检查加密任务记录、成功/ready、原 root、受控子目录、在线清单的原认证摘要；随后安装器在**复制后的实际清单字节**上再次核对同一摘要，防止交接到复制间的修改。清单认证不能省略各 payload 的重新校验。
 
-以上从宿主机维护环境运行：`--web-recorded-root /backups/restore` 是原容器任务记录中的 Linux 绝对根，只用于与已认证任务比较；`--web-restore-root /srv/lanqin/backups/restore` 是当前执行环境中同一恢复挂载的私有实际路径。映射由部署操作员显式提供，不来自浏览器；仍校验原任务目录名、报告摘要和实际复制后的 payload。省略 `--web-recorded-root` 时沿用原规则，实际根与记录根必须精确一致。不要为了映射改写任务记录或移动未知目录。
+以上从宿主机维护环境运行：`--web-recorded-root /backups/restore` 是原容器任务记录中的 Linux 绝对根，只用于与已认证任务比较；`--web-restore-root /srv/keaidang/backups/restore` 是当前执行环境中同一恢复挂载的私有实际路径。映射由部署操作员显式提供，不来自浏览器；仍校验原任务目录名、报告摘要和实际复制后的 payload。省略 `--web-recorded-root` 时沿用原规则，实际根与记录根必须精确一致。不要为了映射改写任务记录或移动未知目录。
 
 后续仍是原来的 prepare → 保存旧目录 → durable journal → 受控逐目录切换 → 失败回滚；工具不自动启动服务。回滚继续使用原 live targets 和保存的 journal。旧 `--staged` 手动模式保持兼容；它依赖操作者独立可信的 CLI 解密验证，不用 Web 的数据库记录冒充认证。
 
-原生 Web 任务先导入**预先创建的独立空库**。`BACKUP_ORIGINAL_STATE_DSN` 指向原实例任务数据库，`BACKUP_NEW_DATABASE_DSN` 指向新空库；在受保护环境提供这两个值及原 `LANQIN_BACKUP_SECRET_KEY`，不在命令行写 DSN 或密钥。下面的 `import-native` 不需要 `--in`、`--identity-file` 或 `--expected-sha256`：
+原生 Web 任务先导入**预先创建的独立空库**。`BACKUP_ORIGINAL_STATE_DSN` 指向原实例任务数据库，`BACKUP_NEW_DATABASE_DSN` 指向新空库；在受保护环境提供这两个值及原 `KEAIDANG_BACKUP_SECRET_KEY`，不在命令行写 DSN 或密钥。下面的 `import-native` 不需要 `--in`、`--identity-file` 或 `--expected-sha256`：
 
 ```sh
-./lanqin-backup import-native \
+./keaidang-backup import-native \
   --driver postgres \
   --target-dsn-env BACKUP_NEW_DATABASE_DSN \
   --web-job bkj_0123456789abcdef0123456789abcdef \
   --web-state-dsn-env BACKUP_ORIGINAL_STATE_DSN \
-  --web-restore-root /srv/lanqin/backups/restore \
+  --web-restore-root /srv/keaidang/backups/restore \
   --web-recorded-root /backups/restore \
   --workspace /private/import-work \
   --confirm-empty-target
@@ -79,17 +79,17 @@ SQLite 实例使用 `install`，PostgreSQL/MySQL 实例使用 `install-native`�
 然后在维护窗口使用**同一 Web 任务与同一个新目标库**安装文件：
 
 ```sh
-./lanqin-backup install-native \
+./keaidang-backup install-native \
   --driver postgres \
   --target-dsn-env BACKUP_NEW_DATABASE_DSN \
   --web-job bkj_0123456789abcdef0123456789abcdef \
   --web-state-dsn-env BACKUP_ORIGINAL_STATE_DSN \
-  --web-restore-root /srv/lanqin/backups/restore \
+  --web-restore-root /srv/keaidang/backups/restore \
   --web-recorded-root /backups/restore \
   --workspace /private/install-work \
   --runtime-data-root /data --runtime-mail-root /var/mail/vhosts \
-  --data-target /srv/lanqin/data --mail-target /srv/lanqin/mail \
-  --dkim-target /srv/lanqin/dkim \
+  --data-target /srv/keaidang/data --mail-target /srv/keaidang/mail \
+  --dkim-target /srv/keaidang/dkim \
   --journal-dir /private/restore-journals \
   --data-uid "$API_UID" --data-gid "$API_GID" \
   --mail-uid "$MAIL_UID" --mail-gid "$MAIL_GID" \

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"lanqin-email-api/internal/backup/install"
+	"keaidang-mail-api/internal/backup/install"
 )
 
 type Controller interface {
@@ -439,7 +439,7 @@ func lockProject(cfg Config) (func(), error) {
 		return nil, ErrConfig
 	}
 	defer root.Close()
-	const name = ".lanqin-maintenance.lock"
+	const name = ".keaidang-maintenance.lock"
 	file, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, ErrLocked

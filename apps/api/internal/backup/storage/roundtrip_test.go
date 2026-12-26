@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup"
+	"keaidang-mail-api/internal/backup"
 )
 
 // This covers the real offline archive -> TLS upload -> downloaded ciphertext
@@ -31,7 +31,7 @@ func TestEncryptedSnapshotCloudProtocolRestoreRoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "mail", "sample.eml"), mail, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", filepath.Join(source, "data", "lanqin.db"))
+	db, err := sql.Open("sqlite", filepath.Join(source, "data", "keaidang.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestEncryptedSnapshotCloudProtocolRestoreRoundTrip(t *testing.T) {
 		if err != nil || !bytes.Equal(got, mail) {
 			t.Fatal("mail did not round-trip through remote upload and verified restore")
 		}
-		restored, err := sql.Open("sqlite", filepath.Join(recovered, "snapshot", "data", "lanqin.db"))
+		restored, err := sql.Open("sqlite", filepath.Join(recovered, "snapshot", "data", "keaidang.db"))
 		if err != nil {
 			t.Fatal(err)
 		}

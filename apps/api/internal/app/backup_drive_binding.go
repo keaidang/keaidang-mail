@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 func backupDriveBound(record backupDestinationRecord) bool {

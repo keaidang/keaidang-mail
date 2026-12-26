@@ -11,11 +11,11 @@ import (
 	"runtime"
 	"time"
 
-	"lanqin-email-api/internal/app"
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/handoff"
-	"lanqin-email-api/internal/backup/maintenance"
-	"lanqin-email-api/internal/backup/maintenancehost"
+	"keaidang-mail-api/internal/app"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/handoff"
+	"keaidang-mail-api/internal/backup/maintenance"
+	"keaidang-mail-api/internal/backup/maintenancehost"
 )
 
 func runMaintenanceHost(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -86,7 +86,7 @@ func executeHostMaintenance(ctx context.Context, host maintenancehost.Config, re
 			return failure("source_unavailable")
 		}
 	}
-	source, err := app.ResolveWebMaintenanceSource(ctx, sourceConfig, plan.Source.RestoreRoot, plan.Source.RecordedRoot, os.Getenv("LANQIN_BACKUP_SECRET_KEY"), req.WebJob, req.Actor, req.ReportSHA256)
+	source, err := app.ResolveWebMaintenanceSource(ctx, sourceConfig, plan.Source.RestoreRoot, plan.Source.RecordedRoot, os.Getenv("KEAIDANG_BACKUP_SECRET_KEY"), req.WebJob, req.Actor, req.ReportSHA256)
 	if err != nil || source.Driver != cfg.Driver {
 		return failure("source_unavailable")
 	}
@@ -115,7 +115,7 @@ func executeHostMaintenance(ctx context.Context, host maintenancehost.Config, re
 	if phase("checking-copy") != nil {
 		return failure("interrupted")
 	}
-	after, err := app.ResolveWebMaintenanceSource(ctx, sourceConfig, plan.Source.RestoreRoot, plan.Source.RecordedRoot, os.Getenv("LANQIN_BACKUP_SECRET_KEY"), req.WebJob, req.Actor, req.ReportSHA256)
+	after, err := app.ResolveWebMaintenanceSource(ctx, sourceConfig, plan.Source.RestoreRoot, plan.Source.RecordedRoot, os.Getenv("KEAIDANG_BACKUP_SECRET_KEY"), req.WebJob, req.Actor, req.ReportSHA256)
 	if err != nil || after != source {
 		return failure("source_unavailable")
 	}
@@ -142,7 +142,7 @@ func executeHostMaintenance(ctx context.Context, host maintenancehost.Config, re
 		}
 		imported = true
 	}
-	after, err = app.ResolveWebMaintenanceSource(ctx, sourceConfig, plan.Source.RestoreRoot, plan.Source.RecordedRoot, os.Getenv("LANQIN_BACKUP_SECRET_KEY"), req.WebJob, req.Actor, req.ReportSHA256)
+	after, err = app.ResolveWebMaintenanceSource(ctx, sourceConfig, plan.Source.RestoreRoot, plan.Source.RecordedRoot, os.Getenv("KEAIDANG_BACKUP_SECRET_KEY"), req.WebJob, req.Actor, req.ReportSHA256)
 	if err != nil || after != source {
 		if imported {
 			return maintenancehost.Outcome{State: "needsRecovery", ErrorCode: "source_unavailable"}, maintenancehost.ErrUnavailable

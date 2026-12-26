@@ -53,7 +53,7 @@ func NewComposeController() *ComposeController { return &ComposeController{run: 
 
 func composeServices(mode string) []string {
 	if mode == "all-in-one" {
-		return []string{"lanqin-email"}
+		return []string{"keaidang-mail"}
 	}
 	if mode == "stack" {
 		return []string{"api", "postfix", "dovecot", "rspamd", "web", "nginx"}
@@ -134,7 +134,7 @@ func expectedComposeMounts(cfg Config, service string) []expectedComposeMount {
 	mail := expectedComposeMount{cfg.Targets.Mail, cfg.RuntimeMailRoot, false}
 	dkim := expectedComposeMount{cfg.Targets.DKIM, cfg.RuntimeDKIMRoot, false}
 	switch service {
-	case "lanqin-email":
+	case "keaidang-mail":
 		return []expectedComposeMount{data, mail, dkim}
 	case "api":
 		mail.readOnly = true
@@ -276,7 +276,7 @@ func (c *ComposeController) deploymentMode(ctx context.Context, cfg Config, meta
 		if name != "mysql" && name != "postgres" && (len(service.Command) > 0 && !bytes.Equal(service.Command, []byte("null")) || len(service.Entrypoint) > 0 && !bytes.Equal(service.Entrypoint, []byte("null"))) {
 			return deployment, errCompose
 		}
-		if cfg.Driver != "sqlite" && (name == "api" || name == "lanqin-email") && len(service.Build) > 0 && !bytes.Equal(service.Build, []byte("null")) {
+		if cfg.Driver != "sqlite" && (name == "api" || name == "keaidang-mail") && len(service.Build) > 0 && !bytes.Equal(service.Build, []byte("null")) {
 			return deployment, errCompose
 		}
 		for _, value := range service.Environment {
@@ -794,7 +794,7 @@ func composeRoleChecks(service string) [][]string {
 	dovecot := []string{"doveadm", "service", "status"}
 	rspamd := []string{"rspamadm", "control", "stat"}
 	switch service {
-	case "lanqin-email":
+	case "keaidang-mail":
 		api[len(api)-1] = "http://127.0.0.1/readyz"
 		return [][]string{api, postfix, dovecot, rspamd}
 	case "api":
@@ -824,10 +824,10 @@ func composeAPIIdentity(driver string, environment map[string]*string) (composeD
 		}
 		return ""
 	}
-	reference := "LANQIN_DATABASE_URL"
+	reference := "KEAIDANG_DATABASE_URL"
 	dsn := get(reference)
 	if dsn == "" {
-		reference = "LANQIN_DB_DSN"
+		reference = "KEAIDANG_DB_DSN"
 		dsn = get(reference)
 	}
 	if dsn == "" {
@@ -883,7 +883,7 @@ func validateComposeRuntime(cfg Config, deployment composeDeployment, newDatabas
 	apiName := "api"
 	roles := []string{"api", "postfix", "dovecot", "rspamd"}
 	if cfg.Mode == "all-in-one" {
-		apiName = "lanqin-email"
+		apiName = "keaidang-mail"
 		roles = []string{apiName}
 	}
 	get := func(environment map[string]*string, key string) string {
@@ -908,29 +908,29 @@ func validateComposeRuntime(cfg Config, deployment composeDeployment, newDatabas
 				}
 			}
 		}
-		driver := get(environment, "LANQIN_DB_DRIVER")
+		driver := get(environment, "KEAIDANG_DB_DRIVER")
 		if driver == "" {
 			driver = "sqlite"
 		}
 		if driver != cfg.Driver {
 			return errCompose
 		}
-		if root := get(environment, "LANQIN_DB_PATH"); root != "" && root != cfg.RuntimeDataRoot+"/lanqin.db" {
+		if root := get(environment, "KEAIDANG_DB_PATH"); root != "" && root != cfg.RuntimeDataRoot+"/keaidang.db" {
 			return errCompose
 		}
 	}
-	if get(apiEnvironment, "LANQIN_DATA_DIR") != cfg.RuntimeDataRoot || get(apiEnvironment, "LANQIN_MAILDIR_ROOT") != cfg.RuntimeMailRoot {
+	if get(apiEnvironment, "KEAIDANG_DATA_DIR") != cfg.RuntimeDataRoot || get(apiEnvironment, "KEAIDANG_MAILDIR_ROOT") != cfg.RuntimeMailRoot {
 		return errCompose
 	}
 	rspamdName := "rspamd"
 	if cfg.Mode == "all-in-one" {
 		rspamdName = apiName
 	}
-	if root := get(deployment.Services[rspamdName].Environment, "LANQIN_RSPAMD_DKIM_DIR"); root != "" && root != cfg.RuntimeDKIMRoot {
+	if root := get(deployment.Services[rspamdName].Environment, "KEAIDANG_RSPAMD_DKIM_DIR"); root != "" && root != cfg.RuntimeDKIMRoot {
 		return errCompose
 	}
 	if cfg.Driver == "sqlite" {
-		if get(apiEnvironment, "LANQIN_DATABASE_URL") != "" || get(apiEnvironment, "LANQIN_DB_DSN") != "" {
+		if get(apiEnvironment, "KEAIDANG_DATABASE_URL") != "" || get(apiEnvironment, "KEAIDANG_DB_DSN") != "" {
 			return errCompose
 		}
 		return nil
@@ -944,7 +944,7 @@ func validateComposeRuntime(cfg Config, deployment composeDeployment, newDatabas
 			continue
 		}
 		environment := deployment.Services[role].Environment
-		other := composeDatabaseIdentity{get(environment, "LANQIN_DB_HOST"), get(environment, "LANQIN_DB_PORT"), get(environment, "LANQIN_DB_NAME"), get(environment, "LANQIN_DB_USER"), get(environment, "LANQIN_DB_PASSWORD")}
+		other := composeDatabaseIdentity{get(environment, "KEAIDANG_DB_HOST"), get(environment, "KEAIDANG_DB_PORT"), get(environment, "KEAIDANG_DB_NAME"), get(environment, "KEAIDANG_DB_USER"), get(environment, "KEAIDANG_DB_PASSWORD")}
 		if !strings.EqualFold(identity.host, other.host) || identity.port != other.port || identity.database != other.database || identity.user != other.user || identity.password != other.password {
 			return errCompose
 		}
@@ -976,7 +976,7 @@ func (c *ComposeController) ValidateNativeRuntime(ctx context.Context, cfg Confi
 	}
 	service := "api"
 	if cfg.Mode == "all-in-one" {
-		service = "lanqin-email"
+		service = "keaidang-mail"
 	}
 	_, reference, err := composeAPIIdentity(cfg.Driver, deployment.Services[service].Environment)
 	if err != nil {
@@ -986,7 +986,7 @@ func (c *ComposeController) ValidateNativeRuntime(ctx context.Context, cfg Confi
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return errCompose
 	}
-	args := []string{"run", "--rm", "--no-deps", "--no-TTY", "--pull", "never", "--name", cfg.ProjectName + "-lanqin-verify-" + hex.EncodeToString(nonce[:]), "--label", "lanqin.backup.maintenance=verify-native", "--entrypoint", "/usr/local/bin/lanqin-backup", service, "verify-native", "--driver", cfg.Driver, "--dsn-env", reference, "--data-root", cfg.RuntimeDataRoot, "--mail-root", cfg.RuntimeMailRoot, "--expected-plan-sha256", planSHA}
+	args := []string{"run", "--rm", "--no-deps", "--no-TTY", "--pull", "never", "--name", cfg.ProjectName + "-keaidang-verify-" + hex.EncodeToString(nonce[:]), "--label", "keaidang.backup.maintenance=verify-native", "--entrypoint", "/usr/local/bin/keaidang-backup", service, "verify-native", "--driver", cfg.Driver, "--dsn-env", reference, "--data-root", cfg.RuntimeDataRoot, "--mail-root", cfg.RuntimeMailRoot, "--expected-plan-sha256", planSHA}
 	if _, err := c.compose(ctx, cfg, args...); err != nil {
 		return err
 	}

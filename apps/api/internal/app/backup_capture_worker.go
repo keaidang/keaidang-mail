@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/catalog"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/catalog"
 	"net/http"
 	"os"
 	"runtime"
@@ -155,7 +155,7 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	if err != nil {
 		return job, "capture_interrupted"
 	}
-	file, err := os.CreateTemp(a.cfg.BackupWorkspace, ".lanqin-encrypted-*")
+	file, err := os.CreateTemp(a.cfg.BackupWorkspace, ".keaidang-encrypted-*")
 	if err != nil {
 		return job, "encryption_failed"
 	}

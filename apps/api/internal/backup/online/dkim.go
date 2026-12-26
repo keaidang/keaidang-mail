@@ -92,7 +92,7 @@ func CollectDKIMFromSnapshot(ctx context.Context, db DKIMSnapshotQuery, output *
 			return 0, errors.New("cannot read DKIM record")
 		}
 		if selector == "" {
-			selector = "lanqin" // Same default as deploy/rspamd/sync-dkim.sh.
+			selector = "keaidang" // Same default as deploy/rspamd/sync-dkim.sh.
 		}
 		if !dkimComponent(domain, true) || !dkimComponent(selector, false) {
 			return 0, errors.New("DKIM snapshot contains an unsafe key name")

@@ -72,7 +72,7 @@ export function BackupRunNowButton({
     }
   }
   return (
-    <div className="space-y-2" data-lanqin-i18n-ignore>
+    <div className="space-y-2" data-keaidang-i18n-ignore>
       <Button
         type="button"
         disabled={!available || pending || capabilities.isFetching}

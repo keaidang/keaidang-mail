@@ -18,25 +18,25 @@
 先按照离线快照文档构建 CLI 并运行 `create`，独立可信地保存它输出的 SHA-256 收据。然后在已配置凭据环境、且暂存目录权限合适的进程中执行：
 
 ```text
-./tmp/lanqin-backup upload --config /secure/config/destinations.json --in /backups/sample.age --expected-sha256 <trusted-64-hex-receipt> --spool-dir /secure/spool
+./tmp/keaidang-backup upload --config /secure/config/destinations.json --in /backups/sample.age --expected-sha256 <trusted-64-hex-receipt> --spool-dir /secure/spool
 ```
 
 默认对所有未停用的地点上传。只选其中几个地点：
 
 ```text
-./tmp/lanqin-backup upload --config /secure/config/destinations.json --in /backups/sample.age --expected-sha256 <trusted-64-hex-receipt> --destinations r2,b2 --concurrency 2 --attempts 3 --timeout 20m --spool-dir /secure/spool
+./tmp/keaidang-backup upload --config /secure/config/destinations.json --in /backups/sample.age --expected-sha256 <trusted-64-hex-receipt> --destinations r2,b2 --concurrency 2 --attempts 3 --timeout 20m --spool-dir /secure/spool
 ```
 
 `--spool-dir` 必须存在；不指定时使用系统临时目录。上传前将输入复制到一个私有临时密文文件，对**实际复制的数据**校验收据；各地点及重试通过独立读取器读取同一副本，不会共享文件偏移或因原文件变化而上传不同内容。暂存区需有至少一份密文的可用空间，完成或失败后只移除本次创建的暂存文件，不删除源备份。Linux 文件权限为 `0600`；Windows 仍需操作者配置合适的目录 ACL。
 
-仅接受 regular file 和二进制 age 格式前缀，拒绝符号链接、明显的明文或不匹配的收据。前缀检查不是 age 认证，也不证明文件内含有效的 LanQin 快照；完整格式及加密认证仍在 `restore` 时检查。
+仅接受 regular file 和二进制 age 格式前缀，拒绝符号链接、明显的明文或不匹配的收据。前缀检查不是 age 认证，也不证明文件内含有效的 Keaidang 快照；完整格式及加密认证仍在 `restore` 时检查。
 
 以下限制描述未指定检查点参数的旧 CLI 模式；管理端默认及 CLI 显式 `--resume-dir/--resume-id` 使用 [分片/继续协议](backup-resume.md)，对象发现和完成验证有所不同：
 
 - 每次 CLI 调用默认并发 2 个地点，可设置 1..8；多个独立进程之间目前没有全局调度或限流。
 - 单地点最多 3 次尝试，只对网络错误、超时、限流和部分服务端错误进行有界退避重试。认证失败、重定向、已存在对象等不自动重试。取消操作会中止运行请求并跳过待执行任务。
 - 每次尝试默认超时 20 分钟，最多 1 小时。默认密文上限 1 GiB，`--max-bytes` 最多 5 GiB；此旧模式是完整 PUT，不能用于超过该限制的归档。分片模式同样保留明确的总大小上限。
-- 每次尝试生成独立随机对象名 `lanqin-<128-bit-random>.age`，并发送 `If-None-Match: *`，不降级成覆盖式上传。S3 额外使用 `Content-MD5` 做传输校验；安全收据始终使用 SHA-256，而非 MD5。
+- 每次尝试生成独立随机对象名 `keaidang-<128-bit-random>.age`，并发送 `If-None-Match: *`，不降级成覆盖式上传。S3 额外使用 `Content-MD5` 做传输校验；安全收据始终使用 SHA-256，而非 MD5。
 
 ## 结果、失败与恢复
 
@@ -51,7 +51,7 @@
       "destination_id": "r2",
       "state": "succeeded",
       "attempts": 1,
-      "object_key": "lanqin/lanqin-<random>.age",
+      "object_key": "keaidang/keaidang-<random>.age",
       "completed_at": "2026-10-29T00:00:00Z"
     },
     {
@@ -76,7 +76,7 @@
 
 ### 明确授权内网 NAS
 
-API 从部署环境 `LANQIN_BACKUP_NETWORK_ALLOWLIST_JSON` 读取策略，默认空值保持公网策略。格式为一个不超过 64 KiB 的 version 1 JSON，最多 64 个精确 host/port 目标、每个最多 16 个私网 IP：
+API 从部署环境 `KEAIDANG_BACKUP_NETWORK_ALLOWLIST_JSON` 读取策略，默认空值保持公网策略。格式为一个不超过 64 KiB 的 version 1 JSON，最多 64 个精确 host/port 目标、每个最多 16 个私网 IP：
 
 ```json
 {
@@ -96,8 +96,8 @@ API 从部署环境 `LANQIN_BACKUP_NETWORK_ALLOWLIST_JSON` 读取策略，默认
 独立 CLI 不隐式读取这个部署变量。需显式通过 `--network-policy-env <环境变量名>` 选择同形状的策略值，例如在受保护环境设置 `BACKUP_NETWORK_POLICY` 后：
 
 ```text
-./tmp/lanqin-backup upload --config /secure/config/destinations.json --in /backups/sample.age --expected-sha256 <trusted-64-hex> --spool-dir /secure/spool --network-policy-env BACKUP_NETWORK_POLICY
-./tmp/lanqin-backup fetch --config /secure/config/destinations.json --destination nas --object-key lanqin-<32-hex>.age --expected-sha256 <trusted-64-hex> --out /private/download.age --network-policy-env BACKUP_NETWORK_POLICY
+./tmp/keaidang-backup upload --config /secure/config/destinations.json --in /backups/sample.age --expected-sha256 <trusted-64-hex> --spool-dir /secure/spool --network-policy-env BACKUP_NETWORK_POLICY
+./tmp/keaidang-backup fetch --config /secure/config/destinations.json --destination nas --object-key keaidang-<32-hex>.age --expected-sha256 <trusted-64-hex> --out /private/download.age --network-policy-env BACKUP_NETWORK_POLICY
 ```
 
 策略 JSON 不写入地点配置文件；省略标志时即使环境中存在策略变量，CLI 也保持公网策略。无效/缺失的显式变量会在网络操作前失败，不回显 JSON 中的内部地址或误填值。

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 type backupRetentionResult struct {

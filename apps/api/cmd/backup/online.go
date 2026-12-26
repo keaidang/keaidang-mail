@@ -14,8 +14,8 @@ import (
 	"strings"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/app"
-	"lanqin-email-api/internal/backup"
+	"keaidang-mail-api/internal/app"
+	"keaidang-mail-api/internal/backup"
 )
 
 // runCreateOnline invokes only the read-only collectors. In particular, it must

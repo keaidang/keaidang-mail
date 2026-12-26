@@ -1,12 +1,12 @@
 # 受控部署维护协调器（实验性）
 
-`lanqin-backup maintain` 在部署者明确提供、预先审查的计划上，协调停止本仓库 Compose 应用服务、确认停止、安装已验证恢复、离线检查、持久提交及服务重建。它在宿主机或有相应项目权限的受控维护环境中运行；Web API 不持有 Docker socket、任意命令执行或宿主机路径权限。
+`keaidang-backup maintain` 在部署者明确提供、预先审查的计划上，协调停止本仓库 Compose 应用服务、确认停止、安装已验证恢复、离线检查、持久提交及服务重建。它在宿主机或有相应项目权限的受控维护环境中运行；Web API 不持有 Docker socket、任意命令执行或宿主机路径权限。
 
 当前 CLI 可读取独立 `restore` 的 `online-data/online-native-data` 暂存，或现有已验证 Web 恢复任务；旧 `offline-data` 只支持原有隔离验证，不冒充带完整引用映射的自动安装输入。不需要把恢复私钥交给 Docker，也不从浏览器接收服务名、命令或目标路径。实验性的 [主机 helper 交接](backup-maintenance-host.md) 已接通：Web 重新认证后只提交已完成恢复任务与预批准计划，由固定 Unix socket 对端执行有限维护流程。协调器、模拟控制器、root socket 和复制的分层测试不是实际 Docker/邮件服务完整恢复验收，整个 Issue #34 继续保持打开。
 
 ## 支持边界
 
-- 只支持明确的 `all-in-one`（`lanqin-email`）或 `stack`（`api/postfix/dovecot/rspamd/web/nginx`）服务集合。MySQL/PostgreSQL 容器保留运行，不删除数据库、容器卷或旧数据树。
+- 只支持明确的 `all-in-one`（`keaidang-mail`）或 `stack`（`api/postfix/dovecot/rspamd/web/nginx`）服务集合。MySQL/PostgreSQL 容器保留运行，不删除数据库、容器卷或旧数据树。
 - 只支持本仓库标准容器目录 `/data`、`/var/mail/vhosts`、`/var/lib/rspamd/dkim`。宿主机 targets 是对应的**真实绑定源目录**，不是容器中的 bind mount 挂载点；其他布局使用原手动安装流程，不能假设已经适配。
 - 所有项目容器的 project/service/working-directory 标签、挂载、运行态和环境须可验证；额外未知服务、影子挂载、未识别状态或配置修改均拒绝。操作员仍须保证没有 Compose 项目之外的写入者访问这些目标。
 - **默认仍要求 Postfix 队列可证为空。** 默认部署的 spool 没有持久化，强制重建会移除容器内队列。省略 `preservation`，或其 `quarantineQueues` 为 `false` 时，非空队列仍拒绝安装。显式 `quarantineQueues: true` 才允许在全部写入者停止、队列和部署资产被加密保全且完整验证后，隔离 pending 邮件再重建；不会自动投递或重放这些邮件。未知结构、链接、截断、变化或预算超限始终拒绝，详见 [维护保全](backup-preservation.md)。
@@ -35,7 +35,7 @@
 
 默认数据目录和文件仍为 `0700/0600`。当目标 API 与 Postfix 使用不同 UID 时，可由部署者在 root 批准计划中显式设置 `sqliteGroupRead: true`，并把 `owners.data.gid` 填为实际容器 Postfix 的主 GID（正整数）。该策略仅支持 SQLite；不会从归档或 Web 请求推断、接受读取组，也不会改变 PostgreSQL/MySQL 的连接授权。
 
-策略只作用于待发布的新 live 副本：data 根为 setgid `2750`，`lanqin.db` 为 `0640`；运行中的固定 WAL/SHM 须继承同一批准组及 `0640`。其他 data 目录/文件仍私有，原暂存、旧树及回滚恢复的旧权限均不改。读取组没有目录或数据库写权限，但能读取完整 SQLite 数据库，应按敏感数据访问授权选择服务组，不能使用广泛共享组或世界可读权限代替。
+策略只作用于待发布的新 live 副本：data 根为 setgid `2750`，`keaidang.db` 为 `0640`；运行中的固定 WAL/SHM 须继承同一批准组及 `0640`。其他 data 目录/文件仍私有，原暂存、旧树及回滚恢复的旧权限均不改。读取组没有目录或数据库写权限，但能读取完整 SQLite 数据库，应按敏感数据访问授权选择服务组，不能使用广泛共享组或世界可读权限代替。
 
 初次真实预检会检查 Postfix 账户身份与批准组是否相符，不符合时在停服前拒绝；省略策略时，只接受可使用原私有属主权限的读取身份。不要仅依据附加组成员判断有效权限：Postfix 降权可能清除附加组。安装 journal 和计划哈希均绑定本次策略；安装后校验以及冷恢复的 `resume-start` 会重新核对 live 根、主库与存在的 WAL/SHM 的类型、属主/组、权限和单链接约束，漂移或不匹配时拒绝，不自动 chmod 修复。
 
@@ -49,7 +49,7 @@
 {
   "preservation": {
     "recipient": "age1replace-with-a-real-x25519-public-key",
-    "identityEnv": "LANQIN_MAINTENANCE_PRESERVATION_IDENTITY",
+    "identityEnv": "KEAIDANG_MAINTENANCE_PRESERVATION_IDENTITY",
     "quarantineQueues": false,
     "assets": []
   }
@@ -67,9 +67,9 @@
 ## 查看、执行与状态
 
 ```text
-./lanqin-backup maintain-plan --config /private/maintenance-plan.json
-./lanqin-backup maintain --config /private/maintenance-plan.json --confirm-maintenance
-./lanqin-backup maintain-status --config /private/maintenance-plan.json
+./keaidang-backup maintain-plan --config /private/maintenance-plan.json
+./keaidang-backup maintain --config /private/maintenance-plan.json --confirm-maintenance
+./keaidang-backup maintain-status --config /private/maintenance-plan.json
 ```
 
 `maintain-plan` 是不调用 Docker、不启动服务的结构/文件摘要审查，不证明当前服务或队列可安全停止。`maintain` 要求显式维护确认，再执行真实 Docker/容器预检；发现不支持组合时拒绝，不降级为只猜路径或只检查 API。
@@ -96,11 +96,11 @@ flowchart LR
 
 原生恢复仍先在**独立空库**执行 `import-native`。计划中 `targetDsnEnv` 是维护环境可连接的新导入库，绝不是原生产库；恢复时保留该引用，以便 guard/激活/回滚。
 
-另提供 `nextEnvironmentFile:{path,sha256}` 和 `runtimeDatabase:{host,port,database,user}`。前者为完整、私有、经审查的新运行环境副本，后者明确指定容器侧的新库身份。主机连接可能是 loopback 映射端口，容器连接可能是 `postgres:5432`；不能把一种 namespace 的 DSN 原样塞入另一种，也不能仅修改 API 的 `LANQIN_DATABASE_URL`。
+另提供 `nextEnvironmentFile:{path,sha256}` 和 `runtimeDatabase:{host,port,database,user}`。前者为完整、私有、经审查的新运行环境副本，后者明确指定容器侧的新库身份。主机连接可能是 loopback 映射端口，容器连接可能是 `postgres:5432`；不能把一种 namespace 的 DSN 原样塞入另一种，也不能仅修改 API 的 `KEAIDANG_DATABASE_URL`。
 
-API 的运行 DSN 和 Postfix/Dovecot/Rspamd 的 `LANQIN_DB_HOST/PORT/NAME/USER/PASSWORD` 必须一致。原生计划会在停服安装后，事务式切换真实环境文件，再渲染实际 Compose 配置并比较显式身份。私有原环境和回滚后的新环境均保留，journal 不存秘密值。
+API 的运行 DSN 和 Postfix/Dovecot/Rspamd 的 `KEAIDANG_DB_HOST/PORT/NAME/USER/PASSWORD` 必须一致。原生计划会在停服安装后，事务式切换真实环境文件，再渲染实际 Compose 配置并比较显式身份。私有原环境和回滚后的新环境均保留，journal 不存秘密值。
 
-随后在无服务端口、无依赖启动、禁止拉镜像的 one-off 容器中，固定执行 `lanqin-backup verify-native`：只读检查该容器 namespace 中的实际数据库、已激活标记、schema/FK 和安装计划摘要配对，不调用 `App.New`、迁移、worker 或业务监听。通过后才允许提交并重建业务服务。
+随后在无服务端口、无依赖启动、禁止拉镜像的 one-off 容器中，固定执行 `keaidang-backup verify-native`：只读检查该容器 namespace 中的实际数据库、已激活标记、schema/FK 和安装计划摘要配对，不调用 `App.New`、迁移、worker 或业务监听。通过后才允许提交并重建业务服务。
 
 PostgreSQL 自定义 startup schema/role 参数、`PGOPTIONS/PGSERVICE/PGSERVICEFILE/PGHOSTADDR` 覆盖以及未适配的 Dovecot 连接串表示会拒绝，不能只比较原始字符串后猜测 API 和邮件组件连接同一库。需要外部密钥的功能仍依赖操作者提供与恢复数据对应的配置材料；健康检查不等于所有外部账户和真实 SMTP/IMAP 流程已验收。
 
@@ -109,8 +109,8 @@ PostgreSQL 自定义 startup schema/role 参数、`PGOPTIONS/PGSERVICE/PGSERVICE
 保留原计划，不修改其哈希来适配眼前状态。读取 status，核对 stateDir、install journal、所有旧/新/failed 树和环境副本。恢复不重新执行 Install：
 
 ```text
-./lanqin-backup maintain-recover --config /private/maintenance-plan.json --operation resume-start --confirm-maintenance
-./lanqin-backup maintain-recover --config /private/maintenance-plan.json --operation rollback --confirm-maintenance
+./keaidang-backup maintain-recover --config /private/maintenance-plan.json --operation resume-start --confirm-maintenance
+./keaidang-backup maintain-recover --config /private/maintenance-plan.json --operation rollback --confirm-maintenance
 ```
 
 `resume-start` 校验当前已提交的数据/环境配对后重建，不要求业务数据仍与旧归档字节相等，也不重新暂停或重放新产生的邮件任务。`rollback` 需要明确维护确认，新产生的数据树会保留在 failed/quarantine 位置；若需要替换容器，当前 Postfix spool 仍须可证为空，或在原计划明确允许 `preservation.quarantineQueues: true` 的前提下重新通过保全 gate 后隔离。否则保留停止的容器，不丢弃其队列内容。
@@ -118,7 +118,7 @@ PostgreSQL 自定义 startup schema/role 参数、`PGOPTIONS/PGSERVICE/PGSERVICE
 若崩溃发生在环境旧文件已保存而新文件尚未发布之间，只有带合法私有环境 journal 的显式 rollback 可以在项目锁内恢复环境，再继续停止和回滚；不会在取得锁前改环境。若安装返回收据尚未写入协调日志，必须检查真实 install journal 后，显式提供同一 stateDir 的 `--journal` 和 `--transaction`。不提供、结果矛盾或无法证明时保持停止并报告需要恢复，不猜测目录归属。
 
 ```text
-./lanqin-backup maintain-recover --config /private/maintenance-plan.json --operation rollback --journal /srv/lanqin-maintenance/restore-001/restore-<transaction>.journal --transaction <transaction> --confirm-maintenance
+./keaidang-backup maintain-recover --config /private/maintenance-plan.json --operation rollback --journal /srv/keaidang-maintenance/restore-001/restore-<transaction>.journal --transaction <transaction> --confirm-maintenance
 ```
 
 不要删除状态文件来让 `maintain` 再跑，不使用 `down -v`、`rm`、`prune` 或清空旧树作为恢复手段。相同项目使用固定 OS 锁串行化，已经存在的操作不会自动重放。

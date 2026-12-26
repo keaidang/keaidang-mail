@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 
-: "${LANQIN_DB_DRIVER:=sqlite}"
-: "${LANQIN_DB_HOST:=}"
-: "${LANQIN_DB_PORT:=}"
-: "${LANQIN_DB_NAME:=}"
-: "${LANQIN_DB_USER:=}"
-: "${LANQIN_DB_PASSWORD:=}"
+: "${KEAIDANG_DB_DRIVER:=sqlite}"
+: "${KEAIDANG_DB_HOST:=}"
+: "${KEAIDANG_DB_PORT:=}"
+: "${KEAIDANG_DB_NAME:=}"
+: "${KEAIDANG_DB_USER:=}"
+: "${KEAIDANG_DB_PASSWORD:=}"
 
 reject_newlines() {
 	clean="$(printf '%s' "$2" | tr -d '\r\n')"
@@ -17,10 +17,10 @@ reject_newlines() {
 }
 
 require_external_config() {
-	for name in LANQIN_DB_HOST LANQIN_DB_PORT LANQIN_DB_NAME LANQIN_DB_USER LANQIN_DB_PASSWORD; do
+	for name in KEAIDANG_DB_HOST KEAIDANG_DB_PORT KEAIDANG_DB_NAME KEAIDANG_DB_USER KEAIDANG_DB_PASSWORD; do
 		eval "value=\${$name:-}"
 		if [ -z "$value" ]; then
-			echo "error: $name is required for LANQIN_DB_DRIVER=$LANQIN_DB_DRIVER" >&2
+			echo "error: $name is required for KEAIDANG_DB_DRIVER=$KEAIDANG_DB_DRIVER" >&2
 			exit 1
 		fi
 		reject_newlines "$name" "$value"
@@ -31,10 +31,10 @@ write_mysql_map() {
 	file="$1"
 	query="$2"
 	{
-		printf 'user = %s\n' "$LANQIN_DB_USER"
-		printf 'password = %s\n' "$LANQIN_DB_PASSWORD"
-		printf 'hosts = %s:%s\n' "$LANQIN_DB_HOST" "$LANQIN_DB_PORT"
-		printf 'dbname = %s\n' "$LANQIN_DB_NAME"
+		printf 'user = %s\n' "$KEAIDANG_DB_USER"
+		printf 'password = %s\n' "$KEAIDANG_DB_PASSWORD"
+		printf 'hosts = %s:%s\n' "$KEAIDANG_DB_HOST" "$KEAIDANG_DB_PORT"
+		printf 'dbname = %s\n' "$KEAIDANG_DB_NAME"
 		printf 'query = %s\n' "$query"
 	} >"$file"
 	chown root:postfix "$file"
@@ -45,17 +45,17 @@ write_pgsql_map() {
 	file="$1"
 	query="$2"
 	{
-		printf 'user = %s\n' "$LANQIN_DB_USER"
-		printf 'password = %s\n' "$LANQIN_DB_PASSWORD"
-		printf 'hosts = %s:%s\n' "$LANQIN_DB_HOST" "$LANQIN_DB_PORT"
-		printf 'dbname = %s\n' "$LANQIN_DB_NAME"
+		printf 'user = %s\n' "$KEAIDANG_DB_USER"
+		printf 'password = %s\n' "$KEAIDANG_DB_PASSWORD"
+		printf 'hosts = %s:%s\n' "$KEAIDANG_DB_HOST" "$KEAIDANG_DB_PORT"
+		printf 'dbname = %s\n' "$KEAIDANG_DB_NAME"
 		printf 'query = %s\n' "$query"
 	} >"$file"
 	chown root:postfix "$file"
 	chmod 0640 "$file"
 }
 
-case "$(printf '%s' "$LANQIN_DB_DRIVER" | tr '[:upper:]' '[:lower:]')" in
+case "$(printf '%s' "$KEAIDANG_DB_DRIVER" | tr '[:upper:]' '[:lower:]')" in
 '' | sqlite | sqlite3)
 	postconf -e 'virtual_mailbox_domains = sqlite:/etc/postfix/sqlite-domains.cf'
 	postconf -e 'virtual_mailbox_maps = sqlite:/etc/postfix/sqlite-mailboxes.cf'
@@ -85,7 +85,7 @@ pg | pgsql | postgres | postgresql)
 	postconf -e 'recipient_bcc_maps = pgsql:/etc/postfix/pgsql-collection-bcc.cf'
 	;;
 *)
-	echo "error: unsupported LANQIN_DB_DRIVER=$LANQIN_DB_DRIVER" >&2
+	echo "error: unsupported KEAIDANG_DB_DRIVER=$KEAIDANG_DB_DRIVER" >&2
 	exit 1
 	;;
 esac

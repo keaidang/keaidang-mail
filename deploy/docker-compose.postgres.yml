@@ -1,14 +1,14 @@
 services:
-  lanqin-email:
+  keaidang-mail:
     environment:
-      LANQIN_DB_DRIVER: postgres
-      LANQIN_DATABASE_URL: "postgres://${LANQIN_POSTGRES_USER:-lanqin}:${LANQIN_POSTGRES_PASSWORD:?Set LANQIN_POSTGRES_PASSWORD in deploy/.env}@postgres:5432/${LANQIN_POSTGRES_DATABASE:-lanqin}?sslmode=disable"
-      LANQIN_DB_HOST: postgres
-      LANQIN_DB_PORT: "5432"
-      LANQIN_DB_NAME: "${LANQIN_POSTGRES_DATABASE:-lanqin}"
-      LANQIN_DB_USER: "${LANQIN_POSTGRES_USER:-lanqin}"
-      LANQIN_DB_PASSWORD: "${LANQIN_POSTGRES_PASSWORD:?Set LANQIN_POSTGRES_PASSWORD in deploy/.env}"
-      LANQIN_DB_SSLMODE: disable
+      KEAIDANG_DB_DRIVER: postgres
+      KEAIDANG_DATABASE_URL: "postgres://${KEAIDANG_POSTGRES_USER:-keaidang}:${KEAIDANG_POSTGRES_PASSWORD:?Set KEAIDANG_POSTGRES_PASSWORD in deploy/.env}@postgres:5432/${KEAIDANG_POSTGRES_DATABASE:-keaidang}?sslmode=disable"
+      KEAIDANG_DB_HOST: postgres
+      KEAIDANG_DB_PORT: "5432"
+      KEAIDANG_DB_NAME: "${KEAIDANG_POSTGRES_DATABASE:-keaidang}"
+      KEAIDANG_DB_USER: "${KEAIDANG_POSTGRES_USER:-keaidang}"
+      KEAIDANG_DB_PASSWORD: "${KEAIDANG_POSTGRES_PASSWORD:?Set KEAIDANG_POSTGRES_PASSWORD in deploy/.env}"
+      KEAIDANG_DB_SSLMODE: disable
     depends_on:
       postgres:
         condition: service_healthy
@@ -16,14 +16,14 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: "${LANQIN_POSTGRES_DATABASE:-lanqin}"
+      POSTGRES_DB: "${KEAIDANG_POSTGRES_DATABASE:-keaidang}"
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: "${LANQIN_POSTGRES_ADMIN_PASSWORD:?Set LANQIN_POSTGRES_ADMIN_PASSWORD in deploy/.env}"
-      LANQIN_POSTGRES_APP_USER: "${LANQIN_POSTGRES_USER:-lanqin}"
-      LANQIN_POSTGRES_APP_PASSWORD: "${LANQIN_POSTGRES_PASSWORD:?Set LANQIN_POSTGRES_PASSWORD in deploy/.env}"
+      POSTGRES_PASSWORD: "${KEAIDANG_POSTGRES_ADMIN_PASSWORD:?Set KEAIDANG_POSTGRES_ADMIN_PASSWORD in deploy/.env}"
+      KEAIDANG_POSTGRES_APP_USER: "${KEAIDANG_POSTGRES_USER:-keaidang}"
+      KEAIDANG_POSTGRES_APP_PASSWORD: "${KEAIDANG_POSTGRES_PASSWORD:?Set KEAIDANG_POSTGRES_PASSWORD in deploy/.env}"
     volumes:
-      - lanqin-postgres-data:/var/lib/postgresql/data
-      - ./postgres/init-app-user.sh:/docker-entrypoint-initdb.d/10-lanqin-app-user.sh:ro
+      - keaidang-postgres-data:/var/lib/postgresql/data
+      - ./postgres/init-app-user.sh:/docker-entrypoint-initdb.d/10-keaidang-app-user.sh:ro
     healthcheck:
       test:
         - CMD-SHELL
@@ -35,4 +35,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  lanqin-postgres-data:
+  keaidang-postgres-data:

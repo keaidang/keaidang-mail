@@ -57,7 +57,7 @@ export function DomainCollectionDialog({
       </DialogTrigger>
       <DialogContent
         aria-describedby={undefined}
-        data-lanqin-i18n-ignore
+        data-keaidang-i18n-ignore
         className="max-h-[90dvh] overflow-y-auto"
       >
         <DialogHeader>
@@ -170,7 +170,7 @@ function CollectionForm({
           <SelectTrigger id="collection-target">
             <SelectValue placeholder={uiText("选择站内邮箱")} />
           </SelectTrigger>
-          <SelectContent data-lanqin-i18n-ignore>
+          <SelectContent data-keaidang-i18n-ignore>
             {filtered.map((target) => (
               <SelectItem key={target.id} value={target.id}>
                 {target.address}

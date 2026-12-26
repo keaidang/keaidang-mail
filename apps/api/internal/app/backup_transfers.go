@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"lanqin-email-api/internal/backup/catalog"
-	"lanqin-email-api/internal/backup/storage"
+	"keaidang-mail-api/internal/backup/catalog"
+	"keaidang-mail-api/internal/backup/storage"
 )
 
 const backupTransferPrefix = "backup.transfer.v1."

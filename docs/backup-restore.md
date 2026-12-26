@@ -13,18 +13,18 @@
 按 [交付状态与下载说明](backup-progress.md) 使用 `fetch`，或从自己的云服务取回密文。使用独立可信 SHA-256 收据和离线恢复私钥执行：
 
 ```text
-./lanqin-backup restore --in /staging/download.age --identity-file /offline/recovery-key.txt --expected-sha256 <trusted-64-hex> --out /staging/recovered
+./keaidang-backup restore --in /staging/download.age --identity-file /offline/recovery-key.txt --expected-sha256 <trusted-64-hex> --out /staging/recovered
 ```
 
 若归档由管理员自设密码加密，改用创建该归档时的密码文件，不能用当前站点登录密码或之后更换的新备份密码替代：
 
 ```text
-./lanqin-backup restore --in /staging/download.age --password-file /offline/backup-password.txt --expected-sha256 <trusted-64-hex> --out /staging/recovered
+./keaidang-backup restore --in /staging/download.age --password-file /offline/backup-password.txt --expected-sha256 <trusted-64-hex> --out /staging/recovered
 ```
 
 `--password-file` 与 `--identity-file` 必须且只能选一个。密码文件必须是操作者控制的私有普通文件（Unix 使用 `0600`，Windows 使用私有 ACL）；不要把密码值放到命令行。单个末尾 LF/CRLF 视为文件分隔符移除，其余空格原样保留。修改备份密码不会重新加密旧归档，请独立保留历史密码。
 
-这条离线解密路径可在另一台服务器运行，不需要原 `LANQIN_BACKUP_SECRET_KEY`。但它要求已经取得密文和独立可信的 SHA-256 收据；要自动发现并认证云端旧索引，仍需原主密钥和相应云端访问权限。备份密码不会替代索引认证密钥或原地点凭据，详见 [独立发现](backup-discovery.md)。
+这条离线解密路径可在另一台服务器运行，不需要原 `KEAIDANG_BACKUP_SECRET_KEY`。但它要求已经取得密文和独立可信的 SHA-256 收据；要自动发现并认证云端旧索引，仍需原主密钥和相应云端访问权限。备份密码不会替代索引认证密钥或原地点凭据，详见 [独立发现](backup-discovery.md)。
 
 成功容器包含 `READY`、`snapshot/data`、`snapshot/mail`、`snapshot/dkim`。当前维护安装只支持带完整 `data/backup-online.json` 的 `online-data` 归档；旧离线归档没有可靠路径映射，不猜测安装。原始解密暂存区保持不变。
 
@@ -40,22 +40,22 @@
 
 SQLite 的 API 与 Postfix 以不同 UID 运行时，可显式使用 `--sqlite-group-read`，并将 `--data-gid` 设置为目标 Postfix 的**实际主 GID**，且必须为正整数。不要仅依据附加组成员关系判断可读；Postfix 降权后可能只保留主组。该选项不会授予组写权限，也不适用于 PostgreSQL/MySQL。
 
-启用后，仅新 live data 根设为 setgid `2750`，`lanqin.db` 设为 `0640`；运行中生成的固定 `lanqin.db-wal`、`lanqin.db-shm` 也必须保持相同批准 GID 和 `0640`。其他 data 子目录/文件仍为 `0700/0600`，原暂存和旧 rollback 树不改。读取组能读取完整 SQLite 数据库，不只是路由查询结果，因此必须是受信任的服务组，不能使用不相关共享组或改成世界可读。
+启用后，仅新 live data 根设为 setgid `2750`，`keaidang.db` 设为 `0640`；运行中生成的固定 `keaidang.db-wal`、`keaidang.db-shm` 也必须保持相同批准 GID 和 `0640`。其他 data 子目录/文件仍为 `0700/0600`，原暂存和旧 rollback 树不改。读取组能读取完整 SQLite 数据库，不只是路由查询结果，因此必须是受信任的服务组，不能使用不相关共享组或改成世界可读。
 
 检查磁盘峰值：原目标、同父目录新树、旧 rollback 树、原始暂存及准备树会同时存在。工具不自动清除旧数据。
 
 ## 3. 安装
 
-以下是 Linux 示例；`DATA_UID` 等六个变量必须先按目标部署设置，空值会被拒绝。host target 和 runtime root 不是同一概念：例如宿主机 `/srv/lanqin/data` 可能挂载为容器 `/data`，数据库中应写 `/data/...`，不能写宿主机路径。
+以下是 Linux 示例；`DATA_UID` 等六个变量必须先按目标部署设置，空值会被拒绝。host target 和 runtime root 不是同一概念：例如宿主机 `/srv/keaidang/data` 可能挂载为容器 `/data`，数据库中应写 `/data/...`，不能写宿主机路径。
 
 ```sh
-./lanqin-backup install \
+./keaidang-backup install \
   --staged /staging/recovered \
   --workspace /private-restore-work \
   --runtime-data-root /data --runtime-mail-root /var/mail/vhosts \
-  --data-target /srv/lanqin/data \
-  --mail-target /srv/lanqin/mail \
-  --dkim-target /srv/lanqin/dkim \
+  --data-target /srv/keaidang/data \
+  --mail-target /srv/keaidang/mail \
+  --dkim-target /srv/keaidang/dkim \
   --journal-dir /private-restore-journals \
   --data-uid "$DATA_UID" --data-gid "$DATA_GID" \
   --mail-uid "$MAIL_UID" --mail-gid "$MAIL_GID" \
@@ -75,7 +75,7 @@ SQLite 的 API 与 Postfix 以不同 UID 运行时，可显式使用 `--sqlite-g
 
 输出包含事务、journal、原 live target 参数、实际旧树路径及审查计划位置。失败或中断也可能已有 journal/目录变更；保留回执，不要因非零退出码就盲目重跑。暂存清理/标准输出失败可能发生在切换完成之后，同样应先检查 journal。
 
-解密暂存的 `data/backup-online.json` 和准备树的 `.lanqin-restore-not-activated`、事务中的 `.lanqin-restore-incomplete` 都会阻止**本版本 API**启动。成功安装保留原清单为 `data/restore-source-report.json`，并保留 `data/restore-install-plan.json`，避免准备区清理后丢失暂停状态报告。该保护不能替代停写，也不控制 Postfix/Dovecot 或旧 API。
+解密暂存的 `data/backup-online.json` 和准备树的 `.keaidang-restore-not-activated`、事务中的 `.keaidang-restore-incomplete` 都会阻止**本版本 API**启动。成功安装保留原清单为 `data/restore-source-report.json`，并保留 `data/restore-install-plan.json`，避免准备区清理后丢失暂停状态报告。该保护不能替代停写，也不控制 Postfix/Dovecot 或旧 API。
 
 ## 4. 审查后由操作者启动
 
@@ -90,11 +90,11 @@ SQLite 的 API 与 Postfix 以不同 UID 运行时，可显式使用 `--sqlite-g
 回滚也必须再次停止全部写入者，并重新提供**原 live target 参数**，不是 `.rollback-*` sibling 路径：
 
 ```sh
-./lanqin-backup rollback \
+./keaidang-backup rollback \
   --journal /private-restore-journals/restore-TRANSACTION.journal \
-  --data-target /srv/lanqin/data \
-  --mail-target /srv/lanqin/mail \
-  --dkim-target /srv/lanqin/dkim \
+  --data-target /srv/keaidang/data \
+  --mail-target /srv/keaidang/mail \
+  --dkim-target /srv/keaidang/dkim \
   --confirm-maintenance
 ```
 
@@ -111,7 +111,7 @@ journal 不是访问任意路径的授权：工具核对显式目标、事务、
 ## 此前合成目录验证（2026-10-31）
 
 - Windows 全量 Go 测试及针对性 install/CLI 测试通过；Windows 上公开安装/回滚入口直接拒绝，单元测试模拟 owner 和目录 fsync，未提供生产平台绕过开关。
-- 获用户明确授权后，在前述 Linux 服务器新建的独立 `/tmp/lanqin-restore-tests.*` 范围执行整个 install 包测试。真实 ownership、目录 fsync、`RENAME_NOREPLACE`、挂载点拒绝、断裂 journal、发布失败自动回滚及激活标记异常回滚通过；没有访问线上 data/mail/dkim 或调用服务管理命令。
+- 获用户明确授权后，在前述 Linux 服务器新建的独立 `/tmp/keaidang-restore-tests.*` 范围执行整个 install 包测试。真实 ownership、目录 fsync、`RENAME_NOREPLACE`、挂载点拒绝、断裂 journal、发布失败自动回滚及激活标记异常回滚通过；没有访问线上 data/mail/dkim 或调用服务管理命令。
 - 另运行真实 Linux CLI 子进程：合成 WAL SQLite/Maildir → create-online → restore → install → rollback → 重复 rollback。验证 runtime 路径、原文与 INTERNALDATE、实际数值 UID/GID、旧发送暂停且 payload 保留、旧树与失败树保留、source 未改及 workspace 清空。未启动邮件服务。
 - 最后在 Linux 验证导入副本自身会再次排除备份任务/计划/OAuth state，不仅依赖生产者的清理标志。合成测试结束后已清理该独立测试目录和临时程序。
 - 真实用户邮件收发、Postfix 队列恢复、真实云账号授权和完整部署生命周期尚未验收。此验证不授权也未执行生产恢复；后续已接通默认关闭的 [远端保留策略](backup-retention.md)，不改变此恢复验收边界。

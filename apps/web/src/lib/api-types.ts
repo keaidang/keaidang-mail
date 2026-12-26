@@ -112,6 +112,20 @@ export type AdminOverview = {
   unreadMessages: number
   storageBytes: number
 }
+export type GatewayNode = {
+  id: string
+  name: string
+  region?: string
+  mxHost?: string
+  enabled: boolean
+  healthy: boolean
+  domainCount?: number
+  mailboxCount?: number
+  backup?: {
+    lastSnapshotAt: string | null
+    status: string
+  }
+}
 export type Domain = {
   id: string
   name: string
@@ -121,6 +135,8 @@ export type Domain = {
   dnsStatus: string
   dnsCheckedAt?: string
   createdAt: string
+  nodeId?: string
+  nodeName?: string
 }
 export type Mailbox = {
   id: string
@@ -138,6 +154,8 @@ export type Mailbox = {
   shareScope?: "all" | "custom"
   shareIncludesStarred?: boolean
   shareAllowsAttachments?: boolean
+  nodeId?: string
+  nodeName?: string
 }
 export type ShareUser = { id: string; email: string; displayName: string }
 export type MailboxPushRequest = {

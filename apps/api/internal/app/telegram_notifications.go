@@ -236,7 +236,7 @@ func (a *App) handleTestTelegramSettings(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusTooManyRequests, "please wait before testing Telegram again")
 		return
 	}
-	if err := a.deliverTelegramMessage(r.Context(), settings, telegramNotificationPayload{Text: "LanQin Email Telegram 通知测试成功。"}); err != nil {
+	if err := a.deliverTelegramMessage(r.Context(), settings, telegramNotificationPayload{Text: "Keaidang Mail Telegram 通知测试成功。"}); err != nil {
 		a.recordTelegramSettingsError(r.Context(), user.ID, err)
 		respondError(w, http.StatusBadGateway, err.Error())
 		return
@@ -515,7 +515,7 @@ func (a *App) callTelegramAPI(ctx context.Context, token, method string, payload
 		return telegramAPIResponse{}, &telegramDeliveryError{message: "failed to create Telegram request", permanent: true}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "LanQin-Email-Telegram/1.0")
+	req.Header.Set("User-Agent", "keaidang-mail-Telegram/1.0")
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -602,7 +602,7 @@ func (a *App) decryptNotificationSecret(value string) (string, error) {
 func (a *App) notificationEncryptionKey() ([]byte, error) {
 	secret := strings.TrimSpace(a.cfg.NotificationSecretKey)
 	if secret == "" {
-		return nil, errors.New("LANQIN_NOTIFICATION_SECRET_KEY is required")
+		return nil, errors.New("KEAIDANG_NOTIFICATION_SECRET_KEY is required")
 	}
 	sum := sha256.Sum256([]byte(secret))
 	return sum[:], nil

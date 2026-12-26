@@ -195,7 +195,7 @@ export function BackupSchedulePanel({
   }
 
   return (
-    <section className="min-w-0 rounded-lg border p-4" data-lanqin-i18n-ignore>
+    <section className="min-w-0 rounded-lg border p-4" data-keaidang-i18n-ignore>
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-sm font-medium">
           <CalendarClock className="h-4 w-4" aria-hidden="true" />
@@ -297,7 +297,7 @@ export function BackupSchedulePanel({
         <DialogContent
           className="max-h-[90svh] overflow-y-auto"
           aria-describedby={undefined}
-          data-lanqin-i18n-ignore
+          data-keaidang-i18n-ignore
         >
           <form onSubmit={submit} className="space-y-4">
             <DialogHeader>
@@ -342,7 +342,7 @@ export function BackupSchedulePanel({
                 <SelectTrigger id="backup-plan-period">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent data-lanqin-i18n-ignore>
+                <SelectContent data-keaidang-i18n-ignore>
                   <SelectItem value="daily">{uiText("每天")}</SelectItem>
                   <SelectItem value="hourly">{uiText("每小时")}</SelectItem>
                   <SelectItem value="weekly">{uiText("每周")}</SelectItem>

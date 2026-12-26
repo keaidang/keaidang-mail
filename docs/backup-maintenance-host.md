@@ -8,15 +8,15 @@
 
 ## 固定配置与权限
 
-默认 `LANQIN_BACKUP_MAINTENANCE_SOCKET` 为空，API 不联系 helper，计划列表返回 `{available:false,items:[]}`。启用时只给 API 一个固定 Unix socket 路径；root helper 的私有配置、状态、批准模板及目标库/保全私钥不通过 Web 配置，不向 API 提供其写权限。
+默认 `KEAIDANG_BACKUP_MAINTENANCE_SOCKET` 为空，API 不联系 helper，计划列表返回 `{available:false,items:[]}`。启用时只给 API 一个固定 Unix socket 路径；root helper 的私有配置、状态、批准模板及目标库/保全私钥不通过 Web 配置，不向 API 提供其写权限。
 
 helper 配置示例只展示结构，路径、真实 API UID 和模板摘要必须由部署者核对；不能直接原样运行：
 
 ```json
 {
   "version": 1,
-  "socket": "/run/lanqin-maintenance/helper.sock",
-  "stateDir": "/srv/lanqin-host-maintenance",
+  "socket": "/run/keaidang-maintenance/helper.sock",
+  "stateDir": "/srv/keaidang-host-maintenance",
   "apiUid": 10001,
   "plans": [
     {
@@ -27,8 +27,8 @@ helper 配置示例只展示结构，路径、真实 API UID 和模板摘要必�
       },
       "source": {
         "driver": "sqlite",
-        "dbPath": "/srv/lanqin/data/lanqin.db",
-        "restoreRoot": "/srv/lanqin/backups/restore",
+        "dbPath": "/srv/keaidang/data/keaidang.db",
+        "restoreRoot": "/srv/keaidang/backups/restore",
         "recordedRoot": "/backups/restore"
       }
     }
@@ -41,12 +41,12 @@ helper 配置示例只展示结构，路径、真实 API UID 和模板摘要必�
 - SQLite source 使用显式 `dbPath`；PostgreSQL/MySQL source 使用 `dsnEnv` 环境变量名而不含 `dbPath`。`restoreRoot` 是 helper namespace 中固定的实际源根，`recordedRoot` 为原 API 任务记录中的容器根；不从请求接受或猜测目录映射。
 - `apiUid` 必须显式写出，是 helper 实际看到的 Unix peer 数字 UID，不是浏览器用户 ID；0 是合法的显式值，不是省略字段的默认授权。容器部署须核对 user namespace/UID 映射，不能照抄示例。socket 所在父目录由 root 管理、API 不可改写；socket 本身为 `0666`，连接授权依赖内核 peer credentials 严格匹配 `apiUid`，不能把它当作任意用户均可执行维护。若 API 在主机 namespace 中确实以 UID 0 连接，同 UID 的进程都处于这项授权边界内；该 socket 不能将已是主机 root 的进程彼此隔离，也不能靠容器内显示 root 推断宿主 peer UID。
 - API 端客户端反向检查 helper peer UID 必须为 0，不经 TCP、HTTP 代理或重定向寻找 helper。Windows 不支持生产 daemon；测试注入接口不是面向用户的绕过开关。
-- API 数据库备份主密钥 `LANQIN_BACKUP_SECRET_KEY` 由 helper 在受保护环境读取，用于验证原任务记录；源/目标 DSN 及保全私钥也只按批准模板中的环境引用提供。不要把这些秘密值写入 helper JSON、批准模板、日志或 Web payload，也不要向 API 分享额外的 root 目标库/保全私钥。
+- API 数据库备份主密钥 `KEAIDANG_BACKUP_SECRET_KEY` 由 helper 在受保护环境读取，用于验证原任务记录；源/目标 DSN 及保全私钥也只按批准模板中的环境引用提供。不要把这些秘密值写入 helper JSON、批准模板、日志或 Web payload，也不要向 API 分享额外的 root 目标库/保全私钥。
 
 在 root 所有、私有配置文件和目录准备完成后，由部署者单独监督启动：
 
 ```text
-./lanqin-backup maintenance-host --config /private/maintenance-host.json --confirm-maintenance-service
+./keaidang-backup maintenance-host --config /private/maintenance-host.json --confirm-maintenance-service
 ```
 
 此命令仅支持 Linux root。没有默认创建或启动系统服务，没有默认给 API 挂载 socket，更不会改写已有 `deploy/.env`。socket 的容器挂载与实际 Linux 权限须由部署者在隔离部署中验证，不能为解决连接问题改挂 Docker socket 或给 API 挂 root 私有 stateDir。
@@ -76,7 +76,7 @@ daemon 关闭时会先停止接收请求，等待已有 HTTP handler 结束，�
 完成原计划的受控恢复后，先停止 daemon，确认它已完成 handler/worker 清理，再显式请求解除该 host 记录的隔离：
 
 ```text
-./lanqin-backup maintenance-host-resolve --config /private/maintenance-host.json --request <32-hex-host-request-id> --confirm-maintenance-service
+./keaidang-backup maintenance-host-resolve --config /private/maintenance-host.json --request <32-hex-host-request-id> --confirm-maintenance-service
 ```
 
 `maintenance-host-resolve` 仅支持 Linux root，须取得与 daemon 相同的 host 锁。它只读取固定 root 记录、批准模板、该操作的精确生成计划及 `ReadState`，不启动或停止服务、不重新复制、不导入数据库，也不重放 Install。只有协调状态无 `needsRecovery`/待处理动作，且证明为已提交的 `healthy`，或已验证恢复原服务且数据已回滚/确定未修改，才可把 host `needsRecovery` 转为相应的成功或失败终态。`READY` 文件、目录存在、手工改状态或仅“服务看起来在线”均不构成解除条件。

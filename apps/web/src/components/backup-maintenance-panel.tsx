@@ -57,7 +57,7 @@ type MaintenanceAttempt = {
   planId: string
 }
 function pendingStorageKey(userId: string) {
-  return `lanqin:backup-maintenance-request:${userId}`
+  return `keaidang:backup-maintenance-request:${userId}`
 }
 
 function savedAttempt(userId: string): MaintenanceAttempt | null {
@@ -126,7 +126,7 @@ export function BackupMaintenanceProgress({
         )
       : uiText("等待状态更新")
   return (
-    <div className="space-y-3 rounded-md border p-3" aria-live="polite" data-lanqin-i18n-ignore>
+    <div className="space-y-3 rounded-md border p-3" aria-live="polite" data-keaidang-i18n-ignore>
       <Badge variant={status?.state === "needsRecovery" ? "destructive" : "secondary"}>
         {disconnected && !terminal ? uiText("状态连接已中断") : stateText(status)}
       </Badge>
@@ -372,7 +372,7 @@ export function BackupMaintenancePanel({
   )
 
   return (
-    <section className="space-y-3 rounded-md border p-3" data-lanqin-i18n-ignore>
+    <section className="space-y-3 rounded-md border p-3" data-keaidang-i18n-ignore>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Label>{uiText("覆盖恢复")}</Label>
         <Button
@@ -413,7 +413,7 @@ export function BackupMaintenancePanel({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
           aria-describedby={undefined}
-          data-lanqin-i18n-ignore
+          data-keaidang-i18n-ignore
           className="max-h-[90svh] overflow-y-auto"
         >
           <DialogHeader>
@@ -437,7 +437,7 @@ export function BackupMaintenancePanel({
                   <SelectTrigger id={`${id}-plan`}>
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent data-lanqin-i18n-ignore>
+                  <SelectContent data-keaidang-i18n-ignore>
                     {choices.map((plan) => (
                       <SelectItem key={plan.id} value={plan.id}>
                         {plan.id}

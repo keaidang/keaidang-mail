@@ -23,12 +23,12 @@ import (
 	"unicode"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup/nativedb"
+	"keaidang-mail-api/internal/backup/nativedb"
 	_ "modernc.org/sqlite"
 )
 
 const (
-	manifestName         = "lanqin-backup.json"
+	manifestName         = "keaidang-backup.json"
 	onlineMarkerName     = "data/backup-online.json"
 	maxOnlineMarkerBytes = 64 << 20
 )
@@ -82,17 +82,17 @@ func checkSnapshot(ctx context.Context, root *os.Root) error {
 		}
 	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		if _, err := root.Lstat("data/lanqin.db" + suffix); !errors.Is(err, fs.ErrNotExist) {
+		if _, err := root.Lstat("data/keaidang.db" + suffix); !errors.Is(err, fs.ErrNotExist) {
 			return errors.New("snapshot database must be closed and checkpointed without sidecar files")
 		}
 	}
-	info, err := root.Lstat("data/lanqin.db")
+	info, err := root.Lstat("data/keaidang.db")
 	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("snapshot requires a regular SQLite data/lanqin.db")
+		return errors.New("snapshot requires a regular SQLite data/keaidang.db")
 	}
 	// Read-only immutable mode is appropriate only for a prepared closed copy.
 	// Its use here is NOT evidence that the operator stopped the original writers.
-	databasePath, err := filepath.Abs(filepath.Join(root.Name(), "data", "lanqin.db"))
+	databasePath, err := filepath.Abs(filepath.Join(root.Name(), "data", "keaidang.db"))
 	if err != nil {
 		return errors.New("cannot resolve snapshot database")
 	}
@@ -133,7 +133,7 @@ func checkSnapshotForDriver(ctx context.Context, root *os.Root, driver string, l
 			return invalid
 		}
 	}
-	if _, err := root.Lstat("data/lanqin.db"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := root.Lstat("data/keaidang.db"); !errors.Is(err, os.ErrNotExist) {
 		return invalid
 	}
 	info, err := root.Lstat(nativedb.Filename)

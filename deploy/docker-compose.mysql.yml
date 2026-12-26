@@ -1,13 +1,13 @@
 services:
-  lanqin-email:
+  keaidang-mail:
     environment:
-      LANQIN_DB_DRIVER: mysql
-      LANQIN_DATABASE_URL: "${LANQIN_MYSQL_USER:-lanqin}:${LANQIN_MYSQL_PASSWORD:?Set LANQIN_MYSQL_PASSWORD in deploy/.env}@tcp(mysql:3306)/${LANQIN_MYSQL_DATABASE:-lanqin}?parseTime=true&charset=utf8mb4&collation=utf8mb4_unicode_ci"
-      LANQIN_DB_HOST: mysql
-      LANQIN_DB_PORT: "3306"
-      LANQIN_DB_NAME: "${LANQIN_MYSQL_DATABASE:-lanqin}"
-      LANQIN_DB_USER: "${LANQIN_MYSQL_USER:-lanqin}"
-      LANQIN_DB_PASSWORD: "${LANQIN_MYSQL_PASSWORD:?Set LANQIN_MYSQL_PASSWORD in deploy/.env}"
+      KEAIDANG_DB_DRIVER: mysql
+      KEAIDANG_DATABASE_URL: "${KEAIDANG_MYSQL_USER:-keaidang}:${KEAIDANG_MYSQL_PASSWORD:?Set KEAIDANG_MYSQL_PASSWORD in deploy/.env}@tcp(mysql:3306)/${KEAIDANG_MYSQL_DATABASE:-keaidang}?parseTime=true&charset=utf8mb4&collation=utf8mb4_unicode_ci"
+      KEAIDANG_DB_HOST: mysql
+      KEAIDANG_DB_PORT: "3306"
+      KEAIDANG_DB_NAME: "${KEAIDANG_MYSQL_DATABASE:-keaidang}"
+      KEAIDANG_DB_USER: "${KEAIDANG_MYSQL_USER:-keaidang}"
+      KEAIDANG_DB_PASSWORD: "${KEAIDANG_MYSQL_PASSWORD:?Set KEAIDANG_MYSQL_PASSWORD in deploy/.env}"
     depends_on:
       mysql:
         condition: service_healthy
@@ -15,12 +15,12 @@ services:
   mysql:
     image: mysql:8.4
     environment:
-      MYSQL_DATABASE: "${LANQIN_MYSQL_DATABASE:-lanqin}"
-      MYSQL_USER: "${LANQIN_MYSQL_USER:-lanqin}"
-      MYSQL_PASSWORD: "${LANQIN_MYSQL_PASSWORD:?Set LANQIN_MYSQL_PASSWORD in deploy/.env}"
-      MYSQL_ROOT_PASSWORD: "${LANQIN_MYSQL_ROOT_PASSWORD:?Set LANQIN_MYSQL_ROOT_PASSWORD in deploy/.env}"
+      MYSQL_DATABASE: "${KEAIDANG_MYSQL_DATABASE:-keaidang}"
+      MYSQL_USER: "${KEAIDANG_MYSQL_USER:-keaidang}"
+      MYSQL_PASSWORD: "${KEAIDANG_MYSQL_PASSWORD:?Set KEAIDANG_MYSQL_PASSWORD in deploy/.env}"
+      MYSQL_ROOT_PASSWORD: "${KEAIDANG_MYSQL_ROOT_PASSWORD:?Set KEAIDANG_MYSQL_ROOT_PASSWORD in deploy/.env}"
     volumes:
-      - lanqin-mysql-data:/var/lib/mysql
+      - keaidang-mysql-data:/var/lib/mysql
     healthcheck:
       test:
         - CMD-SHELL
@@ -32,4 +32,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  lanqin-mysql-data:
+  keaidang-mysql-data:

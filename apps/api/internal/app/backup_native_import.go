@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"strings"
 
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/install"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/install"
 )
 
 type NativeImportResult struct {
@@ -65,7 +65,7 @@ func importNativeBackup(ctx context.Context, cfg Config, input, secret, expected
 	if err != nil || !os.SameFile(inputInfo, opened) {
 		return result, invalid
 	}
-	directory, err := os.MkdirTemp(work, ".lanqin-native-import-")
+	directory, err := os.MkdirTemp(work, ".keaidang-native-import-")
 	if err != nil {
 		return result, invalid
 	}
@@ -154,14 +154,14 @@ func importNativeSnapshot(ctx context.Context, cfg Config, snapshot, reportSHA, 
 	}
 	databaseSHA := ""
 	for _, file := range report.Files {
-		if file.Kind == "database" && file.Destination == "data/lanqin-native.jsonl" {
+		if file.Kind == "database" && file.Destination == "data/keaidang-native.jsonl" {
 			databaseSHA = file.SHA256
 		}
 	}
 	if len(databaseSHA) != 64 {
 		return result, invalid
 	}
-	_, rows, err := restoreNativeDatabaseRows(ctx, cfg, filepath.Join(snapshot, "data", "lanqin-native.jsonl"), limits.MaxBytes, databaseSHA)
+	_, rows, err := restoreNativeDatabaseRows(ctx, cfg, filepath.Join(snapshot, "data", "keaidang-native.jsonl"), limits.MaxBytes, databaseSHA)
 	if err != nil {
 		return result, invalid
 	}

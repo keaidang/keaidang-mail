@@ -40,7 +40,7 @@ export function MailStatistics({
     },
   ]
   return (
-    <div className="space-y-4" data-lanqin-i18n-ignore>
+    <div className="space-y-4" data-keaidang-i18n-ignore>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {metrics.map(({ label, value, icon: Icon }) => (
           <Card key={label} className="shadow-none">

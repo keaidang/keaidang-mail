@@ -1,0 +1,103 @@
+export const COMPOSITE_DELIM = "~"
+
+const ID_FIELDS = new Set([
+  "id",
+  "domainId",
+  "mailboxId",
+  "targetMailboxId",
+  "folderId",
+  "labelId",
+  "attachmentId",
+  "messageId",
+  "threadId",
+  "draftId",
+  "aliasId",
+  "shareId",
+  "queueId",
+])
+
+const ID_ARRAY_FIELDS = new Set(["folderIds", "labelIds", "attachmentIds", "domainIds"])
+
+export function encodeCompositeId(nodeId: string, rawId: string): string {
+  if (!rawId) return rawId
+  if (rawId === "all") return rawId
+  if (rawId.includes(COMPOSITE_DELIM)) return rawId
+  return `${nodeId}${COMPOSITE_DELIM}${rawId}`
+}
+
+export function parseCompositeId(
+  value: string,
+  knownNodeIds: ReadonlySet<string>
+): { nodeId: string; rawId: string } | null {
+  if (!value) return null
+  const idx = value.indexOf(COMPOSITE_DELIM)
+  if (idx <= 0) return null
+  const nodeId = value.slice(0, idx)
+  const rawId = value.slice(idx + 1)
+  if (!rawId || !knownNodeIds.has(nodeId)) return null
+  return { nodeId, rawId }
+}
+
+export function prefixIdsDeep<T>(
+  value: T,
+  nodeId: string,
+  nodeName?: string,
+  annotateTopItems = false
+): T {
+  const walk = (v: unknown, attachNodeMeta: boolean): unknown => {
+    if (Array.isArray(v)) {
+      return v.map((item) => walk(item, attachNodeMeta))
+    }
+    if (!v || typeof v !== "object") return v
+    const obj = v as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const [k, val] of Object.entries(obj)) {
+      if (ID_FIELDS.has(k) && typeof val === "string" && val.length > 0) {
+        // Keep well-known virtual folder/system slugs unprefixed if not resource IDs,
+        // while resource IDs always contain "_" (e.g. dom_xxx, mbx_xxx, msg_xxx).
+        out[k] = val.includes("_") ? encodeCompositeId(nodeId, val) : val
+      } else if (ID_ARRAY_FIELDS.has(k) && Array.isArray(val)) {
+        out[k] = val.map((item) =>
+          typeof item === "string" && item.includes("_") ? encodeCompositeId(nodeId, item) : item
+        )
+      } else if (k === "items" && Array.isArray(val)) {
+        out[k] = val.map((item) => walk(item, true))
+      } else {
+        out[k] = walk(val, false)
+      }
+    }
+    if (attachNodeMeta && typeof out.id === "string") {
+      if (!out.nodeId) out.nodeId = nodeId
+      if (nodeName && !out.nodeName) out.nodeName = nodeName
+    }
+    return out
+  }
+  return walk(value, annotateTopItems) as T
+}
+
+export function stripIdsDeep<T>(value: T, knownNodeIds: ReadonlySet<string>): T {
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk)
+    if (!v || typeof v !== "object") return v
+    const obj = v as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const [k, val] of Object.entries(obj)) {
+      if (typeof val === "string") {
+        const parsed = parseCompositeId(val, knownNodeIds)
+        out[k] = parsed ? parsed.rawId : val
+      } else if (Array.isArray(val)) {
+        out[k] = val.map((item) => {
+          if (typeof item === "string") {
+            const parsed = parseCompositeId(item, knownNodeIds)
+            return parsed ? parsed.rawId : item
+          }
+          return walk(item)
+        })
+      } else {
+        out[k] = walk(val)
+      }
+    }
+    return out
+  }
+  return walk(value) as T
+}

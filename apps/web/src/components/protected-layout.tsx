@@ -126,7 +126,7 @@ function ProtectedContent() {
                   </div>
                   <div className="grid flex-1 text-left text-sm leading-tight">
                     <span className="truncate font-semibold">
-                      {publicSettings.data?.siteTitle || "LanQin Email"}
+                      {publicSettings.data?.siteTitle || "Keaidang Mail"}
                     </span>
                   </div>
                 </Link>
@@ -191,7 +191,7 @@ function ProtectedContent() {
                     visibleAdminSections.find((item) => item.key === adminSection)?.label ||
                       "系统管理"
                   )
-                : publicSettings.data?.siteTitle || "LanQin Email"}
+                : publicSettings.data?.siteTitle || "Keaidang Mail"}
             </div>
           </div>
           <Outlet />

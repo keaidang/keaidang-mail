@@ -145,7 +145,7 @@ for part in "${overview_parts[@]}"; do
 done
 
 {
-	echo "> LanQin Email 是一套自建邮箱 Webmail 全栈方案，集成 Web、API、Postfix、Dovecot 与 Rspamd。"
+	echo "> Keaidang Mail 是一套自建邮箱 Webmail 全栈方案，集成 Web、API、Postfix、Dovecot 与 Rspamd。"
 	echo
 
 	if [[ -s "${manual_notes}" ]]; then
@@ -190,11 +190,11 @@ done
 	echo
 	echo '```bash'
 	echo 'cd deploy'
-	echo "export LANQIN_IMAGE=\"${image_base}:${tag}\""
+	echo "export KEAIDANG_IMAGE=\"${image_base}:${tag}\""
 	echo 'docker compose pull'
 	echo 'docker compose up -d'
 	echo 'docker compose ps'
-	echo 'docker compose logs --tail=100 lanqin-email'
+	echo 'docker compose logs --tail=100 keaidang-mail'
 	echo '```'
 	echo
 	echo "数据库结构由应用启动时自动检查和迁移。跨 SQLite、MySQL、PostgreSQL 的数据库迁移不属于版本升级流程，请勿直接切换数据库类型。"

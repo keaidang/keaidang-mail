@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"lanqin-email-api/internal/backup/install"
-	"lanqin-email-api/internal/backup/maintenance"
+	"keaidang-mail-api/internal/backup/install"
+	"keaidang-mail-api/internal/backup/maintenance"
 )
 
 func hostFixture(t *testing.T) Config {

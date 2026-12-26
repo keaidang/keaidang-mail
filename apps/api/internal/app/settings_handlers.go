@@ -160,7 +160,7 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	next.PublicBaseURL = strings.TrimSpace(req.PublicBaseURL)
 	next.SiteTitle = strings.TrimSpace(req.SiteTitle)
 	if next.SiteTitle == "" {
-		next.SiteTitle = "LanQin Email"
+		next.SiteTitle = "Keaidang Mail"
 	}
 	if len([]rune(next.SiteTitle)) > 80 {
 		badRequest(w, errors.New("siteTitle must be 80 characters or fewer"))
@@ -306,10 +306,10 @@ func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 		domain = parts[1]
 	}
 	if domain == "" {
-		domain = "lanqin.local"
+		domain = "keaidang.local"
 	}
 	now := a.now().UTC()
-	subject := "LanQin Email SMTP 测试"
+	subject := "Keaidang Mail SMTP 测试"
 	bodyText := "这是一封 SMTP 测试邮件。"
 	bodyHTML := "<p>这是一封 SMTP 测试邮件。</p>"
 	if tpl, err := a.mailTemplate(r.Context(), smtpTestTemplateKey); err == nil {

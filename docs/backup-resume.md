@@ -35,10 +35,10 @@ API 多实例继续还要求各实例能读取同一认证归档目录，并使�
 
 ## 独立 CLI 检查点
 
-配置文件继续只包含凭据**环境变量引用**；在受保护环境中提供 `LANQIN_BACKUP_SECRET_KEY`（Base64 的 32 字节随机密钥），并准备独立私有目录：
+配置文件继续只包含凭据**环境变量引用**；在受保护环境中提供 `KEAIDANG_BACKUP_SECRET_KEY`（Base64 的 32 字节随机密钥），并准备独立私有目录：
 
 ```text
-./lanqin-backup upload --config /secure/destinations.json --in /backups/example.age --expected-sha256 <trusted-64-hex> --resume-dir /private/upload-checkpoints --resume-id migration-20261031-01
+./keaidang-backup upload --config /secure/destinations.json --in /backups/example.age --expected-sha256 <trusted-64-hex> --resume-dir /private/upload-checkpoints --resume-id migration-20261031-01
 ```
 
 中断后，用同样的目录、operation ID、主密钥、同一密文和未变更的地点配置重跑。`--resume-dir` 与 `--resume-id` 必须成对；ID 为 1..64 个字母、数字、`_` 或 `-`。一个 operation 最多 64 个地点。更改密文或凭据会使已有绑定失败，不会把旧会话拿去发送不同数据。

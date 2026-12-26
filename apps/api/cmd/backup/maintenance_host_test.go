@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"lanqin-email-api/internal/backup/maintenance"
+	"keaidang-mail-api/internal/backup/maintenance"
 )
 
 func TestHostMaintenanceProgressReportsOnlyFiniteJournalStages(t *testing.T) {

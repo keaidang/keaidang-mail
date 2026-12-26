@@ -237,7 +237,7 @@ func (a *App) decryptTOTPSecret(stored string) (string, error) {
 // preference order, rather than adding a third one to lose.
 // totpSecretEncryptionKey derives the seed-encryption key from exactly one root key.
 //
-// LANQIN_NOTIFICATION_SECRET_KEY is the only accepted source, and there is no fallback
+// KEAIDANG_NOTIFICATION_SECRET_KEY is the only accepted source, and there is no fallback
 // to the other root key on purpose. A key that can change identity is worse than no key
 // at all here: a deployment holding only the IMAP key that later added a notification
 // key would start deriving a different key, and every seed written under the old one
@@ -250,7 +250,7 @@ func (a *App) totpSecretEncryptionKey() ([]byte, bool) {
 	if trimmed == "" {
 		return nil, false
 	}
-	sum := sha256.Sum256([]byte("lanqin-totp-seed\x00" + trimmed))
+	sum := sha256.Sum256([]byte("keaidang-totp-seed\x00" + trimmed))
 	return sum[:], true
 }
 
@@ -314,7 +314,7 @@ func (a *App) handleTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	respondJSON(w, http.StatusOK, map[string]any{
 		"secret":     secret,
-		"otpauthUrl": totpProvisioningURI("LanQin Email", current.Email, secret),
+		"otpauthUrl": totpProvisioningURI("Keaidang Mail", current.Email, secret),
 	})
 }
 

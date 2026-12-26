@@ -1,4 +1,4 @@
-# LanQin Email
+# Keaidang Mail
 
 [![English](https://img.shields.io/badge/English-README-blue)](./README.md)
 [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-README-green)](./README.zh-CN.md)
@@ -12,7 +12,7 @@
 ![Dovecot](https://img.shields.io/badge/Dovecot-4B8BBE)
 ![Rspamd](https://img.shields.io/badge/Rspamd-FFD045)
 
-LanQin Email is a self-hosted full-stack webmail solution. The frontend is built with React + TypeScript + shadcn/ui, the backend uses Go + SQLite, and deployment can run as a single all-in-one container with API, Web, Nginx, Postfix, Dovecot, and Rspamd integrated.
+Keaidang Mail is a self-hosted full-stack webmail solution. The frontend is built with React + TypeScript + shadcn/ui, the backend uses Go + SQLite, and deployment can run as a single all-in-one container with API, Web, Nginx, Postfix, Dovecot, and Rspamd integrated.
 
 Community: [Telegram group](https://t.me/+EhII7MSyi3QwNDQ5)
 
@@ -90,7 +90,7 @@ Open:
 - Web: `http://localhost:5173`
 - API: `http://localhost:8080`
 
-The default admin email is `admin@lanqin.local`. For development, explicitly set `LANQIN_ADMIN_PASSWORD`; if it is not set, the backend generates a random password on first startup and prints it to the logs.
+The default admin email is `admin@keaidang.local`. For development, explicitly set `KEAIDANG_ADMIN_PASSWORD`; if it is not set, the backend generates a random password on first startup and prints it to the logs.
 
 ### Docker Deployment (single container)
 
@@ -108,7 +108,7 @@ Common commands:
 
 ```bash
 # View logs
-docker compose logs -f lanqin-email
+docker compose logs -f keaidang-mail
 
 # Pull the latest image and restart
 docker compose pull
@@ -134,8 +134,8 @@ The API, Nginx, Postfix, Dovecot, and Rspamd can run on the host. The [native de
 
 ## First Deployment Checklist
 
-1. Edit `deploy/.env`: at minimum, change `LANQIN_PUBLIC_HOSTNAME`, `LANQIN_PUBLIC_BASE_URL`, `LANQIN_ADMIN_EMAIL`, and `LANQIN_ADMIN_PASSWORD`.
-2. In production, mount real TLS certificates and set `LANQIN_TLS_CERT_FILE` / `LANQIN_TLS_KEY_FILE`.
+1. Edit `deploy/.env`: at minimum, change `KEAIDANG_PUBLIC_HOSTNAME`, `KEAIDANG_PUBLIC_BASE_URL`, `KEAIDANG_ADMIN_EMAIL`, and `KEAIDANG_ADMIN_PASSWORD`.
+2. In production, mount real TLS certificates and set `KEAIDANG_TLS_CERT_FILE` / `KEAIDANG_TLS_KEY_FILE`.
 3. Log in to the admin panel and add your mail domain.
 4. Copy and configure MX, SPF, DKIM, and DMARC records from domain management, then run the DNS check.
 5. Create mailbox accounts, address aliases, or permission groups; enable registration, 2FA, Turnstile, and self-service mailbox requests as needed. Address aliases redirect delivery; configure post-delivery automatic forwarding under Profile > Inbox Rules after verifying the destination address by email code. The inbox copy is retained, while historical, auto-generated, and previously auto-forwarded messages are not forwarded again.
@@ -146,17 +146,17 @@ The API, Nginx, Postfix, Dovecot, and Rspamd can run on the host. The [native de
 Linux.do SSO is disabled by default and is configured in **Admin > System Settings > Security**:
 
 1. Visit [Connect.Linux.Do](https://connect.linux.do/) and choose **My Application Access > Apply for New Access**.
-2. Set the callback URL to `https://your-lanqin-host/api/auth/linuxdo/callback`. It must exactly match the read-only callback URL shown in LanQin.
-3. Copy the issued Client ID and Client Secret into LanQin, then enable Linux.do login. The Client Secret is never returned to the browser; leaving the field blank on later saves preserves its current value.
+2. Set the callback URL to `https://your-keaidang-host/api/auth/linuxdo/callback`. It must exactly match the read-only callback URL shown in Keaidang.
+3. Copy the issued Client ID and Client Secret into Keaidang, then enable Linux.do login. The Client Secret is never returned to the browser; leaving the field blank on later saves preserves its current value.
 4. Optionally enable Linux.do registration independently of normal open registration. New users must choose an active local mail domain and prefix, then set a local password. Turnstile still applies when enabled.
 
-Existing users must sign in with their local account before linking Linux.do under **Profile > Account**. LanQin binds only the immutable Linux.do `id`; it never matches accounts by username or email prefix. Local passwords remain usable, and users with TOTP enabled must still complete TOTP during SSO login and link/unlink operations. Disabling SSO hides the login entry but does not delete existing bindings.
+Existing users must sign in with their local account before linking Linux.do under **Profile > Account**. Keaidang binds only the immutable Linux.do `id`; it never matches accounts by username or email prefix. Local passwords remain usable, and users with TOTP enabled must still complete TOTP during SSO login and link/unlink operations. Disabling SSO hides the login entry but does not delete existing bindings.
 
-Production SSO requires a valid HTTPS `LANQIN_PUBLIC_BASE_URL`. LanQin uses the fixed official OAuth endpoints and requests only the `user` scope.
+Production SSO requires a valid HTTPS `KEAIDANG_PUBLIC_BASE_URL`. Keaidang uses the fixed official OAuth endpoints and requests only the `user` scope.
 
 ## Invitation Registration
 
-Invitation registration is configured in **Admin > System Settings > Security**. When public registration is disabled but invitation registration is enabled, users must enter a valid invitation code. Administrators can create a custom code or let LanQin generate one, set its maximum number of uses, view and copy the full code later, monitor remaining uses, and delete it. Successful registration and use-count updates are committed in one database transaction. Linux.do registration remains controlled by its separate switch.
+Invitation registration is configured in **Admin > System Settings > Security**. When public registration is disabled but invitation registration is enabled, users must enter a valid invitation code. Administrators can create a custom code or let Keaidang generate one, set its maximum number of uses, view and copy the full code later, monitor remaining uses, and delete it. Successful registration and use-count updates are committed in one database transaction. Linux.do registration remains controlled by its separate switch.
 
 Each code may also be bound to a permission group: anyone registering with it joins that group automatically, which is how you hand out different capabilities without editing each new account. Leaving the selection empty grants only the regular user group, matching the previous behaviour. The super administrator group can never be bound. Because a code that grants a permission group is an authorization tool rather than a settings tweak, **managing invitation codes now requires an actual super administrator** — the `admin.settings.update` permission is no longer sufficient.
 
@@ -182,32 +182,32 @@ See [`deploy/.env.example`](./deploy/.env.example) for the full configuration. C
 
 | Variable | Description | Default / Example |
 |------|------|-----------|
-| `LANQIN_IMAGE` | All-in-one image | `ghcr.io/lanqin996/lanqin-email:latest` |
-| `LANQIN_PUBLIC_HOSTNAME` | Mail server hostname; affects Postfix/DNS display/links | `mail.example.com` |
-| `LANQIN_PUBLIC_BASE_URL` | Public Webmail URL | `https://mail.example.com` |
-| `LANQIN_ADMIN_EMAIL` | Initial admin email | `admin@example.com` |
-| `LANQIN_ADMIN_PASSWORD` | Initial admin password; must be changed in production | `ChangeMe123!` |
-| `LANQIN_DB_DRIVER` | API database driver: `sqlite`, `mysql`, or `postgres` | `sqlite` |
-| `LANQIN_DATABASE_URL` | MySQL DSN or PostgreSQL URL; required for external databases | Empty |
-| `LANQIN_DB_PATH` | SQLite database path | `/data/lanqin.db` |
-| `LANQIN_ALLOW_INSECURE_HTTP` | Allow non-HTTPS cookies; useful for local debugging. Also gates the localhost CORS allowance | `false` |
-| `LANQIN_TRUSTED_PROXY_COUNT` | Number of trusted reverse proxies in front of the API. `0` ignores forwarding headers and uses the TCP peer address; the bundled Compose setup puts Nginx in front, so it sets `1` | `0` |
-| `LANQIN_OPEN_REGISTRATION` | Enable public registration | `false` |
-| `LANQIN_TWO_FACTOR_ENABLED` | Global 2FA feature toggle | `false` |
-| `LANQIN_TURNSTILE_ENABLED` | Enable Turnstile | `false` |
-| `LANQIN_SMTP_HOST` / `LANQIN_SMTP_PORT` | Webmail outbound SMTP | `127.0.0.1` / `25` |
-| `LANQIN_MAILDIR_ROOT` | Maildir root directory | `/var/mail/vhosts` |
-| `LANQIN_MAILDIR_SCAN_SECONDS` | Maildir incoming-message scan interval in seconds | `5` |
-| `LANQIN_CATCH_ALL_ENABLED` | Whether unregistered recipient addresses go into all messages | `false` |
-| `LANQIN_USER_MAILBOX_APPLY_ENABLED` | Allow users to request mailboxes by themselves | `false` |
-| `LANQIN_EXTERNAL_IMAP_ENABLED` | Enable external IMAP access; also configurable in Admin > System Settings > External IMAP | `false` |
-| `LANQIN_EXTERNAL_IMAP_SECRET_KEY` | Encryption key for external IMAP passwords; required before enabling access; also configurable in admin | Random long string |
-| `LANQIN_EXTERNAL_IMAP_SYNC_SECONDS` | Sync interval for external IMAP local-storage mode; also configurable in admin | `300` |
-| `LANQIN_EXTERNAL_IMAP_ALLOW_PRIVATE_HOSTS` | Allow external IMAP to connect to private/localhost hosts; also configurable in admin | `false` |
-| `LANQIN_EXTERNAL_IMAP_GMAIL_CLIENT_ID` / `LANQIN_EXTERNAL_IMAP_GMAIL_CLIENT_SECRET` | Gmail external IMAP OAuth2; callback is `/api/external-imap-oauth/gmail/callback` | Empty |
-| `LANQIN_EXTERNAL_IMAP_OUTLOOK_CLIENT_ID` / `LANQIN_EXTERNAL_IMAP_OUTLOOK_CLIENT_SECRET` | Microsoft 365 / Outlook external IMAP OAuth2; callback is `/api/external-imap-oauth/outlook/callback` | Empty |
-| `LANQIN_NOTIFICATION_SECRET_KEY` | Master key used to encrypt each user's Telegram Bot Token; required for Telegram rule actions. Also encrypts TOTP two-factor seeds | Random long string |
-| `LANQIN_AUTH_POLICY_SECRET` | Shared secret for the endpoint Dovecot queries for IMAP/POP3 rate limits. Only needed when API port 8080 is exposed directly | Empty |
+| `KEAIDANG_IMAGE` | All-in-one image | `ghcr.io/keaidang/keaidang-mail:latest` |
+| `KEAIDANG_PUBLIC_HOSTNAME` | Mail server hostname; affects Postfix/DNS display/links | `mail.example.com` |
+| `KEAIDANG_PUBLIC_BASE_URL` | Public Webmail URL | `https://mail.example.com` |
+| `KEAIDANG_ADMIN_EMAIL` | Initial admin email | `admin@example.com` |
+| `KEAIDANG_ADMIN_PASSWORD` | Initial admin password; must be changed in production | `ChangeMe123!` |
+| `KEAIDANG_DB_DRIVER` | API database driver: `sqlite`, `mysql`, or `postgres` | `sqlite` |
+| `KEAIDANG_DATABASE_URL` | MySQL DSN or PostgreSQL URL; required for external databases | Empty |
+| `KEAIDANG_DB_PATH` | SQLite database path | `/data/keaidang.db` |
+| `KEAIDANG_ALLOW_INSECURE_HTTP` | Allow non-HTTPS cookies; useful for local debugging. Also gates the localhost CORS allowance | `false` |
+| `KEAIDANG_TRUSTED_PROXY_COUNT` | Number of trusted reverse proxies in front of the API. `0` ignores forwarding headers and uses the TCP peer address; the bundled Compose setup puts Nginx in front, so it sets `1` | `0` |
+| `KEAIDANG_OPEN_REGISTRATION` | Enable public registration | `false` |
+| `KEAIDANG_TWO_FACTOR_ENABLED` | Global 2FA feature toggle | `false` |
+| `KEAIDANG_TURNSTILE_ENABLED` | Enable Turnstile | `false` |
+| `KEAIDANG_SMTP_HOST` / `KEAIDANG_SMTP_PORT` | Webmail outbound SMTP | `127.0.0.1` / `25` |
+| `KEAIDANG_MAILDIR_ROOT` | Maildir root directory | `/var/mail/vhosts` |
+| `KEAIDANG_MAILDIR_SCAN_SECONDS` | Maildir incoming-message scan interval in seconds | `5` |
+| `KEAIDANG_CATCH_ALL_ENABLED` | Whether unregistered recipient addresses go into all messages | `false` |
+| `KEAIDANG_USER_MAILBOX_APPLY_ENABLED` | Allow users to request mailboxes by themselves | `false` |
+| `KEAIDANG_EXTERNAL_IMAP_ENABLED` | Enable external IMAP access; also configurable in Admin > System Settings > External IMAP | `false` |
+| `KEAIDANG_EXTERNAL_IMAP_SECRET_KEY` | Encryption key for external IMAP passwords; required before enabling access; also configurable in admin | Random long string |
+| `KEAIDANG_EXTERNAL_IMAP_SYNC_SECONDS` | Sync interval for external IMAP local-storage mode; also configurable in admin | `300` |
+| `KEAIDANG_EXTERNAL_IMAP_ALLOW_PRIVATE_HOSTS` | Allow external IMAP to connect to private/localhost hosts; also configurable in admin | `false` |
+| `KEAIDANG_EXTERNAL_IMAP_GMAIL_CLIENT_ID` / `KEAIDANG_EXTERNAL_IMAP_GMAIL_CLIENT_SECRET` | Gmail external IMAP OAuth2; callback is `/api/external-imap-oauth/gmail/callback` | Empty |
+| `KEAIDANG_EXTERNAL_IMAP_OUTLOOK_CLIENT_ID` / `KEAIDANG_EXTERNAL_IMAP_OUTLOOK_CLIENT_SECRET` | Microsoft 365 / Outlook external IMAP OAuth2; callback is `/api/external-imap-oauth/outlook/callback` | Empty |
+| `KEAIDANG_NOTIFICATION_SECRET_KEY` | Master key used to encrypt each user's Telegram Bot Token; required for Telegram rule actions. Also encrypts TOTP two-factor seeds | Random long string |
+| `KEAIDANG_AUTH_POLICY_SECRET` | Shared secret for the endpoint Dovecot queries for IMAP/POP3 rate limits. Only needed when API port 8080 is exposed directly | Empty |
 
 This key is generated by the deployment operator; Telegram does not issue it. For example, use the cryptographically secure PowerShell command `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($b); [Convert]::ToBase64String($b)` or `openssl rand -base64 32`, place it in the deployment `.env`, and restart the API. It is an encryption root key and is intentionally not stored through the admin UI. Back it up securely: changing or losing it makes existing Bot Tokens undecryptable and invalidates encrypted TOTP seeds. Seeds written before the key was configured stay in plaintext and keep working; an administrator can rebind an affected user through **Admin > Users > Reset two-factor authentication**, which also ends that user's sessions and disables their API tokens.
 
@@ -226,11 +226,11 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/doc
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.postgres.yml up -d
 ```
 
-Each variant keeps Nginx, the API, Postfix, Dovecot, and Rspamd in the existing `lanqin-email` container and adds only one database container. See `deploy/.env.example` for the required passwords.
+Each variant keeps Nginx, the API, Postfix, Dovecot, and Rspamd in the existing `keaidang-mail` container and adds only one database container. See `deploy/.env.example` for the required passwords.
 
 ```text
 ┌────────────────────────────────────────────────────────────┐
-│                 lanqin-email single container              │
+│                 keaidang-mail single container              │
 │                                                            │
 │  ┌─────────┐       ┌────────────┐       ┌──────────────┐   │
 │  │  Nginx  │ ───▶  │ Go API     │ ───▶  │ SQLite /data │   │
@@ -248,8 +248,8 @@ Mail flow:
 
 1. **Receiving**: Postfix receives mail → Rspamd scores/marks it → Dovecot writes to Maildir → API worker syncs it into SQLite → Webmail displays it.
 2. **Sending**: Webmail calls the API → API builds MIME → SMTP submits to Postfix or an external SMTP server → mail is delivered to the destination.
-3. **Local delivery**: In development, internal mailboxes can send directly into the recipient Inbox; if `LANQIN_SMTP_HOST` is not configured, external recipients are not actually delivered.
-4. **Third-party clients**: Connect with SMTP 465/587, IMAP 993, or POP3 995; in production, configure certificates that match `LANQIN_PUBLIC_HOSTNAME`.
+3. **Local delivery**: In development, internal mailboxes can send directly into the recipient Inbox; if `KEAIDANG_SMTP_HOST` is not configured, external recipients are not actually delivered.
+4. **Third-party clients**: Connect with SMTP 465/587, IMAP 993, or POP3 995; in production, configure certificates that match `KEAIDANG_PUBLIC_HOSTNAME`.
 5. **External mailbox access**: Users can add external IMAP accounts in personal mailbox management. Local-storage mode syncs mail into the database; remote-direct mode reads from the remote server each time and does not write into local mail tables.
 
 ## Open API
@@ -278,23 +278,23 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 - The Web UI can sit behind host Nginx / aaPanel / an edge gateway, but SMTP/IMAP/POP3 certificates must be mounted separately for Postfix/Dovecot inside the container.
 - Cloud providers often block port 25 by default; if public email does not send or receive, first check ports, security groups, firewalls, and reverse DNS.
 - SQLite is suitable for single-node deployments; before multi-node deployment, migrate the database and adjust Postfix/Dovecot query configuration accordingly.
-- `/auth-policy`, which Dovecot queries for IMAP/POP3 rate limits, is registered outside `/api` and does not check sessions; it relies on not being proxied by Nginx and only being reachable inside the container. If you expose the API's `8080` publicly, set `LANQIN_AUTH_POLICY_SECRET` and append `?key=<value>` to `LANQIN_AUTH_POLICY_URL`.
+- `/auth-policy`, which Dovecot queries for IMAP/POP3 rate limits, is registered outside `/api` and does not check sessions; it relies on not being proxied by Nginx and only being reachable inside the container. If you expose the API's `8080` publicly, set `KEAIDANG_AUTH_POLICY_SECRET` and append `?key=<value>` to `KEAIDANG_AUTH_POLICY_URL`.
 
 ## SMTP Submission
 
-- Third-party client SMTP submission on `465/587` is handled by the LanQin API process.
-- Before enabling SMTP submission, configure `LANQIN_TLS_CERT_FILE` / `LANQIN_TLS_KEY_FILE`; the API will not expose 465/587 externally with a localhost self-signed certificate.
+- Third-party client SMTP submission on `465/587` is handled by the Keaidang API process.
+- Before enabling SMTP submission, configure `KEAIDANG_TLS_CERT_FILE` / `KEAIDANG_TLS_KEY_FILE`; the API will not expose 465/587 externally with a localhost self-signed certificate.
 - Postfix only keeps port `25` for public inbound mail and internal/external relay.
 - Webmail/API and third-party client sends are first written into Sent, then enter the send queue.
-- The send queue is relayed by a LanQin API background worker to `LANQIN_SMTP_HOST:LANQIN_SMTP_PORT`; failures are audited and retried with backoff.
+- The send queue is relayed by a Keaidang API background worker to `KEAIDANG_SMTP_HOST:KEAIDANG_SMTP_PORT`; failures are audited and retried with backoff.
 - v1 supports sending from the user's own mailbox. For send-as, use an enabled alias forwarding source that points to the user's mailbox, or configure `send_as_grants` in the database.
 - If the client later writes its own Sent copy through IMAP APPEND, Maildir sync deduplicates by `Message-ID` within the Sent folder.
 
 ## License
 
-Copyright (c) 2026 LanQin996.
+Copyright (c) 2026 keaidang.
 
-LanQin Email is licensed under the [GNU General Public License version 3 only](./LICENSE) (`GPL-3.0-only`).
+Keaidang Mail is licensed under the [GNU General Public License version 3 only](./LICENSE) (`GPL-3.0-only`).
 
 This license applies starting with the commit that introduces this license change. Earlier versions released under the MIT License remain available under their original MIT terms; this change does not revoke permissions already granted for those versions.
 
@@ -302,11 +302,11 @@ Third-party components retain their respective licenses and copyright notices.
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=LanQin996%2FLanQin-Email&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=keaidang%2Fkeaidang-mail&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=LanQin996/LanQin-Email&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=LanQin996/LanQin-Email&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=LanQin996/LanQin-Email&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=keaidang/keaidang-mail&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=keaidang/keaidang-mail&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=keaidang/keaidang-mail&type=date&legend=top-left" />
  </picture>
 </a>
 

@@ -12,8 +12,8 @@ import (
 	"strings"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup/maintenance"
-	"lanqin-email-api/internal/backup/preservation"
+	"keaidang-mail-api/internal/backup/maintenance"
+	"keaidang-mail-api/internal/backup/preservation"
 )
 
 type preservationReceipt struct {

@@ -12,7 +12,7 @@ var errRestoreIncomplete = errors.New("restore data is not activated; complete e
 // blocks API startup, regardless of its content/type. It is NOT a replacement
 // for stopping all other mail writers before directory switching.
 func checkRestoreActivation(dataDir string) error {
-	for _, name := range []string{".lanqin-restore-incomplete", ".lanqin-restore-not-activated", "backup-online.json"} {
+	for _, name := range []string{".keaidang-restore-incomplete", ".keaidang-restore-not-activated", "backup-online.json"} {
 		_, err := os.Lstat(filepath.Join(dataDir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue

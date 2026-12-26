@@ -18,7 +18,7 @@ import (
 	"syscall"
 
 	"filippo.io/age"
-	"lanqin-email-api/internal/backup"
+	"keaidang-mail-api/internal/backup"
 )
 
 func main() {
@@ -230,7 +230,7 @@ func publish(destination string, write func(*os.File) error) error {
 	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("output already exists or cannot be inspected")
 	}
-	file, err := os.CreateTemp(filepath.Dir(destination), ".lanqin-backup-*")
+	file, err := os.CreateTemp(filepath.Dir(destination), ".keaidang-backup-*")
 	if err != nil {
 		return errors.New("cannot create private output file")
 	}

@@ -1120,7 +1120,7 @@ func (a *App) checkAndRecordProtocolRate(ctx context.Context, user *User, mb *Ma
 // It is registered outside /api and carries no session, because Dovecot has no
 // credentials to present. The bundled nginx configurations do not proxy it and the
 // API port is never published, so it is reachable only from inside the deployment;
-// LANQIN_AUTH_POLICY_SECRET adds a shared secret for setups that expose 8080
+// KEAIDANG_AUTH_POLICY_SECRET adds a shared secret for setups that expose 8080
 // directly. Responses deliberately do not distinguish "no such user" from
 // "disabled" so the endpoint cannot be used to enumerate mailboxes.
 func (a *App) handleAuthPolicy(w http.ResponseWriter, r *http.Request) {

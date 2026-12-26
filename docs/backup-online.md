@@ -21,7 +21,7 @@
 
 同包的 `CollectDKIM` 已实现从该关闭副本重建活动域名的 DKIM 文件：默认 selector 与部署脚本一致，校验路径、公私钥匹配及 RSA 私钥有效性，私有暂存、独占创建，失败清理本轮自建文件，不覆盖既有键。合成测试验证源库随后轮换密钥不影响导出副本，并覆盖路径穿越、重复名称、错公钥、损坏私钥、数量上限及拒绝活跃 WAL 源。它不会访问或改写运行中的 rspamd 目录。
 
-这些原语已接入 CLI 及管理端新建在线备份任务，另保留上传既有归档入口。管理端必须自行设置并确认备份密码及配置私有工作区；旧 `LANQIN_BACKUP_RECIPIENT` 不再启用后台新建或计划备份。下文独立 CLI 仍保留显式公钥参数，历史公钥归档仍需原私钥恢复，详见 [管理端配置](backup-admin.md)。归档可解密暂存不等于生产覆盖恢复已完成。
+这些原语已接入 CLI 及管理端新建在线备份任务，另保留上传既有归档入口。管理端必须自行设置并确认备份密码及配置私有工作区；旧 `KEAIDANG_BACKUP_RECIPIENT` 不再启用后台新建或计划备份。下文独立 CLI 仍保留显式公钥参数，历史公钥归档仍需原私钥恢复，详见 [管理端配置](backup-admin.md)。归档可解密暂存不等于生产覆盖恢复已完成。
 
 ## 文件协调器的边界与实现
 
@@ -52,8 +52,8 @@
 先用合成数据验证，以下为 Linux 命令示例，路径应替换为显式授权的源根和私有工作区。工作区须预先存在、位于 data/mail 源目录之外，Unix 权限仅属主可访问，例如 `0700`；Windows 必须另行配置私有 ACL。
 
 ```text
-go -C apps/api build -o ../../tmp/lanqin-backup ./cmd/backup
-./tmp/lanqin-backup create-online --database /data/lanqin.db --data-dir /data --maildir-root /var/mail/vhosts --workspace /private-backup-work --recipient age1... --out /backups/sample-online.age
+go -C apps/api build -o ../../tmp/keaidang-backup ./cmd/backup
+./tmp/keaidang-backup create-online --database /data/keaidang.db --data-dir /data --maildir-root /var/mail/vhosts --workspace /private-backup-work --recipient age1... --out /backups/sample-online.age
 ```
 
 `--recipient` 是 age 公钥，不是恢复私钥。源必须已使用 WAL，命令不会改变源日志模式或冻结文件系统。数据库中存储的相对路径按调用进程工作目录解释；应使用原部署的工作目录及配置根路径，不能凭猜测重定向相对引用。显式根目录的符号链接别名可以使用，根内的子链接仍拒绝。

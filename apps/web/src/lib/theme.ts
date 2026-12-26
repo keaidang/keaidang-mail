@@ -3,7 +3,7 @@ let themeTimer: number | undefined
 
 export function getInitialTheme() {
   return (
-    localStorage.getItem("lanqin:theme") === "dark" ||
+    localStorage.getItem("keaidang:theme") === "dark" ||
     document.documentElement.classList.contains("dark")
   )
 }
@@ -14,7 +14,7 @@ export function applyTheme(dark: boolean, animated = false) {
   const updateTheme = () => {
     root.classList.toggle("dark", dark)
     root.style.colorScheme = dark ? "dark" : "light"
-    localStorage.setItem("lanqin:theme", dark ? "dark" : "light")
+    localStorage.setItem("keaidang:theme", dark ? "dark" : "light")
   }
 
   if (!animated || reduceMotion) {

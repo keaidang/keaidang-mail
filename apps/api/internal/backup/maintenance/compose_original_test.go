@@ -88,7 +88,7 @@ func TestComposeRecoveryPreflightIgnoresOnlyStoppedRuntimeEnvironmentDrift(t *te
 	}
 	for i, container := range fake.containers {
 		if appContainer(cfg, container) {
-			fake.containers[i].Config.Env = []string{"LANQIN_DB_DRIVER=postgres", "LANQIN_DATABASE_URL=postgres://wrong:synthetic@database:5432/wrong"}
+			fake.containers[i].Config.Env = []string{"KEAIDANG_DB_DRIVER=postgres", "KEAIDANG_DATABASE_URL=postgres://wrong:synthetic@database:5432/wrong"}
 		}
 	}
 	if err := controller.PreflightRecovery(t.Context(), cfg); err != nil {

@@ -1,4 +1,4 @@
-# LanQin Email AI Review Rules
+# Keaidang Mail AI Review Rules
 
 Review this repository as a security-sensitive email application. Focus on high-confidence issues that can affect production behavior.
 

@@ -30,12 +30,12 @@ IMAP UIDVALIDITY 在覆盖恢复时实际改变，回滚后恢复原值；不承
 公开 CLI 的关键步骤为：
 
 ```text
-./lanqin-backup keygen --identity-file /private/recovery.key
-./lanqin-backup create-online --database /data/lanqin.db --data-dir /data --maildir-root /var/mail/vhosts --workspace /private/collect --recipient <generated-public-recipient> --out /private/online.age
-./lanqin-backup restore --in /private/online.age --identity-file /private/recovery.key --expected-sha256 <trusted-ciphertext-sha256> --out /private/recovered
-./lanqin-backup maintain-plan --config /private/maintenance-plan.json
-./lanqin-backup maintain --config /private/maintenance-plan.json --confirm-maintenance
-./lanqin-backup maintain-recover --config /private/maintenance-plan.json --operation rollback --confirm-maintenance
+./keaidang-backup keygen --identity-file /private/recovery.key
+./keaidang-backup create-online --database /data/keaidang.db --data-dir /data --maildir-root /var/mail/vhosts --workspace /private/collect --recipient <generated-public-recipient> --out /private/online.age
+./keaidang-backup restore --in /private/online.age --identity-file /private/recovery.key --expected-sha256 <trusted-ciphertext-sha256> --out /private/recovered
+./keaidang-backup maintain-plan --config /private/maintenance-plan.json
+./keaidang-backup maintain --config /private/maintenance-plan.json --confirm-maintenance
+./keaidang-backup maintain-recover --config /private/maintenance-plan.json --operation rollback --confirm-maintenance
 ```
 
 `create-online` 的路径属于执行采集所在的 namespace，维护计划则须写真实宿主绑定源与容器 runtime roots。每一步须使用实际输出的可信摘要；仅有 `READY`、健康检查或 CLI 退出码，不能替代 SMTP 接收、授权附件下载和 IMAP 内容/INTERNALDATE 校验。应在快照后、恢复后各接受一封不同邮件，并验证回滚后的旧树和 failed 树，才能证明新数据没有被悄悄丢弃。
@@ -51,7 +51,7 @@ IMAP UIDVALIDITY 在覆盖恢复时实际改变，回滚后恢复原值；不承
 | 当前宿主维护 CLI | `a4c506653a30fcb842e46127aa1f19e4f133f3080e875b86ce0c81f136d77d9c` |
 | 实际派生镜像 | `sha256:029b0112d330ad2651d4263282e2dd461f4a7c7da56d3bec8f16801fc093834c` |
 
-本机工作区为 `E:\Projet\LanQin-Email`，其下的证据和输入集中在：
+本机工作区为 `E:\Projet\keaidang-mail`，其下的证据和输入集中在：
 
 ```text
 tmp/issue34-docker-vm/run23/execution.json

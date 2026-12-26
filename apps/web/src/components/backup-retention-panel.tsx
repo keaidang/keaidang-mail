@@ -63,7 +63,7 @@ export function BackupRetentionPanel({
   }
 
   return (
-    <section className="min-w-0 rounded-lg border p-4" data-lanqin-i18n-ignore>
+    <section className="min-w-0 rounded-lg border p-4" data-keaidang-i18n-ignore>
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-medium">{uiText("远端保留策略")}</h3>
         <div className="flex flex-wrap items-center gap-2">
@@ -95,7 +95,7 @@ export function BackupRetentionPanel({
         <DialogContent
           className="max-h-[90svh] overflow-y-auto"
           aria-describedby={undefined}
-          data-lanqin-i18n-ignore
+          data-keaidang-i18n-ignore
         >
           <form onSubmit={submit} className="space-y-4">
             <DialogHeader>

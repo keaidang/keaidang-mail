@@ -13,7 +13,7 @@ import (
 	"unicode"
 
 	"github.com/go-chi/chi/v5"
-	"lanqin-email-api/internal/backup/maintenancehost"
+	"keaidang-mail-api/internal/backup/maintenancehost"
 )
 
 type backupMaintenanceClient interface {

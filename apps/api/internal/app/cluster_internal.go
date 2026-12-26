@@ -1,0 +1,175 @@
+package app
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func (a *App) handleInternalNodeInfo(w http.ResponseWriter, r *http.Request) {
+	var domainCount, mailboxCount, userCount int
+	_ = a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM domains WHERE status='active'`).Scan(&domainCount)
+	_ = a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mailboxes WHERE status='active'`).Scan(&mailboxCount)
+	_ = a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM users WHERE disabled=0`).Scan(&userCount)
+
+	nodeName := strings.TrimSpace(a.cfg.NodeName)
+	if nodeName == "" {
+		nodeName = a.cfg.NodeID
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"nodeId":       a.cfg.NodeID,
+		"nodeName":     nodeName,
+		"nodeRegion":   a.cfg.NodeRegion,
+		"hostname":     a.cfg.PublicHostname,
+		"domainCount":  domainCount,
+		"mailboxCount": mailboxCount,
+		"userCount":    userCount,
+		"backup": map[string]any{
+			"lastSnapshotAt": nil,
+			"status":         "unconfigured",
+		},
+	})
+}
+
+func (a *App) handleInternalSyncCursor(w http.ResponseWriter, r *http.Request) {
+	var latestAt string
+	var totalCount int64
+	var unreadCount int64
+	if user := currentUser(r); user != nil {
+		_ = a.db.QueryRowContext(r.Context(), `
+			SELECT COALESCE(MAX(m.created_at), ''), COUNT(*), COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END), 0)
+			FROM messages m
+			JOIN mailboxes mb ON mb.id = m.mailbox_id
+			WHERE mb.user_id = ?`, user.ID).Scan(&latestAt, &totalCount, &unreadCount)
+	} else {
+		_ = a.db.QueryRowContext(r.Context(), `SELECT COALESCE(MAX(created_at), ''), COUNT(*) FROM messages`).Scan(&latestAt, &totalCount)
+	}
+	version := fmt.Sprintf("%s:%d:%d", latestAt, totalCount, unreadCount)
+	respondJSON(w, http.StatusOK, map[string]any{
+		"nodeId":          a.cfg.NodeID,
+		"version":         version,
+		"latestMessageAt": latestAt,
+		"totalCount":      totalCount,
+		"unreadCount":     unreadCount,
+	})
+}
+
+func (a *App) handleInternalUserSync(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email       string `json:"email"`
+		DisplayName string `json:"displayName"`
+		Role        string `json:"role"`
+		Disabled    bool   `json:"disabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		badRequest(w, err)
+		return
+	}
+	user, err := a.ensureShadowUser(r.Context(), req.Email, req.DisplayName, req.Role, req.Disabled)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (a *App) handleInternalRelayMap(w http.ResponseWriter, r *http.Request) {
+	rows, err := a.db.QueryContext(r.Context(), `SELECT name FROM domains WHERE status='active' ORDER BY name ASC`)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load domains")
+		return
+	}
+	defer rows.Close()
+	domains := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil && strings.TrimSpace(name) != "" {
+			domains = append(domains, strings.ToLower(strings.TrimSpace(name)))
+		}
+	}
+
+	var catchAllVal string
+	_ = a.db.QueryRowContext(r.Context(), `SELECT value FROM system_settings WHERE key='catchAllEnabled'`).Scan(&catchAllVal)
+	catchAllEnabled := strings.EqualFold(strings.TrimSpace(catchAllVal), "true") || (catchAllVal == "" && a.cfg.CatchAllEnabled)
+
+	recipients := []string{}
+	if !catchAllEnabled {
+		mRows, err := a.db.QueryContext(r.Context(), `SELECT address FROM mailboxes WHERE status='active' ORDER BY address ASC`)
+		if err == nil {
+			defer mRows.Close()
+			for mRows.Next() {
+				var addr string
+				if err := mRows.Scan(&addr); err == nil && addr != "" {
+					recipients = append(recipients, strings.ToLower(addr))
+				}
+			}
+		}
+		aRows, err := a.db.QueryContext(r.Context(), `SELECT source_address FROM aliases WHERE active=1 ORDER BY source_address ASC`)
+		if err == nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var addr string
+				if err := aRows.Scan(&addr); err == nil && addr != "" {
+					recipients = append(recipients, strings.ToLower(addr))
+				}
+			}
+		}
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{
+		"nodeId":          a.cfg.NodeID,
+		"hostname":        a.cfg.PublicHostname,
+		"domains":         domains,
+		"catchAllEnabled": catchAllEnabled,
+		"recipients":      recipients,
+	})
+}
+
+// handleInternalBackupSnapshot is the reserved hot-snapshot hook for a future
+// external backup node. It creates a transactionally consistent SQLite snapshot
+// via VACUUM INTO without implementing a backup scheduler here.
+func (a *App) handleInternalBackupSnapshot(w http.ResponseWriter, r *http.Request) {
+	if a.cfg.DBDriver != databaseDriverSQLite {
+		respondError(w, http.StatusNotImplemented, "hot sqlite snapshot only supported on sqlite driver")
+		return
+	}
+	snapDir := filepath.Join(a.cfg.DataDir, "snapshots")
+	if err := os.MkdirAll(snapDir, 0o750); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to create snapshot dir")
+		return
+	}
+	now := a.now().UTC()
+	filename := fmt.Sprintf("keaidang-%s-%s.db", a.cfg.NodeID, now.Format("20060102T150405Z"))
+	targetPath := filepath.Join(snapDir, filename)
+	_ = os.Remove(targetPath)
+	if _, err := a.db.ExecContext(r.Context(), `VACUUM INTO ?`, targetPath); err != nil {
+		respondError(w, http.StatusInternalServerError, "sqlite vacuum snapshot failed")
+		return
+	}
+	f, err := os.Open(targetPath)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to inspect snapshot")
+		return
+	}
+	defer f.Close()
+	hasher := sha256.New()
+	sizeBytes, err := io.Copy(hasher, f)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to hash snapshot")
+		return
+	}
+	respondJSON(w, http.StatusCreated, map[string]any{
+		"nodeId":    a.cfg.NodeID,
+		"filename":  filename,
+		"path":      targetPath,
+		"sizeBytes": sizeBytes,
+		"sha256":    hex.EncodeToString(hasher.Sum(nil)),
+		"createdAt": now.Format(time.RFC3339),
+	})
+}

@@ -485,9 +485,9 @@
   "归档上传任务": { "zh-TW": "封存檔上傳任務", "en": "Artifact upload tasks" },
   "刷新上传任务": { "zh-TW": "重新整理上傳任務", "en": "Refresh upload tasks" },
   "上传归档": { "zh-TW": "上傳封存檔", "en": "Upload artifact" },
-  "请先配置 LANQIN_BACKUP_ARTIFACT_DIR 并由宿主机发布加密归档": {
-    "zh-TW": "請先設定 LANQIN_BACKUP_ARTIFACT_DIR 並由主機發布加密封存檔",
-    "en": "Configure LANQIN_BACKUP_ARTIFACT_DIR and publish an encrypted artifact from the host first"
+  "请先配置 KEAIDANG_BACKUP_ARTIFACT_DIR 并由宿主机发布加密归档": {
+    "zh-TW": "請先設定 KEAIDANG_BACKUP_ARTIFACT_DIR 並由主機發布加密封存檔",
+    "en": "Configure KEAIDANG_BACKUP_ARTIFACT_DIR and publish an encrypted artifact from the host first"
   },
   "暂无已发布的加密归档": {
     "zh-TW": "暫無已發布的加密封存檔",
@@ -582,9 +582,9 @@
     "zh-TW": "只有超級管理員可以管理備份地點",
     "en": "Only super administrators can manage backup destinations"
   },
-  "请在服务器设置 LANQIN_BACKUP_SECRET_KEY：Base64 编码的 32 字节随机密钥": {
-    "zh-TW": "請在伺服器設定 LANQIN_BACKUP_SECRET_KEY：Base64 編碼的 32 位元組隨機金鑰",
-    "en": "Set LANQIN_BACKUP_SECRET_KEY on the server to a Base64-encoded 32-byte random key"
+  "请在服务器设置 KEAIDANG_BACKUP_SECRET_KEY：Base64 编码的 32 字节随机密钥": {
+    "zh-TW": "請在伺服器設定 KEAIDANG_BACKUP_SECRET_KEY：Base64 編碼的 32 位元組隨機金鑰",
+    "en": "Set KEAIDANG_BACKUP_SECRET_KEY on the server to a Base64-encoded 32-byte random key"
   },
   "备份加密密钥缺失或不匹配，请检查服务器配置": {
     "zh-TW": "備份加密金鑰缺失或不符，請檢查伺服器設定",
@@ -5730,5 +5730,9 @@
   "支持 RFC 5322 特殊字符 !#$%&'*-/=?^_`{|}~；点只能出现在字符之间；+ 为系统子地址分隔符，不能使用。": {
     "zh-TW": "支援 RFC 5322 特殊字元 !#$%&'*-/=?^_`{|}~；點只能出現在字元之間；+ 為系統子地址分隔符，不能使用。",
     "en": "Supports RFC 5322 special characters !#$%&'*-/=?^_`{|}~; dots may only appear between characters; + is the system subaddress delimiter and cannot be used."
+  },
+  "部署节点": {
+    "zh-TW": "部署節點",
+    "en": "Target node"
   }
 }

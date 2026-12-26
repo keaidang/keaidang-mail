@@ -105,7 +105,7 @@ export function RegisterPage() {
             <LanguageSelector />
           </div>
           <h1 className="text-3xl font-semibold tracking-tight">
-            {publicSettings.data?.siteTitle || "LanQin Email"}
+            {publicSettings.data?.siteTitle || "Keaidang Mail"}
           </h1>
         </div>
         <div className="rounded-lg border bg-background p-6 shadow-sm sm:p-7">

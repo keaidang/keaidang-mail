@@ -1,4 +1,4 @@
-module lanqin-email-api
+module keaidang-mail-api
 
 go 1.27.3
 

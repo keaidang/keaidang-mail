@@ -15,8 +15,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"lanqin-email-api/internal/backup"
-	"lanqin-email-api/internal/backup/install"
+	"keaidang-mail-api/internal/backup"
+	"keaidang-mail-api/internal/backup/install"
 )
 
 const nativeRestoreActiveKey = "backup.native.restore.active.v1"
@@ -134,11 +134,11 @@ func prepareNativeDatabaseInstallation(ctx context.Context, cfg Config, snapshot
 	reportSHA := hex.EncodeToString(reportDigest[:])
 	databaseSHA := ""
 	for _, item := range report.Files {
-		if item.Kind == "database" && item.Destination == "data/lanqin-native.jsonl" {
+		if item.Kind == "database" && item.Destination == "data/keaidang-native.jsonl" {
 			databaseSHA = item.SHA256
 		}
 	}
-	file, err := os.Open(filepath.Join(snapshot, "data", "lanqin-native.jsonl"))
+	file, err := os.Open(filepath.Join(snapshot, "data", "keaidang-native.jsonl"))
 	if err != nil {
 		return nil, errNativeDatabaseBackup
 	}

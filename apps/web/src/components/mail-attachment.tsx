@@ -85,7 +85,7 @@ export function MailAttachment({
   return (
     <>
       <div
-        data-lanqin-i18n-ignore
+        data-keaidang-i18n-ignore
         className="flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm"
       >
         <Paperclip className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -138,7 +138,7 @@ export function MailAttachment({
       </div>
       <Dialog open={open && allowed} onOpenChange={setOpen}>
         <DialogContent
-          data-lanqin-i18n-ignore
+          data-keaidang-i18n-ignore
           aria-describedby={undefined}
           closeLabel={t("关闭")}
           className="flex h-[85dvh] w-[95vw] max-w-5xl flex-col"
