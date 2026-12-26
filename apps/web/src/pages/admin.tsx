@@ -4913,7 +4913,7 @@ function CreateDomainDialog() {
     retry: false,
     enabled: open,
   })
-  const nodes = nodesQuery.data?.items || []
+  const nodes = React.useMemo(() => nodesQuery.data?.items || [], [nodesQuery.data?.items])
   React.useEffect(() => {
     if (!nodeId && nodes.length > 0) {
       const preferred = nodes.find((n) => n.enabled && n.healthy) || nodes[0]
