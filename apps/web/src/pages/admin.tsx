@@ -2896,7 +2896,10 @@ function SystemSettingsSection({
                     <div className="font-medium">Gmail OAuth2</div>
                     <div className="text-xs text-muted-foreground">
                       {uiText("回调地址：{0}/api/external-imap-oauth/gmail/callback", [
-                        (settings?.publicBaseUrl || "${KEAIDANG_PUBLIC_BASE_URL}").replace(/\/$/, ""),
+                        (settings?.publicBaseUrl || "${KEAIDANG_PUBLIC_BASE_URL}").replace(
+                          /\/$/,
+                          ""
+                        ),
                       ])}
                     </div>
                   </div>
@@ -2925,7 +2928,10 @@ function SystemSettingsSection({
                     <div className="font-medium">Microsoft 365 / Outlook OAuth2</div>
                     <div className="text-xs text-muted-foreground">
                       {uiText("回调地址：{0}/api/external-imap-oauth/outlook/callback", [
-                        (settings?.publicBaseUrl || "${KEAIDANG_PUBLIC_BASE_URL}").replace(/\/$/, ""),
+                        (settings?.publicBaseUrl || "${KEAIDANG_PUBLIC_BASE_URL}").replace(
+                          /\/$/,
+                          ""
+                        ),
                       ])}
                     </div>
                   </div>
