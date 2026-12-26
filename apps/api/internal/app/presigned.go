@@ -122,9 +122,25 @@ func (a *App) handlePresignedSend(w http.ResponseWriter, r *http.Request) {
 	}
 	reqWithUser := r.WithContext(ctx)
 	switch kind {
-	case "draft", "draft_update":
-		a.handleSaveDraft(w, reqWithUser)
-	default:
+	case "send":
+		if !userHasPermission(user, PermissionMailSend) {
+			respondError(w, http.StatusForbidden, "permission denied")
+			return
+		}
 		a.handleMailSend(w, reqWithUser)
+	case "draft", "draft_update":
+		if !userHasPermission(user, PermissionMailDrafts) {
+			respondError(w, http.StatusForbidden, "permission denied")
+			return
+		}
+		a.handleSaveDraft(w, reqWithUser)
+	case "schedule_send":
+		if !userHasPermission(user, PermissionMailSchedule) || !userHasPermission(user, PermissionMailSend) {
+			respondError(w, http.StatusForbidden, "permission denied")
+			return
+		}
+		a.handleScheduleSend(w, reqWithUser)
+	default:
+		respondError(w, http.StatusBadRequest, "unsupported presigned kind")
 	}
 }

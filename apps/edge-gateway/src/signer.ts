@@ -98,7 +98,7 @@ export async function signPresignedSendURL(params: {
   originUrl: string
   presignSecret: string
   rawMailboxId: string
-  kind: "send" | "draft" | "draft_update"
+  kind: "send" | "draft" | "draft_update" | "schedule_send"
   draftId?: string
   uid: string
   ttlSeconds?: number
@@ -126,5 +126,9 @@ export async function signPresignedSendURL(params: {
     draftId,
     sig,
   })
-  return `${params.originUrl.replace(/\/+$/, "")}/api/internal/presigned/send?${qs.toString()}`
+  const endpoint =
+    params.kind === "schedule_send"
+      ? "/api/internal/presigned/schedule-send"
+      : "/api/internal/presigned/send"
+  return `${params.originUrl.replace(/\/+$/, "")}${endpoint}?${qs.toString()}`
 }

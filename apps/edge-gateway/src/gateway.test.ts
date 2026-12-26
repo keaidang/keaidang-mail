@@ -246,6 +246,89 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     const loc = att.headers.get("Location") || ""
     assert.ok(loc.startsWith("https://us.example.test/api/internal/presigned/attachments/att_999?"))
     assert.ok(loc.includes("uid=k%40cg.ax"))
+
+    // Step 6: Presign scheduled send routes to dedicated /presigned/schedule-send endpoint and strips IDs
+    const schedTicket = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/gateway/presign-send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: JSON.stringify({
+          mailboxId: "us~mbx_us1",
+          kind: "schedule_send",
+          draftId: "us~mail_drf1",
+        }),
+      }),
+      env,
+    })
+    assert.equal(schedTicket.status, 200)
+    const schedJson = (await schedTicket.json()) as {
+      url: string
+      nodeId: string
+      payloadMailboxId: string
+      payloadDraftId: string
+    }
+    assert.equal(schedJson.nodeId, "us")
+    assert.equal(schedJson.payloadMailboxId, "mbx_us1")
+    assert.equal(schedJson.payloadDraftId, "mail_drf1")
+    assert.ok(schedJson.url.startsWith("https://us.example.test/api/internal/presigned/schedule-send?"))
+    assert.ok(schedJson.url.includes("kind=schedule_send"))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test("idempotent GET retries once with a fresh HMAC nonce on transient 504; POST does not retry", async () => {
+  const env = makeEnv(false)
+  const nonces: string[] = []
+  let getAttempts = 0
+  let postAttempts = 0
+
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const method = init?.method || "GET"
+    const headers = new Headers(init?.headers)
+    if (url === "https://sg.example.test/api/public/settings" && method === "GET") {
+      getAttempts++
+      nonces.push(headers.get("X-Keaidang-Nonce") || "")
+      if (getAttempts === 1) {
+        return new Response("timeout", { status: 504 })
+      }
+      return new Response(JSON.stringify({ siteTitle: "OK" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://sg.example.test/api/auth/login" && method === "POST") {
+      postAttempts++
+      return new Response("upstream down", { status: 504 })
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  }) as typeof fetch
+
+  try {
+    const getRes = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/public/settings", { method: "GET" }),
+      env,
+    })
+    assert.equal(getRes.status, 200)
+    assert.equal(getAttempts, 2)
+    assert.equal(nonces.length, 2)
+    assert.notEqual(nonces[0], nonces[1], "retry must mint a brand-new nonce")
+
+    const postRes = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@9o.pw", password: "pw" }),
+      }),
+      env,
+    })
+    assert.equal(postRes.status, 504)
+    assert.equal(postAttempts, 1, "non-idempotent POST must never auto-retry")
   } finally {
     globalThis.fetch = origFetch
   }

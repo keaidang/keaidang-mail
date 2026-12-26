@@ -139,4 +139,23 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	if recPresign.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for expired presigned link, got %d", recPresign.Code)
 	}
+
+	// 8. Presigned send rejects unknown kind (never falls through to sending immediately)
+	goodExp := strconv.FormatInt(time.Now().UTC().Add(time.Minute).Unix(), 10)
+	unknownSig := computePresignedSendSig(secret, "", "bogus_kind", "", goodExp, "admin@keaidang.local")
+	reqUnknownKind := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/send?exp=%s&uid=admin@keaidang.local&mbx=&kind=bogus_kind&draftId=&sig=%s", goodExp, unknownSig), bytes.NewBufferString(`{}`))
+	recUnknownKind := httptest.NewRecorder()
+	router.ServeHTTP(recUnknownKind, reqUnknownKind)
+	if recUnknownKind.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported presigned kind, got %d: %s", recUnknownKind.Code, recUnknownKind.Body.String())
+	}
+
+	// 9. Presigned schedule-send route validates signature and reaches schedule-send handler
+	schedSig := computePresignedSendSig(secret, "", "schedule_send", "", goodExp, "admin@keaidang.local")
+	reqSched := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/schedule-send?exp=%s&uid=admin@keaidang.local&mbx=&kind=schedule_send&draftId=&sig=%s", goodExp, schedSig), bytes.NewBufferString(`{}`))
+	recSched := httptest.NewRecorder()
+	router.ServeHTTP(recSched, reqSched)
+	if recSched.Code == http.StatusUnauthorized || recSched.Code == http.StatusNotFound {
+		t.Fatalf("expected schedule-send handler validation response, got %d: %s", recSched.Code, recSched.Body.String())
+	}
 }

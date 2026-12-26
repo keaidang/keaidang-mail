@@ -83,27 +83,30 @@ const IS_EDGE_GATEWAY = import.meta.env.VITE_GATEWAY_MODE === "edge"
 
 async function sendViaGatewayOrPresigned<T>(
   path: string,
-  kind: "send" | "draft" | "draft_update",
-  payload: SendPayload | DraftPayload,
+  kind: "send" | "draft" | "draft_update" | "schedule_send",
+  payload: SendPayload | DraftPayload | ScheduleSendPayload,
   draftId?: string
 ): Promise<T> {
   const serialized = JSON.stringify(payload)
   const byteLength = new TextEncoder().encode(serialized).length
   if (IS_EDGE_GATEWAY && byteLength >= EDGE_DIRECT_UPLOAD_THRESHOLD_BYTES) {
-    const ticket = await request<{ url: string; payloadMailboxId?: string }>(
-      "/api/gateway/presign-send",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          mailboxId: payload.mailboxId,
-          kind,
-          draftId: draftId || "",
-        }),
-      }
-    )
-    const directPayload = ticket.payloadMailboxId
-      ? { ...payload, mailboxId: ticket.payloadMailboxId }
-      : payload
+    const ticket = await request<{
+      url: string
+      payloadMailboxId?: string
+      payloadDraftId?: string
+    }>("/api/gateway/presign-send", {
+      method: "POST",
+      body: JSON.stringify({
+        mailboxId: payload.mailboxId,
+        kind,
+        draftId: draftId || "",
+      }),
+    })
+    const directPayload: Record<string, unknown> = { ...payload }
+    if (ticket.payloadMailboxId) directPayload.mailboxId = ticket.payloadMailboxId
+    if (ticket.payloadDraftId && "draftId" in directPayload) {
+      directPayload.draftId = ticket.payloadDraftId
+    }
     return request<T>(ticket.url, {
       method: "POST",
       credentials: "omit",
@@ -894,11 +897,12 @@ export const api = {
       `/api/mail/scheduled-sends${mailboxId ? `?mailboxId=${encodeURIComponent(mailboxId)}` : ""}`
     ),
   scheduleSend: (payload: ScheduleSendPayload) =>
-    request<ScheduledSend>("/api/mail/schedule-send", {
-      method: "POST",
-      body: JSON.stringify(payload),
-      timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
-    }),
+    sendViaGatewayOrPresigned<ScheduledSend>(
+      "/api/mail/schedule-send",
+      "schedule_send",
+      payload,
+      payload.draftId
+    ),
   cancelScheduledSend: (id: string) =>
     request<{ ok: boolean }>(`/api/mail/schedule-send/${id}`, { method: "DELETE" }),
   sendQueue: (

@@ -117,6 +117,7 @@ func (a *App) Router() http.Handler {
 		r.Route("/internal", func(r chi.Router) {
 			r.Get("/presigned/attachments/{id}", a.handlePresignedAttachment)
 			r.Post("/presigned/send", a.handlePresignedSend)
+			r.Post("/presigned/schedule-send", a.handlePresignedSend)
 			r.Group(func(r chi.Router) {
 				r.Use(a.requireGatewaySigned)
 				r.Get("/node-info", a.handleInternalNodeInfo)

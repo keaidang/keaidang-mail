@@ -28,6 +28,7 @@ import {
 } from "./types.ts"
 
 const UPSTREAM_TIMEOUT_MS = 10_000
+const GET_FIRST_ATTEMPT_TIMEOUT_MS = 2_200
 const FANOUT_CONCURRENCY = 6
 const MAX_UNIFIED_MAILBOXES = 48
 const CURSOR_DONE_SENTINEL = "__DONE__"
@@ -180,47 +181,73 @@ async function fetchNode(params: {
   ensureUser?: boolean
   clientIP?: string
   timeoutMs?: number
+  retryable?: boolean
 }): Promise<Response> {
+  const method = params.method.toUpperCase()
   const rawQuery = params.rawQuery || ""
   const bodyBytes = params.bodyBytes || new Uint8Array(0)
   const actAs = params.session
     ? resolveActAsEmail(params.session.email, params.node.id, params.identityMap)
     : ""
-  const sigHeaders = await signGatewayHeaders({
-    secret: params.node.gatewaySecret,
-    method: params.method,
-    path: params.path,
-    rawQuery,
-    bodyBytes,
-    actAs,
-    actAsRole: params.session?.role,
-    actAsName: params.session?.displayName,
-    ensureUser: params.ensureUser,
-    clientIP: params.clientIP,
-  })
-  const headers = new Headers(sigHeaders)
-  if (params.contentType) {
-    headers.set("Content-Type", params.contentType)
-  } else if (bodyBytes.length > 0) {
-    headers.set("Content-Type", "application/json")
-  }
-
   const url = `${params.node.originUrl}${params.path}${rawQuery ? `?${rawQuery}` : ""}`
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? UPSTREAM_TIMEOUT_MS)
-  try {
-    return await fetch(url, {
-      method: params.method,
-      headers,
-      body:
-        params.method === "GET" || params.method === "HEAD" || bodyBytes.length === 0
-          ? undefined
-          : bodyBytes,
-      signal: controller.signal,
+  const isIdempotent = method === "GET" || method === "HEAD"
+  const maxAttempts = isIdempotent && params.retryable !== false ? 2 : 1
+  const totalTimeout = params.timeoutMs ?? UPSTREAM_TIMEOUT_MS
+
+  let lastErr: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // Always mint a fresh HMAC timestamp + nonce per attempt so retries never hit replay rejection.
+    const sigHeaders = await signGatewayHeaders({
+      secret: params.node.gatewaySecret,
+      method,
+      path: params.path,
+      rawQuery,
+      bodyBytes,
+      actAs,
+      actAsRole: params.session?.role,
+      actAsName: params.session?.displayName,
+      ensureUser: params.ensureUser,
+      clientIP: params.clientIP,
     })
-  } finally {
-    clearTimeout(timer)
+    const headers = new Headers(sigHeaders)
+    if (params.contentType) {
+      headers.set("Content-Type", params.contentType)
+    } else if (bodyBytes.length > 0) {
+      headers.set("Content-Type", "application/json")
+    }
+
+    const attemptTimeout =
+      attempt < maxAttempts ? Math.min(GET_FIRST_ATTEMPT_TIMEOUT_MS, totalTimeout) : totalTimeout
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), attemptTimeout)
+    try {
+      const res = await fetch(url, {
+        method,
+        headers,
+        body:
+          method === "GET" || method === "HEAD" || bodyBytes.length === 0 ? undefined : bodyBytes,
+        signal: controller.signal,
+      })
+      if (
+        attempt < maxAttempts &&
+        (res.status === 502 || res.status === 503 || res.status === 504)
+      ) {
+        try {
+          await res.body?.cancel()
+        } catch {
+          // Ignore cancel error on transient gateway response.
+        }
+        continue
+      }
+      return res
+    } catch (err) {
+      lastErr = err
+      if (attempt >= maxAttempts) throw err
+    } finally {
+      clearTimeout(timer)
+    }
   }
+  throw lastErr instanceof Error ? lastErr : new Error("upstream fetch failed")
 }
 
 async function updateDomainIndexKV(env: EdgeEnv, map: Record<string, string>): Promise<void> {
@@ -555,7 +582,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   if (pathname === "/api/gateway/presign-send" && method === "POST") {
     const reqBody = (await request.json()) as {
       mailboxId?: string
-      kind?: "send" | "draft" | "draft_update"
+      kind?: "send" | "draft" | "draft_update" | "schedule_send"
       draftId?: string
     }
     let targetNode = primaryNode
@@ -597,6 +624,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       url: signedUrl,
       nodeId: targetNode.id,
       payloadMailboxId: rawMailboxId,
+      ...(rawDraftId ? { payloadDraftId: rawDraftId } : {}),
     })
   }
 
