@@ -20,9 +20,12 @@ import (
 const (
 	gatewayUserContextKey     contextKey = "gateway_user"
 	gatewayVerifiedContextKey contextKey = "gateway_verified"
-	gatewaySignatureWindow               = 120 * time.Second
-	gatewayNonceTTL                      = 5 * time.Minute
-	gatewayMaxSignedBodyBytes            = 64 << 20
+)
+
+const (
+	gatewaySignatureWindow    = 120 * time.Second
+	gatewayNonceTTL           = 5 * time.Minute
+	gatewayMaxSignedBodyBytes = 64 << 20
 )
 
 func computeGatewaySignature(secret, method, path, rawQuery, bodySHA256, ts, nonce, actAs, actAsRole string) string {
