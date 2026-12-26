@@ -16,15 +16,15 @@ import {
   signPresignedSendURL,
 } from "./signer.ts"
 import {
-  EdgeContext,
-  EdgeEnv,
-  EdgeSession,
   getKV,
   loadNodesFromEnv,
   loadUserIdentityMap,
-  NodeConfig,
   resolveActAsEmail,
-  UserIdentityMap,
+  type EdgeContext,
+  type EdgeEnv,
+  type EdgeSession,
+  type NodeConfig,
+  type UserIdentityMap,
 } from "./types.ts"
 
 const UPSTREAM_TIMEOUT_MS = 10_000

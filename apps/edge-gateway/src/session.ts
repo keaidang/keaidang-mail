@@ -1,5 +1,5 @@
 import { randomHex, sha256Hex } from "./signer.ts"
-import { EdgeEnv, EdgeSession, getKV } from "./types.ts"
+import { getKV, type EdgeEnv, type EdgeSession } from "./types.ts"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
