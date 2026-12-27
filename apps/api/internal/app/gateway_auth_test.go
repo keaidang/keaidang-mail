@@ -162,7 +162,7 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	// 10. Machine-only internal endpoints reject requests carrying X-Keaidang-Act-As
 	userSyncBody := []byte(`{"email":"attacker@example.com","role":"admin","disabled":false}`)
 	reqEsc := httptest.NewRequest(http.MethodPost, "/api/internal/users/sync", bytes.NewReader(userSyncBody))
-	signGatewayTestReq(t, reqEsc, secret, "alice@example.com", "user", userSyncBody)
+	signGatewayTestReq(t, reqEsc, secret, "admin@keaidang.local", "admin", userSyncBody)
 	recEsc := httptest.NewRecorder()
 	router.ServeHTTP(recEsc, reqEsc)
 	if recEsc.Code != http.StatusForbidden {
