@@ -432,13 +432,10 @@ export function MailPage() {
     const items = mailboxList.data?.items || []
     return items.find((item) => item.id === selectedMailboxId) || items[0]
   }, [mailboxList.data?.items, selectedMailboxId])
-  const ownedRealMailboxes = React.useMemo(
-    () =>
-      (mailboxList.data?.items || []).filter(
-        (item) => item.id !== "all" && item.access !== "read"
-      ),
-    [mailboxList.data?.items]
-  )
+  const ownedRealMailboxes = React.useMemo(() => {
+    const items = mailboxList.data?.items || []
+    return items.filter((item) => item.id !== "all" && item.access !== "read")
+  }, [mailboxList.data?.items])
   const activeMailboxId = selectedMailbox?.id || ""
   const selectedMailboxOwned = selectedMailbox?.access !== "read"
   const canDownloadAttachments =

@@ -778,9 +778,15 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         receivedMessages: 0,
         starredMessages: 0,
         draftMessages: 0,
+        attachmentCount: 0,
+        attachmentBytes: 0,
         storageBytes: 0,
         quotaBytes: 0,
       }
+      const byFolderMap = new Map<
+        string,
+        { folder: string; role: string; count: number; unread: number; bytes: number }
+      >()
       const extraBase: Record<string, unknown> = {}
       await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
         try {
@@ -801,6 +807,27 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           for (const [k, v] of Object.entries(d)) {
             if (typeof v === "number") {
               totals[k] = (totals[k] || 0) + v
+            } else if (k === "byFolder" && Array.isArray(v)) {
+              for (const rawEntry of v as Array<Record<string, unknown>>) {
+                const folder = String(rawEntry.folder || "")
+                const role = String(rawEntry.role || "")
+                const key = (role || folder).toLowerCase()
+                if (!key) continue
+                const prev = byFolderMap.get(key)
+                if (!prev) {
+                  byFolderMap.set(key, {
+                    folder,
+                    role,
+                    count: Number(rawEntry.count || 0),
+                    unread: Number(rawEntry.unread || 0),
+                    bytes: Number(rawEntry.bytes || 0),
+                  })
+                } else {
+                  prev.count += Number(rawEntry.count || 0)
+                  prev.unread += Number(rawEntry.unread || 0)
+                  prev.bytes += Number(rawEntry.bytes || 0)
+                }
+              }
             } else if (!(k in extraBase)) {
               extraBase[k] = v
             }
@@ -811,7 +838,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       })
       const headers: Record<string, string> = {}
       if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
-      return jsonResponse({ ...extraBase, ...totals }, 200, headers)
+      const mergedStats: Record<string, unknown> = { ...extraBase, ...totals }
+      if (byFolderMap.size > 0) mergedStats.byFolder = Array.from(byFolderMap.values())
+      return jsonResponse(mergedStats, 200, headers)
     }
   }
 
