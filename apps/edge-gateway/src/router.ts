@@ -159,6 +159,10 @@ function jsonResponse(
 
 function hasUnsafePath(rawPathname: string): boolean {
   if (!rawPathname || rawPathname.includes("\\") || rawPathname.includes("\0")) return true
+  const rawLower = rawPathname.toLowerCase()
+  if (rawLower.includes("%2e%2e") || rawLower.includes("%5c") || rawLower.includes("%00")) {
+    return true
+  }
   let decoded = rawPathname
   try {
     decoded = decodeURIComponent(rawPathname)
@@ -521,6 +525,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       headers: {
         "Content-Type": res.headers.get("Content-Type") || "application/json",
         "Cache-Control": pathname === "/api/favicon.ico" ? "public, max-age=3600" : "no-store",
+        ...SECURITY_HEADERS,
       },
     })
   }
@@ -547,7 +552,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     if (!res.ok) {
       return new Response(text, {
         status: res.status,
-        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          ...SECURITY_HEADERS,
+        },
       })
     }
     try {
@@ -559,9 +568,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           role?: string
           twoFactorEnabled?: boolean
         }
+        twoFactorRequired?: boolean
         requiresTwoFactor?: boolean
       }
-      if (parsed.user && !parsed.requiresTwoFactor) {
+      if (parsed.user && !parsed.twoFactorRequired && !parsed.requiresTwoFactor) {
         const { setCookieHeader } = await createEdgeSession(request, env, parsed.user)
         return jsonResponse(parsed, res.status, { "Set-Cookie": setCookieHeader })
       }

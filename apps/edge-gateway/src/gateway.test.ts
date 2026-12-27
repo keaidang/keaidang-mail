@@ -405,15 +405,25 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
     })
     assert.equal(openApi.status, 404)
 
-    // 2. Path traversal must be rejected (400)
-    const traversal = await handleGatewayRequest({
+    // 2. Path traversal must be blocked (WHATWG URL normalizes /%2e%2e/ -> /api/internal/* -> 404;
+    //    encoded backslash / non-normalized traversal sequences -> 400)
+    const traversalNormalized = await handleGatewayRequest({
       request: new Request("https://work.9o.pw/api/mail/%2e%2e/internal/node-info", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
       env,
     })
-    assert.equal(traversal.status, 400)
+    assert.equal(traversalNormalized.status, 404)
+
+    const traversalRaw = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/mail/foo%2e%2e%2fbar", {
+        method: "GET",
+        headers: { Cookie: cookieHeader },
+      }),
+      env,
+    })
+    assert.equal(traversalRaw.status, 400)
 
     // 3. Regular user must get 403 on admin gateway endpoints
     const nodesRes = await handleGatewayRequest({
