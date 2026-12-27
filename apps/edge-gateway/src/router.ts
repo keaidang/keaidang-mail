@@ -135,6 +135,12 @@ async function listActiveUserMailboxes(params: {
   return { targets, degraded }
 }
 
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+
 function jsonResponse(
   data: unknown,
   status = 200,
@@ -145,9 +151,55 @@ function jsonResponse(
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...SECURITY_HEADERS,
       ...extraHeaders,
     },
   })
+}
+
+function hasUnsafePath(rawPathname: string): boolean {
+  if (!rawPathname || rawPathname.includes("\\") || rawPathname.includes("\0")) return true
+  let decoded = rawPathname
+  try {
+    decoded = decodeURIComponent(rawPathname)
+  } catch {
+    return true
+  }
+  const lower = decoded.toLowerCase()
+  return (
+    rawPathname.includes("..") ||
+    lower.includes("..") ||
+    lower.includes("\\") ||
+    lower.includes("\0")
+  )
+}
+
+async function resolveDefaultPrimaryMailboxId(params: {
+  primaryNode: NodeConfig
+  session: EdgeSession
+  identityMap: UserIdentityMap
+}): Promise<string> {
+  const mbxRes = await fetchNode({
+    node: params.primaryNode,
+    method: "GET",
+    path: "/api/mail/mailboxes",
+    rawQuery: "owned=1",
+    session: params.session,
+    identityMap: params.identityMap,
+  })
+  if (!mbxRes.ok) return ""
+  const mbxData = (await mbxRes.json()) as {
+    items?: Array<{ id?: string; address?: string; status?: string }>
+  }
+  const items = (mbxData.items || []).filter((m) => m.id && m.status !== "disabled")
+  if (items.length === 0) return ""
+  const preferredEmail = resolveActAsEmail(
+    params.session.email,
+    params.primaryNode.id,
+    params.identityMap
+  )
+  const exact = items.find((m) => (m.address || "").trim().toLowerCase() === preferredEmail)
+  return (exact?.id || items[0]?.id || "").trim()
 }
 
 function getClientIP(request: Request): string {
@@ -343,22 +395,37 @@ function itemTimestamp(item: Record<string, unknown>): number {
 function extractCompositePathParam(
   pathname: string,
   knownNodeIds: ReadonlySet<string>
-): { nodeId: string; strippedPath: string; rawId: string } | null {
+): { nodeId: string; strippedPath: string; rawId: string; conflict?: boolean } | null {
   const segments = pathname.split("/")
+  const next = [...segments]
+  let matchedNodeId = ""
+  let firstRawId = ""
+  let conflict = false
   for (let i = 0; i < segments.length; i++) {
-    const decoded = decodeURIComponent(segments[i])
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(segments[i])
+    } catch {
+      continue
+    }
     const parsed = parseCompositeId(decoded, knownNodeIds)
     if (parsed) {
-      const next = [...segments]
-      next[i] = encodeURIComponent(parsed.rawId)
-      return {
-        nodeId: parsed.nodeId,
-        rawId: parsed.rawId,
-        strippedPath: next.join("/"),
+      if (!matchedNodeId) {
+        matchedNodeId = parsed.nodeId
+        firstRawId = parsed.rawId
+      } else if (matchedNodeId !== parsed.nodeId) {
+        conflict = true
       }
+      next[i] = encodeURIComponent(parsed.rawId)
     }
   }
-  return null
+  if (!matchedNodeId) return null
+  return {
+    nodeId: matchedNodeId,
+    rawId: firstRawId,
+    strippedPath: next.join("/"),
+    ...(conflict ? { conflict: true } : {}),
+  }
 }
 
 async function readBodyBytes(request: Request): Promise<Uint8Array> {
@@ -378,6 +445,7 @@ async function passthroughNodeJson(
       headers: {
         "Content-Type": contentType || "application/octet-stream",
         "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
       },
     })
   }
@@ -385,7 +453,11 @@ async function passthroughNodeJson(
   if (!res.ok || !text) {
     return new Response(text, {
       status: res.status,
-      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
+      },
     })
   }
   try {
@@ -395,7 +467,11 @@ async function passthroughNodeJson(
   } catch {
     return new Response(text, {
       status: res.status,
-      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
+      },
     })
   }
 }
@@ -406,6 +482,19 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   const pathname = url.pathname
   const method = request.method.toUpperCase()
   const clientIP = getClientIP(request)
+
+  // Security gate: reject path traversal and block internal/open-API endpoints from browser gateway
+  if (hasUnsafePath(pathname)) {
+    return jsonResponse({ error: "invalid request path" }, 400)
+  }
+  if (
+    pathname === "/api/internal" ||
+    pathname.startsWith("/api/internal/") ||
+    pathname === "/api/open" ||
+    pathname.startsWith("/api/open/")
+  ) {
+    return jsonResponse({ error: "not found" }, 404)
+  }
 
   const nodes = loadNodesFromEnv(env)
   if (nodes.length === 0) {
@@ -495,6 +584,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
   // 4. Gateway-native endpoints
   if (pathname === "/api/gateway/nodes" && method === "GET") {
+    if (session.role !== "admin") {
+      return jsonResponse({ error: "admin access required" }, 403)
+    }
     const settled = await Promise.all(
       activeNodes.map(async (node) => {
         try {
@@ -594,18 +686,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       targetNode = nodeById.get(parsedMbx.nodeId) || primaryNode
       rawMailboxId = parsedMbx.rawId
     } else if (rawMailboxId === "all" || !rawMailboxId) {
-      // Resolve user's first mailbox on primary node
-      const mbxRes = await fetchNode({
-        node: primaryNode,
-        method: "GET",
-        path: "/api/mail/mailboxes",
+      rawMailboxId = await resolveDefaultPrimaryMailboxId({
+        primaryNode,
         session,
         identityMap,
       })
-      if (mbxRes.ok) {
-        const mbxData = (await mbxRes.json()) as { items?: Array<{ id: string }> }
-        rawMailboxId = mbxData.items?.[0]?.id || ""
-      }
     }
     const parsedDraft = parseCompositeId(rawDraftId, knownNodeIds)
     if (parsedDraft) rawDraftId = parsedDraft.rawId
@@ -634,6 +719,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     (pathname.startsWith("/api/mail/attachments/") || pathname.startsWith("/api/admin/attachments/"))
   ) {
     const isAdmin = pathname.startsWith("/api/admin/attachments/")
+    if (isAdmin && session.role !== "admin") {
+      return jsonResponse({ error: "admin access required" }, 403)
+    }
     const rawSegment = decodeURIComponent(pathname.split("/").pop() || "")
     const parsed = parseCompositeId(rawSegment, knownNodeIds)
     const targetNode = parsed ? nodeById.get(parsed.nodeId) || primaryNode : primaryNode
@@ -652,21 +740,122 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       headers: {
         Location: signedUrl,
         "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
       },
     })
   }
 
+  // 5b. Cross-node aware /api/me/stats and /api/me/signatures/default
+  if (pathname === "/api/me/stats" && method === "GET") {
+    const statsMbx = url.searchParams.get("mailboxId") || ""
+    const parsedStatsMbx = parseCompositeId(statsMbx, knownNodeIds)
+    if (parsedStatsMbx) {
+      const targetNode = nodeById.get(parsedStatsMbx.nodeId) || primaryNode
+      const q = new URLSearchParams(url.searchParams)
+      q.set("mailboxId", parsedStatsMbx.rawId)
+      const res = await fetchNode({
+        node: targetNode,
+        method: "GET",
+        path: "/api/me/stats",
+        rawQuery: q.toString(),
+        session,
+        identityMap,
+        clientIP,
+      })
+      return passthroughNodeJson(res, targetNode, false)
+    }
+    if (statsMbx === "all") {
+      const { targets, degraded: listDegraded } = await listActiveUserMailboxes({
+        nodes: activeNodes,
+        session,
+        identityMap,
+      })
+      const degradedSet = new Set<string>(listDegraded)
+      const totals: Record<string, number> = {
+        totalMessages: 0,
+        unreadMessages: 0,
+        sentMessages: 0,
+        receivedMessages: 0,
+        starredMessages: 0,
+        draftMessages: 0,
+        storageBytes: 0,
+        quotaBytes: 0,
+      }
+      const extraBase: Record<string, unknown> = {}
+      await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
+        try {
+          const res = await fetchNode({
+            node,
+            method: "GET",
+            path: "/api/me/stats",
+            rawQuery: `mailboxId=${encodeURIComponent(rawMailboxId)}`,
+            session,
+            identityMap,
+          })
+          if (res.status === 401 || res.status === 404) return
+          if (!res.ok) {
+            degradedSet.add(node.id)
+            return
+          }
+          const d = (await res.json()) as Record<string, unknown>
+          for (const [k, v] of Object.entries(d)) {
+            if (typeof v === "number") {
+              totals[k] = (totals[k] || 0) + v
+            } else if (!(k in extraBase)) {
+              extraBase[k] = v
+            }
+          }
+        } catch {
+          degradedSet.add(node.id)
+        }
+      })
+      const headers: Record<string, string> = {}
+      if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      return jsonResponse({ ...extraBase, ...totals }, 200, headers)
+    }
+  }
+
+  if (pathname === "/api/me/signatures/default" && method === "GET") {
+    const q = new URLSearchParams(url.searchParams)
+    const sigMbx = q.get("mailboxId") || ""
+    const parsedSigMbx = parseCompositeId(sigMbx, knownNodeIds)
+    if (sigMbx === "all" || (parsedSigMbx && parsedSigMbx.nodeId !== primaryNode.id)) {
+      q.delete("mailboxId")
+    } else if (parsedSigMbx) {
+      q.set("mailboxId", parsedSigMbx.rawId)
+    }
+    const res = await fetchNode({
+      node: primaryNode,
+      method: "GET",
+      path: "/api/me/signatures/default",
+      rawQuery: q.toString(),
+      session,
+      identityMap,
+      clientIP,
+    })
+    return passthroughNodeJson(res, primaryNode, false)
+  }
+
   // 6. Primary Identity Node authoritative endpoints (multi-user, optional 2FA, RBAC, profile, settings)
+  const meHasCompositeTarget =
+    ((pathname.startsWith("/api/me/mailbox-shares") ||
+      pathname.startsWith("/api/me/mailboxes/") ||
+      pathname.startsWith("/api/me/mailbox-push-requests")) &&
+      (Boolean(extractCompositePathParam(pathname, knownNodeIds)) ||
+        Boolean(parseCompositeId(url.searchParams.get("mailboxId") || "", knownNodeIds)))) ||
+    (pathname === "/api/me/mailbox-shares" && method === "POST")
+
   if (
-    pathname === "/api/me" ||
-    pathname.startsWith("/api/me/") ||
-    pathname.startsWith("/api/admin/users") ||
-    pathname.startsWith("/api/admin/permission-groups") ||
-    pathname === "/api/admin/permissions" ||
-    pathname === "/api/admin/permission-limits/defaults" ||
-    pathname.startsWith("/api/admin/registration-invites") ||
-    pathname.startsWith("/api/admin/settings") ||
-    pathname.startsWith("/api/admin/mail-templates")
+    !meHasCompositeTarget &&
+    (pathname === "/api/me" ||
+      pathname.startsWith("/api/me/") ||
+      pathname.startsWith("/api/admin/users") ||
+      pathname.startsWith("/api/admin/permission-groups") ||
+      pathname === "/api/admin/permissions" ||
+      pathname === "/api/admin/permission-limits/defaults" ||
+      pathname.startsWith("/api/admin/registration-invites") ||
+      pathname.startsWith("/api/admin/settings") ||
+      pathname.startsWith("/api/admin/mail-templates"))
   ) {
     const bodyBytes = await readBodyBytes(request)
     const res = await fetchNode({
@@ -697,26 +886,27 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           if (parsed.user?.disabled || pathname.endsWith("/password") || method === "DELETE") {
             await revokeAllUserSessions(env, targetEmail)
           }
-          const syncPayload = encoder.encode(
-            JSON.stringify({
-              email: targetEmail,
-              displayName: parsed.user?.displayName || "",
-              role: parsed.user?.role || "user",
-              disabled: method === "DELETE" ? true : Boolean(parsed.user?.disabled),
-            })
-          )
           await Promise.allSettled(
             activeNodes
               .filter((n) => n.id !== primaryNode.id)
-              .map((sec) =>
-                fetchNode({
+              .map((sec) => {
+                const secEmail = resolveActAsEmail(targetEmail, sec.id, identityMap)
+                const syncPayload = encoder.encode(
+                  JSON.stringify({
+                    email: secEmail,
+                    displayName: parsed.user?.displayName || "",
+                    role: parsed.user?.role || "user",
+                    disabled: method === "DELETE" ? true : Boolean(parsed.user?.disabled),
+                  })
+                )
+                return fetchNode({
                   node: sec,
                   method: "POST",
                   path: "/api/internal/users/sync",
                   bodyBytes: syncPayload,
                   identityMap,
                 })
-              )
+              })
           )
         }
       } catch {
@@ -724,7 +914,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       }
       return new Response(text, {
         status: res.status,
-        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          ...SECURITY_HEADERS,
+        },
       })
     }
 
@@ -733,12 +927,16 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       headers: {
         "Content-Type": res.headers.get("Content-Type") || "application/json; charset=utf-8",
         "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
       },
     })
   }
 
   // 7. Admin Domain Creation with target Node selection + cross-node duplicate prevention
   if (pathname === "/api/admin/domains" && method === "POST") {
+    if (session.role !== "admin") {
+      return jsonResponse({ error: "admin permission required" }, 403)
+    }
     const rawPayload = (await request.json()) as { name?: string; nodeId?: string }
     const domainName = String(rawPayload.name || "").trim().toLowerCase()
     const requestedNodeId = String(rawPayload.nodeId || primaryNode.id).trim()
@@ -776,6 +974,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
   // 8. Admin Mailbox Creation with automatic cross-node shadow user provisioning
   if (pathname === "/api/admin/mailboxes" && method === "POST") {
+    if (session.role !== "admin") {
+      return jsonResponse({ error: "admin permission required" }, 403)
+    }
     const rawPayload = (await request.json()) as Record<string, unknown>
     const domainIdRaw = String(rawPayload.domainId || "")
     const parsedDom = parseCompositeId(domainIdRaw, knownNodeIds)
@@ -788,6 +989,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         node: primaryNode,
         method: "GET",
         path: "/api/admin/users",
+        rawQuery: "limit=200",
         session,
         identityMap,
       })
@@ -797,13 +999,14 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         }
         const owner = usersData.items?.find((u) => u.id === cleaned.userId)
         if (owner) {
+          const targetEmail = resolveActAsEmail(owner.email, targetNode.id, identityMap)
           const syncRes = await fetchNode({
             node: targetNode,
             method: "POST",
             path: "/api/internal/users/sync",
             bodyBytes: encoder.encode(
               JSON.stringify({
-                email: owner.email,
+                email: targetEmail,
                 displayName: owner.displayName,
                 role: owner.role,
                 disabled: owner.disabled,
@@ -830,12 +1033,16 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       identityMap,
       clientIP,
     })
+    if (res.ok) {
+      cachedUserMailboxes.clear()
+    }
     return passthroughNodeJson(res, targetNode, true)
   }
 
   // 9. Admin Overview Aggregation
   if (pathname === "/api/admin/overview" && method === "GET") {
     const degraded: string[] = []
+    let primaryAuthDeniedStatus = 0
     const totals = {
       users: 0,
       activeUsers: 0,
@@ -857,6 +1064,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             session,
             identityMap,
           })
+          if (node.id === primaryNode.id && (res.status === 401 || res.status === 403)) {
+            primaryAuthDeniedStatus = res.status
+            return
+          }
           if (!res.ok) {
             degraded.push(node.id)
             return
@@ -878,6 +1089,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         }
       })
     )
+    if (primaryAuthDeniedStatus) {
+      return jsonResponse({ error: "admin access required" }, primaryAuthDeniedStatus)
+    }
     const headers: Record<string, string> = {}
     if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
     return jsonResponse(totals, 200, headers)
@@ -893,7 +1107,31 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       pathname === "/api/admin/messages" ||
       pathname === "/api/admin/send-audit")
   ) {
+    // If filtered by a composite mailboxId / domainId, strip it and route directly to that single node
+    const directedQuery = new URLSearchParams(url.searchParams)
+    let directedNode: NodeConfig | null = null
+    for (const [k, v] of Array.from(directedQuery.entries())) {
+      const parsed = parseCompositeId(v, knownNodeIds)
+      if (parsed) {
+        directedNode = nodeById.get(parsed.nodeId) || null
+        directedQuery.set(k, parsed.rawId)
+      }
+    }
+    if (directedNode) {
+      const res = await fetchNode({
+        node: directedNode,
+        method: "GET",
+        path: pathname,
+        rawQuery: directedQuery.toString(),
+        session,
+        identityMap,
+        clientIP,
+      })
+      return passthroughNodeJson(res, directedNode, true)
+    }
+
     const degraded: string[] = []
+    let primaryAuthDeniedStatus = 0
     const merged: Array<Record<string, unknown>> = []
     const domainMap: Record<string, string> = {}
 
@@ -908,6 +1146,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             session,
             identityMap,
           })
+          if (node.id === primaryNode.id && (res.status === 401 || res.status === 403)) {
+            primaryAuthDeniedStatus = res.status
+            return
+          }
           if (!res.ok) {
             degraded.push(node.id)
             return
@@ -925,6 +1167,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         }
       })
     )
+    if (primaryAuthDeniedStatus) {
+      return jsonResponse({ error: "admin access required" }, primaryAuthDeniedStatus)
+    }
     if (pathname === "/api/admin/domains" && Object.keys(domainMap).length > 0 && degraded.length === 0) {
       await updateDomainIndexKV(env, domainMap)
     }
@@ -936,6 +1181,8 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
   // 11. Webmail Unified Mailbox List (fan-out + virtual "all" inbox when spanning 2+ nodes)
   if (pathname === "/api/mail/mailboxes" && method === "GET") {
+    const ownedOnly = url.searchParams.get("owned") === "1"
+    const rawQuery = url.search.slice(1)
     const degraded: string[] = []
     const allItems: Array<Record<string, unknown>> = []
     const nodesWithMailboxes = new Set<string>()
@@ -947,6 +1194,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             node,
             method: "GET",
             path: "/api/mail/mailboxes",
+            rawQuery,
             session,
             identityMap,
             ensureUser: false,
@@ -966,7 +1214,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       })
     )
 
-    if (nodesWithMailboxes.size > 1) {
+    if (!ownedOnly && nodesWithMailboxes.size > 1) {
       allItems.unshift({
         id: "all",
         userId: session.userId,
@@ -988,7 +1236,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     return jsonResponse({ items: allItems }, 200, headers)
   }
 
-  // 12. Webmail Folders / Labels / Messages / Threads / Starred when mailboxId === "all" (Unified Inbox!)
+  // 12. Webmail Folders / Labels / Messages / Threads / Starred / Scheduled / SendQueue when mailboxId === "all"
   const mbxQuery = url.searchParams.get("mailboxId") || ""
   if (
     method === "GET" &&
@@ -997,14 +1245,21 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       pathname === "/api/mail/labels" ||
       pathname === "/api/mail/messages" ||
       pathname === "/api/mail/threads" ||
-      pathname === "/api/mail/starred")
+      pathname === "/api/mail/starred" ||
+      pathname === "/api/mail/scheduled-sends" ||
+      pathname === "/api/mail/send-queue")
   ) {
-    const { targets, degraded: listDegraded } = await listActiveUserMailboxes({
+    const { targets: allTargets, degraded: listDegraded } = await listActiveUserMailboxes({
       nodes: activeNodes,
       session,
       identityMap,
     })
     const degradedSet = new Set<string>(listDegraded)
+    const labelParam = url.searchParams.get("labelId") || ""
+    const parsedLabel = parseCompositeId(labelParam, knownNodeIds)
+    const targets = parsedLabel
+      ? allTargets.filter((t) => t.node.id === parsedLabel.nodeId)
+      : allTargets
 
     if (pathname === "/api/mail/folders") {
       const folderMap = new Map<string, Record<string, unknown>>()
@@ -1119,9 +1374,13 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       try {
         const q = new URLSearchParams(url.searchParams)
         q.set("mailboxId", rawMailboxId)
+        if (parsedLabel) q.set("labelId", parsedLabel.rawId)
         if (prevCursor && prevCursor !== CURSOR_DONE_SENTINEL) q.set("cursor", prevCursor)
         else q.delete("cursor")
-        if (pathname !== "/api/mail/threads") {
+        if (
+          pathname === "/api/mail/messages" ||
+          pathname === "/api/mail/starred"
+        ) {
           q.set("limit", String(limit))
         }
         const res = await fetchNode({
@@ -1227,6 +1486,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   const forwardQuery = new URLSearchParams(url.searchParams)
 
   const pathMatch = extractCompositePathParam(pathname, knownNodeIds)
+  if (pathMatch?.conflict) {
+    return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
+  }
   if (pathMatch) {
     targetNode = nodeById.get(pathMatch.nodeId) || primaryNode
     forwardPath = pathMatch.strippedPath
@@ -1260,17 +1522,12 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         }
       }
       if (parsedBody.mailboxId === "all") {
-        const mbxRes = await fetchNode({
-          node: primaryNode,
-          method: "GET",
-          path: "/api/mail/mailboxes",
+        const resolvedId = await resolveDefaultPrimaryMailboxId({
+          primaryNode,
           session,
           identityMap,
         })
-        if (mbxRes.ok) {
-          const mbxData = (await mbxRes.json()) as { items?: Array<{ id: string }> }
-          if (mbxData.items?.[0]?.id) parsedBody.mailboxId = mbxData.items[0].id
-        }
+        if (resolvedId) parsedBody.mailboxId = resolvedId
       }
       const strippedBody = stripIdsDeep(parsedBody, knownNodeIds)
       bodyBytes = encoder.encode(JSON.stringify(strippedBody))

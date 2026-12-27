@@ -158,4 +158,23 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	if recSched.Code == http.StatusUnauthorized || recSched.Code == http.StatusNotFound {
 		t.Fatalf("expected schedule-send handler validation response, got %d: %s", recSched.Code, recSched.Body.String())
 	}
+
+	// 10. Machine-only internal endpoints reject requests carrying X-Keaidang-Act-As
+	userSyncBody := []byte(`{"email":"attacker@example.com","role":"admin","disabled":false}`)
+	reqEsc := httptest.NewRequest(http.MethodPost, "/api/internal/users/sync", bytes.NewReader(userSyncBody))
+	signGatewayTestReq(t, reqEsc, secret, "alice@example.com", "user", userSyncBody)
+	recEsc := httptest.NewRecorder()
+	router.ServeHTTP(recEsc, reqEsc)
+	if recEsc.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for user-impersonated /api/internal/users/sync, got %d: %s", recEsc.Code, recEsc.Body.String())
+	}
+
+	// 11. Presigned send rejects mailboxId mismatch between signed query and JSON body
+	boundSig := computePresignedSendSig(secret, "mbx_allowed", "send", "", goodExp, "admin@keaidang.local")
+	reqMismatch := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/send?exp=%s&uid=admin@keaidang.local&mbx=mbx_allowed&kind=send&draftId=&sig=%s", goodExp, boundSig), bytes.NewBufferString(`{"mailboxId":"mbx_other"}`))
+	recMismatch := httptest.NewRecorder()
+	router.ServeHTTP(recMismatch, reqMismatch)
+	if recMismatch.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for presigned mailbox mismatch, got %d: %s", recMismatch.Code, recMismatch.Body.String())
+	}
 }

@@ -197,6 +197,25 @@ func (a *App) requireGatewaySigned(next http.Handler) http.Handler {
 	})
 }
 
+// requireGatewayMachineOnly enforces that internal cluster endpoints are invoked
+// strictly by a gateway machine-to-machine call (never carrying a user impersonation
+// header). This provides defense-in-depth against any gateway routing bug forwarding
+// end-user requests to /api/internal/*.
+func (a *App) requireGatewayMachineOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		verified, _ := r.Context().Value(gatewayVerifiedContextKey).(bool)
+		if !verified {
+			respondError(w, http.StatusUnauthorized, "gateway signature required")
+			return
+		}
+		if strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As")) != "" {
+			respondError(w, http.StatusForbidden, "machine-only gateway endpoint")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (a *App) resolveGatewayUser(ctx context.Context, email, displayName, role string, ensure bool) (*User, error) {
 	u, _, err := a.userByEmail(ctx, email)
 	if err == nil {

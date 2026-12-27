@@ -118,10 +118,10 @@ func (a *App) Router() http.Handler {
 			r.Get("/presigned/attachments/{id}", a.handlePresignedAttachment)
 			r.Post("/presigned/send", a.handlePresignedSend)
 			r.Post("/presigned/schedule-send", a.handlePresignedSend)
+			r.With(a.requireGatewaySigned).Get("/sync-cursor", a.handleInternalSyncCursor)
 			r.Group(func(r chi.Router) {
-				r.Use(a.requireGatewaySigned)
+				r.Use(a.requireGatewayMachineOnly)
 				r.Get("/node-info", a.handleInternalNodeInfo)
-				r.Get("/sync-cursor", a.handleInternalSyncCursor)
 				r.Post("/users/sync", a.handleInternalUserSync)
 				r.Get("/relay-map", a.handleInternalRelayMap)
 				r.Post("/backup/snapshot", a.handleInternalBackupSnapshot)

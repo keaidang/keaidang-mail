@@ -432,6 +432,13 @@ export function MailPage() {
     const items = mailboxList.data?.items || []
     return items.find((item) => item.id === selectedMailboxId) || items[0]
   }, [mailboxList.data?.items, selectedMailboxId])
+  const ownedRealMailboxes = React.useMemo(
+    () =>
+      (mailboxList.data?.items || []).filter(
+        (item) => item.id !== "all" && item.access !== "read"
+      ),
+    [mailboxList.data?.items]
+  )
   const activeMailboxId = selectedMailbox?.id || ""
   const selectedMailboxOwned = selectedMailbox?.access !== "read"
   const canDownloadAttachments =
@@ -1533,6 +1540,7 @@ export function MailPage() {
     if (!canSendSelectedMailbox) return
     openCompose({
       key: `reply-${message.id}-${Date.now()}`,
+      mailboxId: message.mailboxId,
       to: message.from,
       subject: withPrefix(message.subject, "Re:"),
       ...quoteMessage(message),
@@ -1542,6 +1550,7 @@ export function MailPage() {
     if (!canSendSelectedMailbox) return
     openCompose({
       key: `forward-${message.id}-${Date.now()}`,
+      mailboxId: message.mailboxId,
       subject: withPrefix(message.subject, "Fwd:"),
       ...quoteMessage(message),
     })
@@ -2791,6 +2800,7 @@ export function MailPage() {
 
       <ComposeDialog
         mailbox={selectedMailbox}
+        mailboxes={ownedRealMailboxes}
         open={composeOpen}
         draft={composeDraft}
         limits={user?.limits}
@@ -5738,6 +5748,7 @@ function MailLabelBadge({ label }: { label: MailLabel }) {
 
 function ComposeDialog({
   mailbox,
+  mailboxes,
   open,
   draft,
   limits,
@@ -5749,6 +5760,7 @@ function ComposeDialog({
   onSent,
 }: {
   mailbox?: Mailbox
+  mailboxes?: Mailbox[]
   open: boolean
   draft?: ComposeDraft
   limits?: PermissionLimits
@@ -5763,6 +5775,27 @@ function ComposeDialog({
 
   const { toast } = useToast()
   const qc = useQueryClient()
+  const selectableMailboxes = React.useMemo(
+    () => (mailboxes || []).filter((item) => item.id !== "all" && item.access !== "read"),
+    [mailboxes]
+  )
+  const initialMailboxId = React.useMemo(() => {
+    if (draft?.mailboxId && draft.mailboxId !== "all") return draft.mailboxId
+    if (mailbox?.id && mailbox.id !== "all") return mailbox.id
+    const preferredAddr = (mailbox?.address || "").trim().toLowerCase()
+    const preferred = selectableMailboxes.find(
+      (item) => item.address.trim().toLowerCase() === preferredAddr
+    )
+    return preferred?.id || selectableMailboxes[0]?.id || mailbox?.id || ""
+  }, [draft?.mailboxId, mailbox?.id, mailbox?.address, selectableMailboxes])
+  const [selectedFromMailboxId, setSelectedFromMailboxId] = React.useState(initialMailboxId)
+  const effectiveMailbox = React.useMemo(() => {
+    const matched = selectableMailboxes.find((item) => item.id === selectedFromMailboxId)
+    if (matched) return matched
+    if (mailbox && mailbox.id !== "all") return mailbox
+    return selectableMailboxes[0] || mailbox
+  }, [selectableMailboxes, selectedFromMailboxId, mailbox])
+  const activeMailboxId = effectiveMailbox?.id || ""
   const [files, setFiles] = React.useState<File[]>([])
   const [draftAttachments, setDraftAttachments] = React.useState<SendPayload["attachments"]>([])
   const [attachmentsTouched, setAttachmentsTouched] = React.useState(false)
@@ -5783,9 +5816,9 @@ function ComposeDialog({
   const [showBcc, setShowBcc] = React.useState(Boolean(draft?.bcc))
   const [sendSeparately, setSendSeparately] = React.useState(false)
   const defaultSignature = useQuery({
-    queryKey: ["signature", "default", mailbox?.id],
-    queryFn: () => api.defaultSignature(mailbox?.id),
-    enabled: open && !!mailbox?.id && canManageSignatures,
+    queryKey: ["signature", "default", initialMailboxId],
+    queryFn: () => api.defaultSignature(initialMailboxId),
+    enabled: open && !!initialMailboxId && canManageSignatures,
   })
   const signatureText = defaultSignature.data?.signature?.content || ""
   const composerText =
@@ -5794,7 +5827,6 @@ function ComposeDialog({
   const [body, setBody] = React.useState<ComposerValue>(() =>
     draft?.html !== undefined ? htmlComposerValue(draft.html) : plainTextComposerValue(composerText)
   )
-  const activeMailboxId = draft?.mailboxId || mailbox?.id || ""
   const maxAttachmentBytes = attachmentLimitBytes(limits)
   const maxAttachmentText = maxAttachmentBytes > 0 ? formatBytes(maxAttachmentBytes) : "不限"
   const composePayload = React.useMemo<DraftPayload>(
@@ -5875,6 +5907,11 @@ function ComposeDialog({
 
   React.useEffect(() => {
     if (!open) return
+    setSelectedFromMailboxId(initialMailboxId)
+  }, [open, draft?.key, initialMailboxId])
+
+  React.useEffect(() => {
+    if (!open) return
     sendStartedRef.current = false
     const nextShowCc = Boolean(draft?.cc)
     const nextShowBcc = Boolean(draft?.bcc)
@@ -5883,7 +5920,7 @@ function ComposeDialog({
         ? htmlComposerValue(draft.html)
         : plainTextComposerValue(composerText)
     lastSavedPayloadRef.current = JSON.stringify({
-      mailboxId: draft?.mailboxId || mailbox?.id || "",
+      mailboxId: initialMailboxId,
       to: splitEmails(draft?.to || ""),
       cc: nextShowCc ? splitEmails(draft?.cc || "") : [],
       bcc: nextShowBcc ? splitEmails(draft?.bcc || "") : [],
@@ -5910,14 +5947,13 @@ function ComposeDialog({
     open,
     draft?.key,
     draft?.id,
-    draft?.mailboxId,
     draft?.to,
     draft?.cc,
     draft?.bcc,
     draft?.subject,
     draft?.html,
     draft?.files,
-    mailbox?.id,
+    initialMailboxId,
     composerText,
   ])
 
@@ -6021,7 +6057,7 @@ function ComposeDialog({
 
   async function prepareSend() {
     if (!canSend) return
-    if (!mailbox) return
+    if (!effectiveMailbox || !activeMailboxId) return
     if (!attachmentsWithinLimit()) return
     const attachments = await Promise.all(files.map(fileToAttachment))
     const to = splitEmails(toValue)
@@ -6030,7 +6066,7 @@ function ComposeDialog({
     const text = body.text
     const html = body.html || plainTextToHtml(text)
     const payload: SendPayload = {
-      mailboxId: mailbox.id,
+      mailboxId: activeMailboxId,
       to,
       cc,
       bcc,
@@ -6063,7 +6099,7 @@ function ComposeDialog({
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!mailbox) {
+    if (!effectiveMailbox || !activeMailboxId) {
       toast({ title: "请选择发件邮箱" })
       return
     }
@@ -6071,14 +6107,14 @@ function ComposeDialog({
   }
   async function scheduleAt(sendAt: string) {
     if (!canSchedule) return
-    if (!mailbox) {
+    if (!effectiveMailbox || !activeMailboxId) {
       toast({ title: "请选择发件邮箱" })
       return
     }
     if (!attachmentsWithinLimit()) return
     const attachments = await Promise.all(files.map(fileToAttachment))
     const payload: SendPayload & { draftId?: string; sendAt: string } = {
-      mailboxId: mailbox.id,
+      mailboxId: activeMailboxId,
       to: splitEmails(toValue),
       cc: showCc ? splitEmails(ccValue) : [],
       bcc: showBcc ? splitEmails(bccValue) : [],
@@ -6140,11 +6176,26 @@ function ComposeDialog({
           </DialogHeader>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
             <ComposeField label={uiText("发件邮箱")}>
-              <Input
-                value={mailbox?.address || uiText("未选择")}
-                readOnly
-                className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
-              />
+              {!draft?.isDraft && !draftId && selectableMailboxes.length > 1 ? (
+                <Select value={activeMailboxId} onValueChange={setSelectedFromMailboxId}>
+                  <SelectTrigger className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus:ring-0 sm:flex-1">
+                    <SelectValue placeholder={uiText("请选择发件邮箱")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {selectableMailboxes.map((item) => (
+                      <SelectItem key={item.id} value={item.id}>
+                        {item.nodeName ? `${item.address} (${item.nodeName})` : item.address}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  value={effectiveMailbox?.address || uiText("未选择")}
+                  readOnly
+                  className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                />
+              )}
             </ComposeField>
             <ComposeField
               label={uiText("收件人")}

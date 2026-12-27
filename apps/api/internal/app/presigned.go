@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -113,6 +116,32 @@ func (a *App) handlePresignedSend(w http.ResponseWriter, r *http.Request) {
 	if err != nil || user.Disabled {
 		respondError(w, http.StatusUnauthorized, "user unavailable")
 		return
+	}
+	if (mbx != "" || draftID != "") && r.Body != nil {
+		rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, gatewayMaxSignedBodyBytes+1))
+		if readErr != nil {
+			respondError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
+		if int64(len(rawBody)) > gatewayMaxSignedBodyBytes {
+			respondError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(rawBody))
+		var meta struct {
+			MailboxID string `json:"mailboxId"`
+			DraftID   string `json:"draftId"`
+		}
+		if json.Unmarshal(rawBody, &meta) == nil {
+			if mbx != "" && strings.TrimSpace(meta.MailboxID) != "" && strings.TrimSpace(meta.MailboxID) != mbx {
+				respondError(w, http.StatusForbidden, "presigned mailbox mismatch")
+				return
+			}
+			if kind == "schedule_send" && draftID != "" && strings.TrimSpace(meta.DraftID) != "" && strings.TrimSpace(meta.DraftID) != draftID {
+				respondError(w, http.StatusForbidden, "presigned draft mismatch")
+				return
+			}
+		}
 	}
 	ctx := context.WithValue(r.Context(), userContextKey, user)
 	if draftID != "" {
