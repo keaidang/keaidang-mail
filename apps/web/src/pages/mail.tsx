@@ -5826,6 +5826,7 @@ function ComposeDialog({
   })
   const signatureText = defaultSignature.data?.signature?.content || ""
   const initialComposerText = draft?.html || draft?.text || ""
+  const [composerDefaultText, setComposerDefaultText] = React.useState(initialComposerText)
   const [body, setBody] = React.useState<ComposerValue>(() =>
     draft?.html !== undefined
       ? htmlComposerValue(draft.html)
@@ -5939,6 +5940,7 @@ function ComposeDialog({
     setCcValue(draft?.cc || "")
     setBccValue(draft?.bcc || "")
     setSubjectValue(draft?.subject || "")
+    setComposerDefaultText(draft?.html || draft?.text || "")
     setBody(nextBody)
     setDraftStatus("idle")
     setLastSavedAt(null)
@@ -5975,7 +5977,9 @@ function ComposeDialog({
     }
     if (body.text.trim() || htmlContainsMeaningfulContent(body.html)) return
     signatureAppliedRef.current = true
-    const sigBody = plainTextComposerValue(`\n\n-- \n${signatureText}`)
+    const sigText = `\n\n-- \n${signatureText}`
+    const sigBody = plainTextComposerValue(sigText)
+    setComposerDefaultText(sigText)
     setBody(sigBody)
     lastSavedPayloadRef.current = JSON.stringify({
       mailboxId: activeMailboxId,
@@ -6324,7 +6328,7 @@ function ComposeDialog({
               />
             </ComposeField>
             <MailBodyComposer
-              defaultValue={composerText}
+              defaultValue={composerDefaultText}
               defaultHtml={draft?.html}
               files={files}
               signatureText={signatureText}
