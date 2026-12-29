@@ -71,9 +71,40 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     const bodyText = init?.body ? new TextDecoder().decode(init.body as Uint8Array) : ""
     calls.push({ url, method, body: bodyText, actAs: headers.get("X-Keaidang-Act-As") })
 
-    // Verify HMAC headers exist on every backend call
-    assert.equal(headers.get("X-Keaidang-Gateway-Version"), "1")
-    assert.ok(headers.get("X-Keaidang-Gateway-Signature"))
+    // Presigned endpoints verify URL query signature instead of X-Keaidang-Gateway-* headers
+    const isPresigned = url.includes("/api/internal/presigned/")
+    if (!isPresigned) {
+      // Verify HMAC headers exist on every backend call
+      assert.equal(headers.get("X-Keaidang-Gateway-Version"), "1")
+      assert.ok(headers.get("X-Keaidang-Gateway-Signature"))
+    }
+    if (url.startsWith("https://us.example.test/api/internal/presigned/attachments/att_999?")) {
+      return new Response("US_ATT_BYTES", {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": 'inline; filename="secret.pdf"',
+        },
+      })
+    }
+    if (url.startsWith("https://sg.example.test/api/internal/presigned/attachments/att_999?")) {
+      return new Response("SG_ATT_BYTES", {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Content-Disposition": 'inline; filename="pic.png"',
+        },
+      })
+    }
+    if (url.startsWith("https://us.example.test/api/internal/presigned/schedule-send?")) {
+      assert.ok(url.includes("kind=schedule_send"))
+      const streamedBody = init?.body ? await new Response(init.body as BodyInit).text() : ""
+      assert.equal(JSON.parse(streamedBody).mailboxId, "mbx_us1")
+      return new Response(
+        JSON.stringify({ id: "sched_us1", mailboxId: "mbx_us1", draftId: "mail_drf1" }),
+        { status: 201, headers: { "Content-Type": "application/json" } }
+      )
+    }
 
     if (url === "https://sg.example.test/api/auth/login") {
       const req = JSON.parse(bodyText)
@@ -246,7 +277,7 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     const usCall = calls.find((c) => c.url.includes("us.example.test/api/mail/messages") && c.url.includes("mailboxId=mbx_us1"))
     assert.equal(usCall?.actAs, "k@cg.ax")
 
-    // Step 5: Attachment download redirects 302 to presigned origin URL
+    // Step 5: Cross-root-domain attachment streams 200 with zero Location/origin leak
     const att = await handleGatewayRequest({
       request: new Request("https://work.9o.pw/api/mail/attachments/us~att_999", {
         method: "GET",
@@ -254,12 +285,36 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
       }),
       env,
     })
-    assert.equal(att.status, 302)
-    const loc = att.headers.get("Location") || ""
-    assert.ok(loc.startsWith("https://us.example.test/api/internal/presigned/attachments/att_999?"))
-    assert.ok(loc.includes("uid=k%40cg.ax"))
+    assert.equal(att.status, 200)
+    assert.equal(att.headers.get("Location"), null)
+    assert.equal(att.headers.get("Content-Type"), "application/pdf")
+    assert.equal(att.headers.get("Content-Disposition"), 'inline; filename="secret.pdf"')
+    assert.equal(await att.text(), "US_ATT_BYTES")
 
-    // Step 6: Presign scheduled send routes to dedicated /presigned/schedule-send endpoint and strips IDs
+    // Step 5b: Same-root-domain attachment downloads 302 directly; ?inline=1 streams 200
+    const sameRootDownload = await handleGatewayRequest({
+      request: new Request("https://work.example.test/api/mail/attachments/sg~att_999", {
+        method: "GET",
+        headers: { Cookie: cookieHeader },
+      }),
+      env,
+    })
+    assert.equal(sameRootDownload.status, 302)
+    const sgLoc = sameRootDownload.headers.get("Location") || ""
+    assert.ok(sgLoc.startsWith("https://sg.example.test/api/internal/presigned/attachments/att_999?"))
+
+    const sameRootInline = await handleGatewayRequest({
+      request: new Request("https://work.example.test/api/mail/attachments/sg~att_999?inline=1", {
+        method: "GET",
+        headers: { Cookie: cookieHeader },
+      }),
+      env,
+    })
+    assert.equal(sameRootInline.status, 200)
+    assert.equal(sameRootInline.headers.get("Location"), null)
+    assert.equal(await sameRootInline.text(), "SG_ATT_BYTES")
+
+    // Step 6: Cross-root-domain presign-send returns same-origin stream-send URL (no origin leak)
     const schedTicket = await handleGatewayRequest({
       request: new Request("https://work.9o.pw/api/gateway/presign-send", {
         method: "POST",
@@ -273,17 +328,55 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
       env,
     })
     assert.equal(schedTicket.status, 200)
-    const schedJson = (await schedTicket.json()) as {
+    const schedTicketText = await schedTicket.text()
+    assert.equal(schedTicketText.includes("us.example.test"), false)
+    const schedJson = JSON.parse(schedTicketText) as {
       url: string
+      mode: string
       nodeId: string
       payloadMailboxId: string
       payloadDraftId: string
     }
+    assert.equal(schedJson.mode, "stream")
     assert.equal(schedJson.nodeId, "us")
     assert.equal(schedJson.payloadMailboxId, "mbx_us1")
     assert.equal(schedJson.payloadDraftId, "mail_drf1")
-    assert.ok(schedJson.url.startsWith("https://us.example.test/api/internal/presigned/schedule-send?"))
-    assert.ok(schedJson.url.includes("kind=schedule_send"))
+    assert.ok(schedJson.url.startsWith("/api/gateway/stream-send?"))
+
+    // Step 6b: POST /api/gateway/stream-send streams body to US presigned endpoint and prefixes IDs
+    const streamedRes = await handleGatewayRequest({
+      request: new Request(`https://work.9o.pw${schedJson.url}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: JSON.stringify({
+          mailboxId: schedJson.payloadMailboxId,
+          draftId: schedJson.payloadDraftId,
+        }),
+      }),
+      env,
+    })
+    assert.equal(streamedRes.status, 201)
+    const streamedData = (await streamedRes.json()) as { id: string; mailboxId: string }
+    assert.equal(streamedData.id, "us~sched_us1")
+    assert.equal(streamedData.mailboxId, "us~mbx_us1")
+
+    // Step 6c: Same-root-domain presign-send returns direct presigned URL
+    const directTicket = await handleGatewayRequest({
+      request: new Request("https://work.example.test/api/gateway/presign-send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: JSON.stringify({
+          mailboxId: "sg~mbx_sg1",
+          kind: "send",
+        }),
+      }),
+      env,
+    })
+    assert.equal(directTicket.status, 200)
+    const directJson = (await directTicket.json()) as { url: string; mode: string; nodeId: string }
+    assert.equal(directJson.mode, "direct")
+    assert.equal(directJson.nodeId, "sg")
+    assert.ok(directJson.url.startsWith("https://sg.example.test/api/internal/presigned/send?"))
   } finally {
     globalThis.fetch = origFetch
   }
