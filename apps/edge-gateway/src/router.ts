@@ -181,6 +181,108 @@ async function listActiveUserMailboxes(params: {
   }
 }
 
+const TWO_PART_PUBLIC_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "gov.uk",
+  "ac.uk",
+  "com.cn",
+  "net.cn",
+  "org.cn",
+  "gov.cn",
+  "com.hk",
+  "com.tw",
+  "com.au",
+  "co.jp",
+  "co.kr",
+  "com.sg",
+  "com.br",
+])
+
+function registrableDomain(hostname: string): string {
+  const parts = hostname.trim().toLowerCase().split(".").filter(Boolean)
+  if (parts.length <= 2) return parts.join(".")
+  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`
+  if (TWO_PART_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+    return `${parts[parts.length - 3]}.${lastTwo}`
+  }
+  return lastTwo
+}
+
+function sharesRootDomain(urlA: string, urlB: string): boolean {
+  try {
+    const hostA = new URL(urlA).hostname
+    const hostB = new URL(urlB).hostname
+    if (!hostA || !hostB) return false
+    return registrableDomain(hostA) === registrableDomain(hostB)
+  } catch {
+    return false
+  }
+}
+
+type PresignSendKind = "send" | "draft" | "draft_update" | "schedule_send"
+
+const VALID_PRESIGN_SEND_KINDS = new Set<PresignSendKind>([
+  "send",
+  "draft",
+  "draft_update",
+  "schedule_send",
+])
+
+async function resolvePresignSendTarget(params: {
+  mailboxId?: string
+  kind?: string
+  draftId?: string
+  primaryNode: NodeConfig
+  nodeById: Map<string, NodeConfig>
+  knownNodeIds: Set<string>
+  session: EdgeSession
+  identityMap: UserIdentityMap
+}): Promise<
+  | { error: Response }
+  | {
+      targetNode: NodeConfig
+      rawMailboxId: string
+      rawDraftId: string
+      kind: PresignSendKind
+      uid: string
+    }
+> {
+  const rawKind = (params.kind || "send").trim() as PresignSendKind
+  if (!VALID_PRESIGN_SEND_KINDS.has(rawKind)) {
+    return { error: jsonResponse({ error: "unsupported presign kind" }, 400) }
+  }
+  let targetNode = params.primaryNode
+  let rawMailboxId = params.mailboxId || ""
+  let rawDraftId = params.draftId || ""
+
+  const parsedMbx = parseCompositeId(rawMailboxId, params.knownNodeIds)
+  if (parsedMbx) {
+    targetNode = params.nodeById.get(parsedMbx.nodeId) || params.primaryNode
+    rawMailboxId = parsedMbx.rawId
+  } else if (rawMailboxId === "all" || !rawMailboxId) {
+    rawMailboxId = await resolveDefaultPrimaryMailboxId({
+      primaryNode: params.primaryNode,
+      session: params.session,
+      identityMap: params.identityMap,
+    })
+  }
+  const parsedDraft = parseCompositeId(rawDraftId, params.knownNodeIds)
+  if (parsedMbx && parsedDraft && parsedMbx.nodeId !== parsedDraft.nodeId) {
+    return { error: jsonResponse({ error: "cross-node draft reference is not allowed" }, 400) }
+  }
+  if (parsedDraft) {
+    if (!parsedMbx) targetNode = params.nodeById.get(parsedDraft.nodeId) || params.primaryNode
+    rawDraftId = parsedDraft.rawId
+  }
+
+  const uid = resolveAuthorizedActAsEmail(params.session.email, targetNode.id, params.identityMap)
+  if (uid === null) {
+    return { error: jsonResponse({ error: "cross-node identity conflict" }, 403) }
+  }
+  return { targetNode, rawMailboxId, rawDraftId, kind: rawKind, uid }
+}
+
 const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
@@ -857,48 +959,50 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   if (pathname === "/api/gateway/presign-send" && method === "POST") {
     const reqBody = (await request.json()) as {
       mailboxId?: string
-      kind?: "send" | "draft" | "draft_update" | "schedule_send"
+      kind?: string
       draftId?: string
     }
-    let targetNode = primaryNode
-    let rawMailboxId = reqBody.mailboxId || ""
-    let rawDraftId = reqBody.draftId || ""
+    const resolved = await resolvePresignSendTarget({
+      mailboxId: reqBody.mailboxId,
+      kind: reqBody.kind,
+      draftId: reqBody.draftId,
+      primaryNode,
+      nodeById,
+      knownNodeIds,
+      session,
+      identityMap,
+    })
+    if ("error" in resolved) return resolved.error
+    const { targetNode, rawMailboxId, rawDraftId, kind, uid } = resolved
 
-    const parsedMbx = parseCompositeId(rawMailboxId, knownNodeIds)
-    if (parsedMbx) {
-      targetNode = nodeById.get(parsedMbx.nodeId) || primaryNode
-      rawMailboxId = parsedMbx.rawId
-    } else if (rawMailboxId === "all" || !rawMailboxId) {
-      rawMailboxId = await resolveDefaultPrimaryMailboxId({
-        primaryNode,
-        session,
-        identityMap,
+    if (sharesRootDomain(request.url, targetNode.originUrl)) {
+      const signedUrl = await signPresignedSendURL({
+        originUrl: targetNode.originUrl,
+        presignSecret: targetNode.presignSecret,
+        rawMailboxId,
+        kind,
+        draftId: rawDraftId,
+        uid,
+        ttlSeconds: 90,
+      })
+      return jsonResponse({
+        url: signedUrl,
+        mode: "direct",
+        nodeId: targetNode.id,
+        nodeName: targetNode.name,
+        payloadMailboxId: rawMailboxId,
+        ...(rawDraftId ? { payloadDraftId: rawDraftId } : {}),
       })
     }
-    const parsedDraft = parseCompositeId(rawDraftId, knownNodeIds)
-    if (parsedMbx && parsedDraft && parsedMbx.nodeId !== parsedDraft.nodeId) {
-      return jsonResponse({ error: "cross-node draft reference is not allowed" }, 400)
-    }
-    if (parsedDraft) {
-      if (!parsedMbx) targetNode = nodeById.get(parsedDraft.nodeId) || primaryNode
-      rawDraftId = parsedDraft.rawId
-    }
 
-    const uid = resolveAuthorizedActAsEmail(session.email, targetNode.id, identityMap)
-    if (uid === null) {
-      return jsonResponse({ error: "cross-node identity conflict" }, 403)
-    }
-    const signedUrl = await signPresignedSendURL({
-      originUrl: targetNode.originUrl,
-      presignSecret: targetNode.presignSecret,
-      rawMailboxId,
-      kind: reqBody.kind || "send",
-      draftId: rawDraftId,
-      uid,
-      ttlSeconds: 90,
-    })
+    const streamQs = new URLSearchParams()
+    streamQs.set("mailboxId", encodeCompositeId(targetNode.id, rawMailboxId))
+    streamQs.set("kind", kind)
+    if (rawDraftId) streamQs.set("draftId", encodeCompositeId(targetNode.id, rawDraftId))
+    const streamUrl = `/api/gateway/stream-send?${streamQs.toString()}`
     return jsonResponse({
-      url: signedUrl,
+      url: streamUrl,
+      mode: "stream",
       nodeId: targetNode.id,
       nodeName: targetNode.name,
       payloadMailboxId: rawMailboxId,
@@ -906,7 +1010,59 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     })
   }
 
-  // 5. Attachment download -> 302 presigned direct-to-origin link (no edge buffering!)
+  // Same-origin streaming upload proxy (bypasses EdgeOne 1 MB buffered-body OverSize limit & keeps cross-domain nodes hidden/CORS-free)
+  if (pathname === "/api/gateway/stream-send" && method === "POST") {
+    const resolved = await resolvePresignSendTarget({
+      mailboxId: url.searchParams.get("mailboxId") || "",
+      kind: url.searchParams.get("kind") || "send",
+      draftId: url.searchParams.get("draftId") || "",
+      primaryNode,
+      nodeById,
+      knownNodeIds,
+      session,
+      identityMap,
+    })
+    if ("error" in resolved) return resolved.error
+    const { targetNode, rawMailboxId, rawDraftId, kind, uid } = resolved
+
+    const signedUrl = await signPresignedSendURL({
+      originUrl: targetNode.originUrl,
+      presignSecret: targetNode.presignSecret,
+      rawMailboxId,
+      kind,
+      draftId: rawDraftId,
+      uid,
+      ttlSeconds: 120,
+    })
+    const upstreamHeaders: Record<string, string> = {
+      "Content-Type": request.headers.get("Content-Type") || "application/json",
+    }
+    const contentLength = request.headers.get("Content-Length")
+    if (contentLength) upstreamHeaders["Content-Length"] = contentLength
+    const idempotencyKey = request.headers.get("Idempotency-Key")
+    if (idempotencyKey) upstreamHeaders["Idempotency-Key"] = idempotencyKey
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 55_000)
+    try {
+      const init: RequestInit & { duplex?: "half" } = {
+        method: "POST",
+        headers: upstreamHeaders,
+        body: request.body,
+        duplex: "half",
+        signal: controller.signal,
+      }
+      const upstreamRes = await fetch(signedUrl, init)
+      return await passthroughNodeJson(upstreamRes, targetNode, true)
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === "AbortError"
+      return jsonResponse({ error: "upstream stream upload failed" }, isTimeout ? 504 : 502)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  // 5. Attachment download -> stream same-origin for inline previews or cross-root-domain nodes; 302 direct download for same-root-domain nodes
   if (
     method === "GET" &&
     (pathname.startsWith("/api/mail/attachments/") || pathname.startsWith("/api/admin/attachments/"))
@@ -931,6 +1087,37 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       adminFlag: isAdmin ? "1" : "0",
       ttlSeconds: 90,
     })
+    const streamRequested =
+      url.searchParams.get("inline") === "1" || url.searchParams.get("proxy") === "1"
+    const sameRoot = sharesRootDomain(request.url, targetNode.originUrl)
+    if (streamRequested || !sameRoot) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 30_000)
+      try {
+        const upstreamRes = await fetch(signedUrl, {
+          method: "GET",
+          signal: controller.signal,
+        })
+        const headers: Record<string, string> = {
+          "Content-Type": upstreamRes.headers.get("Content-Type") || "application/octet-stream",
+          "Cache-Control": "no-store",
+          ...SECURITY_HEADERS,
+        }
+        const contentLength = upstreamRes.headers.get("Content-Length")
+        if (contentLength) headers["Content-Length"] = contentLength
+        const contentDisposition = upstreamRes.headers.get("Content-Disposition")
+        if (contentDisposition) headers["Content-Disposition"] = contentDisposition
+        return new Response(upstreamRes.body, {
+          status: upstreamRes.status,
+          headers,
+        })
+      } catch (err) {
+        const isTimeout = err instanceof Error && err.name === "AbortError"
+        return jsonResponse({ error: "upstream attachment fetch failed" }, isTimeout ? 504 : 502)
+      } finally {
+        clearTimeout(timer)
+      }
+    }
     return new Response(null, {
       status: 302,
       headers: {

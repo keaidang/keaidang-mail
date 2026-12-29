@@ -132,6 +132,7 @@ async function sendViaGatewayOrPresigned<T>(
   if (IS_EDGE_GATEWAY && byteLength >= EDGE_DIRECT_UPLOAD_THRESHOLD_BYTES) {
     const ticket = await request<{
       url: string
+      mode?: "direct" | "stream"
       nodeId?: string
       nodeName?: string
       payloadMailboxId?: string
@@ -151,7 +152,7 @@ async function sendViaGatewayOrPresigned<T>(
     }
     const result = await request<T>(ticket.url, {
       method: "POST",
-      credentials: "omit",
+      credentials: ticket.url.startsWith("/") ? "include" : "omit",
       body: JSON.stringify(directPayload),
       timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
     })

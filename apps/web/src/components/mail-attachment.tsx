@@ -40,7 +40,8 @@ export function MailAttachment({
     setError("")
     void (async () => {
       try {
-        const response = await fetch(href, {
+        const previewHref = `${href}${href.includes("?") ? "&" : "?"}inline=1`
+        const response = await fetch(previewHref, {
           credentials: "same-origin",
           signal: controller.signal,
         })

@@ -8078,7 +8078,7 @@ async function attachmentFilesFromMessage(message: MailMessage) {
   if (!message.attachments?.length) return []
   return Promise.all(
     message.attachments.map(async (attachment) => {
-      const response = await fetch(`/api/mail/attachments/${attachment.id}`, {
+      const response = await fetch(`/api/mail/attachments/${attachment.id}?inline=1`, {
         credentials: "include",
       })
       const blob = await response.blob()
