@@ -209,9 +209,7 @@ function refineSignatureTrust(
   keys: PGPLookupEntry[]
 ): PGPSignatureStatus {
   if (rawStatus !== "valid_verified" || !signerFingerprint) return rawStatus
-  const matched = keys.find(
-    (k) => k.fingerprint.toUpperCase() === signerFingerprint.toUpperCase()
-  )
+  const matched = keys.find((k) => k.fingerprint.toUpperCase() === signerFingerprint.toUpperCase())
   if (matched && matched.trustStatus === "verified") return "valid_verified"
   return "valid_unverified"
 }

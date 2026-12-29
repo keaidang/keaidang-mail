@@ -127,9 +127,44 @@ func migrateExternalSchemaV13(ctx context.Context, conn *sql.Conn, driver string
 			return err
 		}
 	}
+	schemaNameSQL := "current_schema()"
+	if driver == databaseDriverMySQL {
+		schemaNameSQL = "DATABASE()"
+	}
+	tableExists := func(table string) (bool, error) {
+		var n int
+		if err := rowQueryer.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=`+schemaNameSQL+` AND table_name=?`, table).Scan(&n); err != nil {
+			return false, err
+		}
+		return n > 0, nil
+	}
 	for _, stmt := range pgpSchema() {
-		if driver == databaseDriverMySQL && strings.HasPrefix(stmt, "CREATE TABLE ") {
-			stmt = postgresTableToMySQL(stmt)
+		fields := strings.Fields(stmt)
+		if len(fields) >= 3 && fields[0] == "CREATE" && fields[1] == "TABLE" {
+			exists, err := tableExists(fields[2])
+			if err != nil {
+				return err
+			}
+			if exists {
+				continue
+			}
+			if driver == databaseDriverMySQL {
+				stmt = postgresTableToMySQL(stmt)
+			}
+		} else if len(fields) >= 5 && fields[0] == "CREATE" && fields[1] == "INDEX" {
+			idxName := fields[2]
+			tblName := strings.Split(fields[4], "(")[0]
+			if driver == databaseDriverPostgres {
+				stmt = strings.Replace(stmt, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
+			} else {
+				var n int
+				if err := rowQueryer.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?`, tblName, idxName).Scan(&n); err != nil {
+					return err
+				}
+				if n > 0 {
+					continue
+				}
+			}
 		}
 		if _, err := executor.ExecContext(ctx, stmt); err != nil {
 			return err

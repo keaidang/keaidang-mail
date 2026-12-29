@@ -30,12 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import {
-  api,
-  type MailMessage,
-  type PGPLookupEntry,
-  type PGPUserKey,
-} from "@/lib/api"
+import { api, type MailMessage, type PGPLookupEntry, type PGPUserKey } from "@/lib/api"
 import { uiMessage, uiText, useUiLanguage, type Language } from "@/lib/language"
 import {
   decryptIncomingRawMail,
@@ -135,8 +130,11 @@ export function PGPComposeControls({
   }, [lookup.data?.items, normalizedRecipients, senderKey, onResolvedKeysChange])
 
   const isEncryptedMode = mode === "mime_encrypted" || mode === "inline_encrypted"
-  const senderUnlocked = senderKey ? unlocked.includes(senderKey.fingerprint.toUpperCase()) : false
-  const needUnlock = (mode === "mime_signed" || mode === "inline_signed" || sign) && !senderUnlocked
+  const senderUnlocked = senderKey
+    ? unlocked.includes(senderKey.fingerprint.toUpperCase())
+    : false
+  const needUnlock =
+    (mode === "mime_signed" || mode === "inline_signed" || sign) && !senderUnlocked
 
   async function submitUnlock(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -197,7 +195,10 @@ export function PGPComposeControls({
                     checked={protectSubject}
                     onCheckedChange={(v) => onProtectSubjectChange(v === true)}
                   />
-                  <Label htmlFor="pgp-protect-subject" className="cursor-pointer text-xs font-normal">
+                  <Label
+                    htmlFor="pgp-protect-subject"
+                    className="cursor-pointer text-xs font-normal"
+                  >
                     {uiText("保护主题")}
                   </Label>
                 </div>
@@ -364,7 +365,8 @@ export function PGPMessageReader({
       } catch {
         if (!cancelled) {
           setResult({
-            isEncrypted: message.pgpType === "encrypted" || message.pgpType === "inline_encrypted",
+            isEncrypted:
+              message.pgpType === "encrypted" || message.pgpType === "inline_encrypted",
             isSigned: false,
             bodyText: "",
             bodyHtml: "",
@@ -491,7 +493,10 @@ export function PGPMessageReader({
             />
           ))}
           <Button type="button" variant="ghost" size="sm" asChild>
-            <a href={`/api/mail/messages/${encodeURIComponent(message.id)}/raw`} download="message.eml">
+            <a
+              href={`/api/mail/messages/${encodeURIComponent(message.id)}/raw`}
+              download="message.eml"
+            >
               <Download className="h-3.5 w-3.5" />
               {uiText("原始密文 (.eml)")}
             </a>

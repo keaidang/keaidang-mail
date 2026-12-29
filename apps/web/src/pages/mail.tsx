@@ -1546,8 +1546,7 @@ export function MailPage() {
   }
   function openReply(message: MailMessage) {
     if (!canSendSelectedMailbox) return
-    const isEncrypted =
-      message.pgpType === "encrypted" || message.pgpType === "inline_encrypted"
+    const isEncrypted = message.pgpType === "encrypted" || message.pgpType === "inline_encrypted"
     openCompose({
       key: `reply-${message.id}-${Date.now()}`,
       mailboxId: message.mailboxId,
@@ -6222,7 +6221,9 @@ function ComposeDialog({
         const pubKeys = Array.from(
           new Set([
             senderKey.publicKeyArmored,
-            ...recipients.map((r) => pgpResolved.recipientKeys[r]?.publicKeyArmored).filter(Boolean),
+            ...recipients
+              .map((r) => pgpResolved.recipientKeys[r]?.publicKeyArmored)
+              .filter(Boolean),
           ])
         ) as string[]
         const encrypted = await encryptOutgoingMail({

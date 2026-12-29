@@ -187,9 +187,11 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   const deleteUserKeyMutation = useMutation({
     mutationFn: async (target: { id: string; mailboxAddress: string; fingerprint: string }) => {
       await api.deletePGPUserKey(target.id)
-      await deleteLocalEncryptedPrivateKey(user.id, target.mailboxAddress, target.fingerprint).catch(
-        () => undefined
-      )
+      await deleteLocalEncryptedPrivateKey(
+        user.id,
+        target.mailboxAddress,
+        target.fingerprint
+      ).catch(() => undefined)
       await lockPGPKey(target.fingerprint)
     },
     onSuccess: () => {
@@ -425,7 +427,8 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                     const isUnlocked = unlocked.includes(item.fingerprint.toUpperCase())
                     const hasLocal = localFps.has(item.fingerprint.toUpperCase())
                     const isExpired =
-                      item.expiresAt !== undefined && new Date(item.expiresAt).getTime() < Date.now()
+                      item.expiresAt !== undefined &&
+                      new Date(item.expiresAt).getTime() < Date.now()
                     return (
                       <div key={item.id} className="space-y-2 rounded-md border bg-muted/20 p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1021,8 +1024,7 @@ function GenerateKeyDialog({
         keyId: pair.keyId,
         algorithm: pair.algorithm,
         publicKeyArmored: pair.publicKeyArmored,
-        encryptedPrivateKeyArmored:
-          storageMode === "cloud" ? pair.encryptedPrivateKeyArmored : "",
+        encryptedPrivateKeyArmored: storageMode === "cloud" ? pair.encryptedPrivateKeyArmored : "",
         isDefault: true,
         expiresAt: pair.expiresAt || undefined,
       })
@@ -1122,7 +1124,9 @@ function GenerateKeyDialog({
                 <div
                   key={i}
                   className={
-                    i < strength ? "h-1.5 flex-1 rounded bg-foreground" : "h-1.5 flex-1 rounded bg-muted"
+                    i < strength
+                      ? "h-1.5 flex-1 rounded bg-foreground"
+                      : "h-1.5 flex-1 rounded bg-muted"
                   }
                 />
               ))}

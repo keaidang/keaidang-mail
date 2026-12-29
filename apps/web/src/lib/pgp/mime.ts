@@ -510,7 +510,10 @@ export function parseRawMIME(rawBytes: Uint8Array): ParsedRawMIME {
       result.signedPartBytes = parts[0]
       const sigPart = splitHeadersAndBody(parts[1])
       const sigText = decoder.decode(
-        decodeTransferEncoding(sigPart.body, getHeader(sigPart.headers, "content-transfer-encoding"))
+        decodeTransferEncoding(
+          sigPart.body,
+          getHeader(sigPart.headers, "content-transfer-encoding")
+        )
       )
       if (sigText.includes("-----BEGIN PGP SIGNATURE-----")) {
         result.detachedSignatureArmor = sigText.trim()
