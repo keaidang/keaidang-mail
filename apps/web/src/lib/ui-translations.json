@@ -6302,5 +6302,13 @@
   "转为仅本地": {
     "zh-TW": "轉為僅本機",
     "en": "Move to local only"
+  },
+  "导入失败": {
+    "zh-TW": "匯入失敗",
+    "en": "Import failed"
+  },
+  "复制失败": {
+    "zh-TW": "複製失敗",
+    "en": "Copy failed"
   }
 }

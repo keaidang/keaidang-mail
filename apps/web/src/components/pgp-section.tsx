@@ -899,7 +899,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                 className="font-mono text-xs"
                 value={revokeCertText}
                 onChange={(e) => setRevokeCertText(e.target.value)}
-                placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----"
+                placeholder={"-----BEGIN PGP PUBLIC KEY BLOCK-----"}
               />
             </div>
             <DialogFooter>
@@ -1242,7 +1242,7 @@ function ImportUserKeyDialog({
               className="font-mono text-xs"
               value={armored}
               onChange={(e) => setArmored(e.target.value)}
-              placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----"
+              placeholder={"-----BEGIN PGP PUBLIC KEY BLOCK-----"}
               required
             />
           </div>
@@ -1369,7 +1369,7 @@ function ImportContactKeyDialog({
               className="font-mono text-xs"
               value={armored}
               onChange={(e) => setArmored(e.target.value)}
-              placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----"
+              placeholder={"-----BEGIN PGP PUBLIC KEY BLOCK-----"}
               required
             />
           </div>
