@@ -192,6 +192,9 @@ func (a *App) configureSQLite(ctx context.Context) error {
 	pragmas := []string{
 		"PRAGMA foreign_keys = ON",
 		"PRAGMA journal_mode = WAL",
+		"PRAGMA synchronous = NORMAL",
+		"PRAGMA temp_store = MEMORY",
+		"PRAGMA cache_size = -8000",
 		"PRAGMA busy_timeout = 5000",
 	}
 	for _, q := range pragmas {
@@ -383,6 +386,7 @@ func (a *App) migrate(ctx context.Context) error {
 			updated_at TEXT NOT NULL,
 			UNIQUE(domain_id, local_part)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_mailboxes_user_status ON mailboxes(user_id, status, address)`,
 		`CREATE TABLE IF NOT EXISTS mailbox_shares (
 			id TEXT PRIMARY KEY,
 			mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
@@ -524,6 +528,8 @@ func (a *App) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_folder_received_id ON messages(mailbox_id, folder_id, received_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_received_id ON messages(received_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_received_id ON messages(mailbox_id, received_at DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread ON messages(mailbox_id, thread_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_is_read ON messages(mailbox_id, is_read, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_folder_read ON messages(folder_id, is_read)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_starred_received_id ON messages(mailbox_id, received_at DESC, id DESC) WHERE is_starred=1`,
 		`DROP INDEX IF EXISTS idx_messages_mailbox_folder_received`,
@@ -574,6 +580,7 @@ func (a *App) migrate(ctx context.Context) error {
 			lease_until TEXT
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_send_queue_due ON send_queue(status, next_attempt_at, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_send_queue_mailbox_created_id ON send_queue(mailbox_id, created_at DESC, id DESC)`,
 		`CREATE TABLE IF NOT EXISTS send_audit_events (
 			id TEXT PRIMARY KEY,
 			queue_id TEXT NOT NULL DEFAULT '',
@@ -660,6 +667,7 @@ func (a *App) migrate(ctx context.Context) error {
 			sent_at TEXT
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_scheduled_sends_due ON scheduled_sends(status, send_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_scheduled_sends_user_mailbox_status ON scheduled_sends(user_id, mailbox_id, status, send_at)`,
 		`CREATE TABLE IF NOT EXISTS smtp_send_events (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1634,6 +1642,8 @@ func messageIndexes() []string {
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_folder_received_id ON messages(mailbox_id, folder_id, received_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_received_id ON messages(received_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_received_id ON messages(mailbox_id, received_at DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread ON messages(mailbox_id, thread_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_is_read ON messages(mailbox_id, is_read, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_folder_read ON messages(folder_id, is_read)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_starred_received_id ON messages(mailbox_id, received_at DESC, id DESC) WHERE is_starred=1`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_message_id ON messages(mailbox_id, message_id) WHERE message_id<>''`,

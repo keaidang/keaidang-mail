@@ -22,6 +22,8 @@ const (
 	gatewayVerifiedContextKey contextKey = "gateway_verified"
 )
 
+var errGatewayRoleMismatch = errors.New("gateway role mismatch")
+
 const (
 	gatewaySignatureWindow    = 120 * time.Second
 	gatewayNonceTTL           = 5 * time.Minute
@@ -165,6 +167,10 @@ func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 				actAsName := strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As-Name"))
 				user, err := a.resolveGatewayUser(ctx, actAs, actAsName, actAsRole, ensure)
 				if err != nil {
+					if errors.Is(err, errGatewayRoleMismatch) {
+						respondError(w, http.StatusForbidden, err.Error())
+						return
+					}
 					if errors.Is(err, errNotFound) {
 						respondError(w, http.StatusUnauthorized, "gateway user not found")
 						return
@@ -221,6 +227,9 @@ func (a *App) resolveGatewayUser(ctx context.Context, email, displayName, role s
 	if err == nil {
 		if u.Disabled {
 			return nil, errors.New("account disabled")
+		}
+		if role != "" && role != "admin" && u.Role == "admin" {
+			return nil, errGatewayRoleMismatch
 		}
 		return u, nil
 	}

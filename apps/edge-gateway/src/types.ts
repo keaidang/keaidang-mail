@@ -130,12 +130,54 @@ export function loadUserIdentityMap(env: EdgeEnv): UserIdentityMap {
   return {}
 }
 
+export function getClaimingPrimaryEmail(
+  targetEmail: string,
+  nodeId: string,
+  identityMap: UserIdentityMap
+): string | null {
+  const normalizedTarget = targetEmail.trim().toLowerCase()
+  for (const [primaryEmail, nodeMap] of Object.entries(identityMap)) {
+    const mapped = nodeMap?.[nodeId]?.trim().toLowerCase()
+    if (mapped && mapped === normalizedTarget) {
+      return primaryEmail.trim().toLowerCase()
+    }
+  }
+  return null
+}
+
+export function resolveAuthorizedActAsEmail(
+  sessionEmail: string,
+  nodeId: string,
+  identityMap: UserIdentityMap
+): string | null {
+  const normalized = sessionEmail.trim().toLowerCase()
+  const mapped = identityMap[normalized]?.[nodeId]?.trim().toLowerCase()
+  if (mapped) return mapped
+  const claimer = getClaimingPrimaryEmail(normalized, nodeId, identityMap)
+  if (claimer && claimer !== normalized) {
+    return null
+  }
+  return normalized
+}
+
 export function resolveActAsEmail(
   sessionEmail: string,
   nodeId: string,
   identityMap: UserIdentityMap
 ): string {
-  const normalized = sessionEmail.trim().toLowerCase()
-  const mapped = identityMap[normalized]?.[nodeId]
-  return (mapped || normalized).trim().toLowerCase()
+  return resolveAuthorizedActAsEmail(sessionEmail, nodeId, identityMap) ?? sessionEmail.trim().toLowerCase()
+}
+
+export function getAllMappedTargetEmails(identityMap: UserIdentityMap): Set<string> {
+  const targets = new Set<string>()
+  for (const [primaryEmail, nodeMap] of Object.entries(identityMap)) {
+    const normPrimary = primaryEmail.trim().toLowerCase()
+    for (const mappedRaw of Object.values(nodeMap || {})) {
+      const mapped = String(mappedRaw || "").trim().toLowerCase()
+      if (mapped && mapped !== normPrimary) {
+        targets.add(mapped)
+      }
+    }
+  }
+  return targets
 }

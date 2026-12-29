@@ -16,10 +16,12 @@ import {
   signPresignedSendURL,
 } from "./signer.ts"
 import {
+  getAllMappedTargetEmails,
   getKV,
   loadNodesFromEnv,
   loadUserIdentityMap,
   resolveActAsEmail,
+  resolveAuthorizedActAsEmail,
   type EdgeContext,
   type EdgeEnv,
   type EdgeSession,
@@ -38,11 +40,43 @@ let cachedDomainMap: { expiresAt: number; map: Record<string, string> } = {
   expiresAt: 0,
   map: {},
 }
+let inFlightDomainIndex: Promise<Record<string, string>> | null = null
 
 const cachedUserMailboxes = new Map<
   string,
   { expiresAt: number; targets: Array<{ nodeId: string; rawMailboxId: string }> }
 >()
+const inFlightUserMailboxes = new Map<
+  string,
+  Promise<{ targets: Array<{ node: NodeConfig; rawMailboxId: string }>; degraded: string[] }>
+>()
+const cachedPrimaryMailboxId = new Map<string, { expiresAt: number; rawId: string }>()
+const nodeNativeAllSupport = new Map<string, { supported: boolean; expiresAt: number }>()
+
+const NATIVE_ALL_SUPPORT_TTL_MS = 5 * 60_000
+
+function canTryNativeAll(nodeId: string): boolean {
+  const entry = nodeNativeAllSupport.get(nodeId)
+  if (!entry || Date.now() >= entry.expiresAt) return true
+  return entry.supported
+}
+
+function recordNativeAllSupport(nodeId: string, supported: boolean): void {
+  nodeNativeAllSupport.set(nodeId, { supported, expiresAt: Date.now() + NATIVE_ALL_SUPPORT_TTL_MS })
+}
+
+function clearMailboxCaches(): void {
+  cachedUserMailboxes.clear()
+  inFlightUserMailboxes.clear()
+  cachedPrimaryMailboxId.clear()
+}
+
+export function resetGatewayCachesForTest(): void {
+  cachedDomainMap = { expiresAt: 0, map: {} }
+  inFlightDomainIndex = null
+  nodeNativeAllSupport.clear()
+  clearMailboxCaches()
+}
 
 async function runWithConcurrency<T, R>(
   items: T[],
@@ -94,45 +128,57 @@ async function listActiveUserMailboxes(params: {
     }
   }
 
-  const degraded: string[] = []
-  const targets: Array<{ node: NodeConfig; rawMailboxId: string }> = []
-  await Promise.all(
-    params.nodes.map(async (node) => {
-      try {
-        const res = await fetchNode({
-          node,
-          method: "GET",
-          path: "/api/mail/mailboxes",
-          session: params.session,
-          identityMap: params.identityMap,
-          ensureUser: false,
-        })
-        if (res.status === 401 || res.status === 404) return
-        if (!res.ok) {
-          degraded.push(node.id)
-          return
-        }
-        const data = (await res.json()) as {
-          items?: Array<{ id?: string; status?: string }>
-        }
-        for (const mbx of data.items || []) {
-          if (mbx.id && mbx.status !== "disabled" && targets.length < MAX_UNIFIED_MAILBOXES) {
-            targets.push({ node, rawMailboxId: mbx.id })
-          }
-        }
-      } catch {
-        degraded.push(node.id)
-      }
-    })
-  )
+  const inflight = inFlightUserMailboxes.get(cacheKey)
+  if (inflight) return inflight
 
-  if (degraded.length === 0 && targets.length > 0) {
-    cachedUserMailboxes.set(cacheKey, {
-      expiresAt: Date.now() + 15_000,
-      targets: targets.map((t) => ({ nodeId: t.node.id, rawMailboxId: t.rawMailboxId })),
-    })
+  const promise = (async () => {
+    const degraded: string[] = []
+    const targets: Array<{ node: NodeConfig; rawMailboxId: string }> = []
+    await Promise.all(
+      params.nodes.map(async (node) => {
+        try {
+          const res = await fetchNode({
+            node,
+            method: "GET",
+            path: "/api/mail/mailboxes",
+            session: params.session,
+            identityMap: params.identityMap,
+            ensureUser: false,
+          })
+          if (res.status === 401 || res.status === 403 || res.status === 404) return
+          if (!res.ok) {
+            degraded.push(node.id)
+            return
+          }
+          const data = (await res.json()) as {
+            items?: Array<{ id?: string; status?: string }>
+          }
+          for (const mbx of data.items || []) {
+            if (mbx.id && mbx.status !== "disabled" && targets.length < MAX_UNIFIED_MAILBOXES) {
+              targets.push({ node, rawMailboxId: mbx.id })
+            }
+          }
+        } catch {
+          degraded.push(node.id)
+        }
+      })
+    )
+
+    if (degraded.length === 0 && targets.length > 0) {
+      cachedUserMailboxes.set(cacheKey, {
+        expiresAt: Date.now() + 15_000,
+        targets: targets.map((t) => ({ nodeId: t.node.id, rawMailboxId: t.rawMailboxId })),
+      })
+    }
+    return { targets, degraded }
+  })()
+
+  inFlightUserMailboxes.set(cacheKey, promise)
+  try {
+    return await promise
+  } finally {
+    inFlightUserMailboxes.delete(cacheKey)
   }
-  return { targets, degraded }
 }
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -183,6 +229,11 @@ async function resolveDefaultPrimaryMailboxId(params: {
   session: EdgeSession
   identityMap: UserIdentityMap
 }): Promise<string> {
+  const cacheKey = `${params.primaryNode.id}|${params.session.email.toLowerCase()}`
+  const cached = cachedPrimaryMailboxId.get(cacheKey)
+  if (cached && Date.now() < cached.expiresAt && cached.rawId) {
+    return cached.rawId
+  }
   const mbxRes = await fetchNode({
     node: params.primaryNode,
     method: "GET",
@@ -203,7 +254,68 @@ async function resolveDefaultPrimaryMailboxId(params: {
     params.identityMap
   )
   const exact = items.find((m) => (m.address || "").trim().toLowerCase() === preferredEmail)
-  return (exact?.id || items[0]?.id || "").trim()
+  const chosen = (exact?.id || items[0]?.id || "").trim()
+  if (chosen) {
+    cachedPrimaryMailboxId.set(cacheKey, { expiresAt: Date.now() + 60_000, rawId: chosen })
+  }
+  return chosen
+}
+
+interface PrimaryUserMeta {
+  id: string
+  email: string
+  displayName: string
+  role: string
+  disabled: boolean
+}
+
+async function lookupPrimaryUserById(params: {
+  primaryNode: NodeConfig
+  primaryUserId: string
+  session: EdgeSession
+  identityMap: UserIdentityMap
+}): Promise<PrimaryUserMeta | null> {
+  const usersRes = await fetchNode({
+    node: params.primaryNode,
+    method: "GET",
+    path: "/api/admin/users",
+    rawQuery: "limit=200",
+    session: params.session,
+    identityMap: params.identityMap,
+  })
+  if (!usersRes.ok) return null
+  const usersData = (await usersRes.json()) as { items?: Array<PrimaryUserMeta> }
+  return usersData.items?.find((u) => u.id === params.primaryUserId) || null
+}
+
+async function resolveSecondaryNodeUserId(params: {
+  primaryNode: NodeConfig
+  targetNode: NodeConfig
+  primaryUserId: string
+  session: EdgeSession
+  identityMap: UserIdentityMap
+}): Promise<string | null> {
+  if (params.targetNode.id === params.primaryNode.id || !params.primaryUserId) return null
+  const owner = await lookupPrimaryUserById(params)
+  if (!owner) return null
+  const targetEmail = resolveActAsEmail(owner.email, params.targetNode.id, params.identityMap)
+  const syncRes = await fetchNode({
+    node: params.targetNode,
+    method: "POST",
+    path: "/api/internal/users/sync",
+    bodyBytes: encoder.encode(
+      JSON.stringify({
+        email: targetEmail,
+        displayName: owner.displayName,
+        role: owner.role,
+        disabled: owner.disabled,
+      })
+    ),
+    identityMap: params.identityMap,
+  })
+  if (!syncRes.ok) return null
+  const synced = (await syncRes.json()) as { user?: { id?: string } }
+  return synced.user?.id || null
 }
 
 function getClientIP(request: Request): string {
@@ -242,9 +354,18 @@ async function fetchNode(params: {
   const method = params.method.toUpperCase()
   const rawQuery = params.rawQuery || ""
   const bodyBytes = params.bodyBytes || new Uint8Array(0)
-  const actAs = params.session
-    ? resolveActAsEmail(params.session.email, params.node.id, params.identityMap)
-    : ""
+  let actAs = ""
+  if (params.session) {
+    const authorized = resolveAuthorizedActAsEmail(
+      params.session.email,
+      params.node.id,
+      params.identityMap
+    )
+    if (authorized === null) {
+      return jsonResponse({ error: "cross-node identity conflict" }, 403)
+    }
+    actAs = authorized
+  }
   const url = `${params.node.originUrl}${params.path}${rawQuery ? `?${rawQuery}` : ""}`
   const isIdempotent = method === "GET" || method === "HEAD"
   const maxAttempts = isIdempotent && params.retryable !== false ? 2 : 1
@@ -338,28 +459,37 @@ async function loadDomainIndex(
     }
   }
 
-  const map: Record<string, string> = {}
-  const settled = await Promise.allSettled(
-    nodes
-      .filter((n) => n.enabled)
-      .map(async (node) => {
-        const res = await fetchNode({
-          node,
-          method: "GET",
-          path: "/api/admin/domains",
-          session,
-          identityMap,
+  if (inFlightDomainIndex && !forceRefresh) return inFlightDomainIndex
+
+  const promise = (async () => {
+    const map: Record<string, string> = {}
+    await Promise.allSettled(
+      nodes
+        .filter((n) => n.enabled)
+        .map(async (node) => {
+          const res = await fetchNode({
+            node,
+            method: "GET",
+            path: "/api/admin/domains",
+            session,
+            identityMap,
+          })
+          if (!res.ok) return
+          const data = (await res.json()) as { items?: Array<{ name?: string }> }
+          for (const d of data.items || []) {
+            if (d.name) map[d.name.toLowerCase()] = node.id
+          }
         })
-        if (!res.ok) return
-        const data = (await res.json()) as { items?: Array<{ name?: string }> }
-        for (const d of data.items || []) {
-          if (d.name) map[d.name.toLowerCase()] = node.id
-        }
-      })
-  )
-  void settled
-  await updateDomainIndexKV(env, map)
-  return map
+    )
+    await updateDomainIndexKV(env, map)
+    return map
+  })()
+  inFlightDomainIndex = promise
+  try {
+    return await promise
+  } finally {
+    if (inFlightDomainIndex === promise) inFlightDomainIndex = null
+  }
 }
 
 function encodeMergedCursor(cursors: Record<string, string>): string {
@@ -524,7 +654,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       status: res.status,
       headers: {
         "Content-Type": res.headers.get("Content-Type") || "application/json",
-        "Cache-Control": pathname === "/api/favicon.ico" ? "public, max-age=3600" : "no-store",
+        "Cache-Control":
+          pathname === "/api/favicon.ico"
+            ? "public, max-age=3600"
+            : "public, max-age=15, stale-while-revalidate=60",
         ...SECURITY_HEADERS,
       },
     })
@@ -538,6 +671,42 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     pathname === "/api/auth/linuxdo/2fa"
   ) {
     const bodyBytes = await readBodyBytes(request)
+    if (pathname === "/api/auth/register" && bodyBytes.length > 0) {
+      try {
+        const regBody = JSON.parse(new TextDecoder().decode(bodyBytes)) as { email?: string }
+        const regEmail = String(regBody.email || "").trim().toLowerCase()
+        if (regEmail) {
+          const mappedTargets = getAllMappedTargetEmails(identityMap)
+          if (mappedTargets.has(regEmail)) {
+            return jsonResponse({ error: "registration email domain is not allowed" }, 403)
+          }
+          const atIdx = regEmail.lastIndexOf("@")
+          if (atIdx > 0) {
+            const regDomain = regEmail.slice(atIdx + 1)
+            let knownMap = cachedDomainMap.map
+            if (Object.keys(knownMap).length === 0) {
+              const kv = getKV(env)
+              if (kv) {
+                const raw = await kv.get("route:domains:index")
+                if (raw) {
+                  try {
+                    knownMap = JSON.parse(raw) as Record<string, string>
+                  } catch {
+                    knownMap = {}
+                  }
+                }
+              }
+            }
+            const ownerNode = knownMap[regDomain]
+            if (ownerNode && ownerNode !== primaryNode.id) {
+              return jsonResponse({ error: "registration email domain is not allowed" }, 403)
+            }
+          }
+        }
+      } catch {
+        // Let backend validate malformed JSON.
+      }
+    }
     const res = await fetchNode({
       node: primaryNode,
       method,
@@ -703,9 +872,18 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       })
     }
     const parsedDraft = parseCompositeId(rawDraftId, knownNodeIds)
-    if (parsedDraft) rawDraftId = parsedDraft.rawId
+    if (parsedMbx && parsedDraft && parsedMbx.nodeId !== parsedDraft.nodeId) {
+      return jsonResponse({ error: "cross-node draft reference is not allowed" }, 400)
+    }
+    if (parsedDraft) {
+      if (!parsedMbx) targetNode = nodeById.get(parsedDraft.nodeId) || primaryNode
+      rawDraftId = parsedDraft.rawId
+    }
 
-    const uid = resolveActAsEmail(session.email, targetNode.id, identityMap)
+    const uid = resolveAuthorizedActAsEmail(session.email, targetNode.id, identityMap)
+    if (uid === null) {
+      return jsonResponse({ error: "cross-node identity conflict" }, 403)
+    }
     const signedUrl = await signPresignedSendURL({
       originUrl: targetNode.originUrl,
       presignSecret: targetNode.presignSecret,
@@ -718,6 +896,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     return jsonResponse({
       url: signedUrl,
       nodeId: targetNode.id,
+      nodeName: targetNode.name,
       payloadMailboxId: rawMailboxId,
       ...(rawDraftId ? { payloadDraftId: rawDraftId } : {}),
     })
@@ -736,7 +915,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     const parsed = parseCompositeId(rawSegment, knownNodeIds)
     const targetNode = parsed ? nodeById.get(parsed.nodeId) || primaryNode : primaryNode
     const rawAttId = parsed ? parsed.rawId : rawSegment
-    const uid = resolveActAsEmail(session.email, targetNode.id, identityMap)
+    const uid = resolveAuthorizedActAsEmail(session.email, targetNode.id, identityMap)
+    if (uid === null) {
+      return jsonResponse({ error: "cross-node identity conflict" }, 403)
+    }
     const signedUrl = await signPresignedAttachmentURL({
       originUrl: targetNode.originUrl,
       presignSecret: targetNode.presignSecret,
@@ -775,19 +957,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       return passthroughNodeJson(res, targetNode, false)
     }
     if (statsMbx === "all") {
-      const { targets, degraded: listDegraded } = await listActiveUserMailboxes({
-        nodes: activeNodes,
-        session,
-        identityMap,
-      })
-      const degradedSet = new Set<string>(listDegraded)
+      const degradedSet = new Set<string>()
       const totals: Record<string, number> = {
         totalMessages: 0,
         unreadMessages: 0,
-        sentMessages: 0,
-        receivedMessages: 0,
         starredMessages: 0,
-        draftMessages: 0,
         attachmentCount: 0,
         attachmentBytes: 0,
         storageBytes: 0,
@@ -797,60 +971,114 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         string,
         { folder: string; role: string; count: number; unread: number; bytes: number }
       >()
-      const extraBase: Record<string, unknown> = {}
-      await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
-        try {
-          const res = await fetchNode({
-            node,
-            method: "GET",
-            path: "/api/me/stats",
-            rawQuery: `mailboxId=${encodeURIComponent(rawMailboxId)}`,
-            session,
-            identityMap,
-          })
-          if (res.status === 401 || res.status === 404) return
-          if (!res.ok) {
-            degradedSet.add(node.id)
-            return
-          }
-          const d = (await res.json()) as Record<string, unknown>
-          for (const [k, v] of Object.entries(d)) {
-            if (typeof v === "number") {
-              totals[k] = (totals[k] || 0) + v
-            } else if (k === "byFolder" && Array.isArray(v)) {
-              for (const rawEntry of v as Array<Record<string, unknown>>) {
-                const folder = String(rawEntry.folder || "")
-                const role = String(rawEntry.role || "")
-                const key = (role || folder).toLowerCase()
-                if (!key) continue
-                const prev = byFolderMap.get(key)
-                if (!prev) {
-                  byFolderMap.set(key, {
-                    folder,
-                    role,
-                    count: Number(rawEntry.count || 0),
-                    unread: Number(rawEntry.unread || 0),
-                    bytes: Number(rawEntry.bytes || 0),
-                  })
-                } else {
-                  prev.count += Number(rawEntry.count || 0)
-                  prev.unread += Number(rawEntry.unread || 0)
-                  prev.bytes += Number(rawEntry.bytes || 0)
-                }
+      const mergeStatsDoc = (d: Record<string, unknown>) => {
+        for (const [k, v] of Object.entries(d)) {
+          if (k === "quotaUsedPct") continue
+          if (typeof v === "number" && k in totals) {
+            totals[k] += v
+          } else if (k === "byFolder" && Array.isArray(v)) {
+            for (const rawEntry of v as Array<Record<string, unknown>>) {
+              const folder = String(rawEntry.folder || "")
+              const role = String(rawEntry.role || "")
+              const key = (role || folder).toLowerCase()
+              if (!key) continue
+              const prev = byFolderMap.get(key)
+              if (!prev) {
+                byFolderMap.set(key, {
+                  folder,
+                  role,
+                  count: Number(rawEntry.count || 0),
+                  unread: Number(rawEntry.unread || 0),
+                  bytes: Number(rawEntry.bytes || 0),
+                })
+              } else {
+                prev.count += Number(rawEntry.count || 0)
+                prev.unread += Number(rawEntry.unread || 0)
+                prev.bytes += Number(rawEntry.bytes || 0)
               }
-            } else if (!(k in extraBase)) {
-              extraBase[k] = v
             }
           }
-        } catch {
-          degradedSet.add(node.id)
         }
-      })
+      }
+
+      const fallbackNodes: NodeConfig[] = []
+      await Promise.all(
+        activeNodes.map(async (node) => {
+          if (!canTryNativeAll(node.id)) {
+            fallbackNodes.push(node)
+            return
+          }
+          try {
+            const res = await fetchNode({
+              node,
+              method: "GET",
+              path: "/api/me/stats",
+              rawQuery: "mailboxId=all",
+              session,
+              identityMap,
+            })
+            if (res.status === 404) {
+              recordNativeAllSupport(node.id, false)
+              fallbackNodes.push(node)
+              return
+            }
+            if (res.status === 401 || res.status === 403) return
+            if (!res.ok) {
+              degradedSet.add(node.id)
+              return
+            }
+            recordNativeAllSupport(node.id, true)
+            mergeStatsDoc((await res.json()) as Record<string, unknown>)
+          } catch {
+            degradedSet.add(node.id)
+          }
+        })
+      )
+
+      if (fallbackNodes.length > 0) {
+        const { targets, degraded: listDegraded } = await listActiveUserMailboxes({
+          nodes: fallbackNodes,
+          session,
+          identityMap,
+        })
+        for (const d of listDegraded) degradedSet.add(d)
+        await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
+          try {
+            const res = await fetchNode({
+              node,
+              method: "GET",
+              path: "/api/me/stats",
+              rawQuery: `mailboxId=${encodeURIComponent(rawMailboxId)}`,
+              session,
+              identityMap,
+            })
+            if (res.status === 401 || res.status === 403 || res.status === 404) return
+            if (!res.ok) {
+              degradedSet.add(node.id)
+              return
+            }
+            mergeStatsDoc((await res.json()) as Record<string, unknown>)
+          } catch {
+            degradedSet.add(node.id)
+          }
+        })
+      }
+
       const headers: Record<string, string> = {}
-      if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
-      const mergedStats: Record<string, unknown> = { ...extraBase, ...totals }
-      if (byFolderMap.size > 0) mergedStats.byFolder = Array.from(byFolderMap.values())
-      return jsonResponse(mergedStats, 200, headers)
+      if (degradedSet.size > 0) {
+        headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      }
+      const quotaUsedPct =
+        totals.quotaBytes > 0 ? (totals.storageBytes / totals.quotaBytes) * 100 : 0
+      return jsonResponse(
+        {
+          ...totals,
+          quotaUsedPct,
+          byFolder: Array.from(byFolderMap.values()),
+        },
+        200,
+        headers
+      )
     }
   }
 
@@ -858,7 +1086,27 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     const q = new URLSearchParams(url.searchParams)
     const sigMbx = q.get("mailboxId") || ""
     const parsedSigMbx = parseCompositeId(sigMbx, knownNodeIds)
-    if (sigMbx === "all" || (parsedSigMbx && parsedSigMbx.nodeId !== primaryNode.id)) {
+    if (parsedSigMbx && parsedSigMbx.nodeId !== primaryNode.id) {
+      const targetNode = nodeById.get(parsedSigMbx.nodeId)
+      if (targetNode) {
+        const targetRes = await fetchNode({
+          node: targetNode,
+          method: "GET",
+          path: "/api/me/signatures/default",
+          rawQuery: `mailboxId=${encodeURIComponent(parsedSigMbx.rawId)}`,
+          session,
+          identityMap,
+          clientIP,
+        })
+        if (targetRes.ok) {
+          const data = (await targetRes.json()) as { signature?: Record<string, unknown> | null }
+          if (data.signature) {
+            return jsonResponse(prefixIdsDeep(data, targetNode.id, targetNode.name, false), 200)
+          }
+        }
+      }
+      q.delete("mailboxId")
+    } else if (sigMbx === "all") {
       q.delete("mailboxId")
     } else if (parsedSigMbx) {
       q.set("mailboxId", parsedSigMbx.rawId)
@@ -875,17 +1123,79 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     return passthroughNodeJson(res, primaryNode, false)
   }
 
+  // 5c. Cross-node fan-out GET lists for personal mailbox-scoped resources
+  if (
+    method === "GET" &&
+    (pathname === "/api/me/rules" ||
+      pathname === "/api/me/blocked-senders" ||
+      pathname === "/api/me/signatures" ||
+      pathname === "/api/me/mailbox-shares" ||
+      pathname === "/api/me/mailbox-shares/received" ||
+      pathname === "/api/me/mailbox-push-requests")
+  ) {
+    const mbxFilter = url.searchParams.get("mailboxId") || ""
+    const parsedMbxFilter = parseCompositeId(mbxFilter, knownNodeIds)
+    if (parsedMbxFilter) {
+      const targetNode = nodeById.get(parsedMbxFilter.nodeId) || primaryNode
+      const q = new URLSearchParams(url.searchParams)
+      q.set("mailboxId", parsedMbxFilter.rawId)
+      const res = await fetchNode({
+        node: targetNode,
+        method: "GET",
+        path: pathname,
+        rawQuery: q.toString(),
+        session,
+        identityMap,
+        clientIP,
+      })
+      return passthroughNodeJson(res, targetNode, true)
+    }
+    const degraded: string[] = []
+    const merged: Array<Record<string, unknown>> = []
+    await Promise.all(
+      activeNodes.map(async (node) => {
+        try {
+          const res = await fetchNode({
+            node,
+            method: "GET",
+            path: pathname,
+            rawQuery: url.search.slice(1),
+            session,
+            identityMap,
+          })
+          if (res.status === 401 || res.status === 403 || res.status === 404) return
+          if (!res.ok) {
+            degraded.push(node.id)
+            return
+          }
+          const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
+          merged.push(...prefixIdsDeep(data.items || [], node.id, node.name, true))
+        } catch {
+          degraded.push(node.id)
+        }
+      })
+    )
+    merged.sort((a, b) => itemTimestamp(b) - itemTimestamp(a))
+    const headers: Record<string, string> = {}
+    if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    return jsonResponse({ items: merged }, 200, headers)
+  }
+
   // 6. Primary Identity Node authoritative endpoints (multi-user, optional 2FA, RBAC, profile, settings)
-  const meHasCompositeTarget =
-    ((pathname.startsWith("/api/me/mailbox-shares") ||
-      pathname.startsWith("/api/me/mailboxes/") ||
-      pathname.startsWith("/api/me/mailbox-push-requests")) &&
-      (Boolean(extractCompositePathParam(pathname, knownNodeIds)) ||
-        Boolean(parseCompositeId(url.searchParams.get("mailboxId") || "", knownNodeIds)))) ||
-    (pathname === "/api/me/mailbox-shares" && method === "POST")
+  const isCrossNodePersonalPath =
+    pathname === "/api/me/cleanup" ||
+    pathname === "/api/me/rules" ||
+    pathname.startsWith("/api/me/rules/") ||
+    pathname === "/api/me/blocked-senders" ||
+    pathname.startsWith("/api/me/blocked-senders/") ||
+    pathname === "/api/me/signatures" ||
+    pathname.startsWith("/api/me/signatures/") ||
+    pathname.startsWith("/api/me/mailbox-shares") ||
+    pathname.startsWith("/api/me/mailboxes/") ||
+    pathname.startsWith("/api/me/mailbox-push-requests")
 
   if (
-    !meHasCompositeTarget &&
+    !isCrossNodePersonalPath &&
     (pathname === "/api/me" ||
       pathname.startsWith("/api/me/") ||
       pathname.startsWith("/api/admin/users") ||
@@ -896,6 +1206,21 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       pathname.startsWith("/api/admin/settings") ||
       pathname.startsWith("/api/admin/mail-templates"))
   ) {
+    const isAdminUserMutation =
+      pathname.startsWith("/api/admin/users/") && (method === "POST" || method === "DELETE")
+    const isPasswordReset = isAdminUserMutation && pathname.endsWith("/password")
+    const isTwoFactorReset = isAdminUserMutation && pathname.endsWith("/two-factor/reset")
+    const targetAdminUserId = isAdminUserMutation ? decodeURIComponent(pathname.split("/")[4] || "") : ""
+    let preUser: PrimaryUserMeta | null = null
+    if (isAdminUserMutation && targetAdminUserId && (method === "DELETE" || isPasswordReset)) {
+      preUser = await lookupPrimaryUserById({
+        primaryNode,
+        primaryUserId: targetAdminUserId,
+        session,
+        identityMap,
+      })
+    }
+
     const bodyBytes = await readBodyBytes(request)
     const res = await fetchNode({
       node: primaryNode,
@@ -909,44 +1234,75 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       clientIP,
     })
 
+    if (res.ok && pathname === "/api/me/password" && method === "POST") {
+      await revokeAllUserSessions(env, session.email)
+      if (getKV(env)) {
+        const { setCookieHeader } = await createEdgeSession(request, env, {
+          id: session.userId,
+          email: session.email,
+          displayName: session.displayName,
+          role: session.role,
+          twoFactorEnabled: session.twoFactorEnabled,
+        })
+        return new Response(res.body, {
+          status: res.status,
+          headers: {
+            "Content-Type": res.headers.get("Content-Type") || "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Set-Cookie": setCookieHeader,
+            ...SECURITY_HEADERS,
+          },
+        })
+      }
+    }
+
     // On user disable/update/delete/password-reset, revoke KV sessions and sync shadow status to secondary nodes
-    if (
-      res.ok &&
-      pathname.startsWith("/api/admin/users/") &&
-      (method === "POST" || method === "DELETE")
-    ) {
+    if (res.ok && isAdminUserMutation) {
       const text = await res.text()
       try {
         const parsed = JSON.parse(text) as {
-          user?: { email?: string; displayName?: string; role?: string; disabled?: boolean }
+          user?: Partial<PrimaryUserMeta>
+          email?: string
+          displayName?: string
+          role?: string
+          disabled?: boolean
         }
-        const targetEmail = parsed.user?.email
+        const userObj = parsed.user ?? (parsed.email ? parsed : null)
+        const targetEmail = userObj?.email || preUser?.email || ""
+        const targetDisplayName = userObj?.displayName || preUser?.displayName || ""
+        const targetRole = userObj?.role || preUser?.role || "user"
+        const targetDisabled =
+          method === "DELETE" ? true : Boolean(userObj?.disabled ?? preUser?.disabled)
+
         if (targetEmail) {
-          if (parsed.user?.disabled || pathname.endsWith("/password") || method === "DELETE") {
+          if (targetDisabled || isPasswordReset || method === "DELETE") {
             await revokeAllUserSessions(env, targetEmail)
           }
-          await Promise.allSettled(
-            activeNodes
-              .filter((n) => n.id !== primaryNode.id)
-              .map((sec) => {
-                const secEmail = resolveActAsEmail(targetEmail, sec.id, identityMap)
-                const syncPayload = encoder.encode(
-                  JSON.stringify({
-                    email: secEmail,
-                    displayName: parsed.user?.displayName || "",
-                    role: parsed.user?.role || "user",
-                    disabled: method === "DELETE" ? true : Boolean(parsed.user?.disabled),
+          clearMailboxCaches()
+          if (!isPasswordReset && !isTwoFactorReset) {
+            await Promise.allSettled(
+              activeNodes
+                .filter((n) => n.id !== primaryNode.id)
+                .map((sec) => {
+                  const secEmail = resolveActAsEmail(targetEmail, sec.id, identityMap)
+                  const syncPayload = encoder.encode(
+                    JSON.stringify({
+                      email: secEmail,
+                      displayName: targetDisplayName,
+                      role: targetRole,
+                      disabled: targetDisabled,
+                    })
+                  )
+                  return fetchNode({
+                    node: sec,
+                    method: "POST",
+                    path: "/api/internal/users/sync",
+                    bodyBytes: syncPayload,
+                    identityMap,
                   })
-                )
-                return fetchNode({
-                  node: sec,
-                  method: "POST",
-                  path: "/api/internal/users/sync",
-                  bodyBytes: syncPayload,
-                  identityMap,
                 })
-              })
-          )
+            )
+          }
         }
       } catch {
         // Ignore non-JSON body.
@@ -1024,43 +1380,14 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
     // If deploying mailbox on a secondary node for a user managed by primaryNode, sync shadow user first
     if (targetNode.id !== primaryNode.id && typeof cleaned.userId === "string" && cleaned.userId) {
-      const usersRes = await fetchNode({
-        node: primaryNode,
-        method: "GET",
-        path: "/api/admin/users",
-        rawQuery: "limit=200",
+      const syncedId = await resolveSecondaryNodeUserId({
+        primaryNode,
+        targetNode,
+        primaryUserId: cleaned.userId,
         session,
         identityMap,
       })
-      if (usersRes.ok) {
-        const usersData = (await usersRes.json()) as {
-          items?: Array<{ id: string; email: string; displayName: string; role: string; disabled: boolean }>
-        }
-        const owner = usersData.items?.find((u) => u.id === cleaned.userId)
-        if (owner) {
-          const targetEmail = resolveActAsEmail(owner.email, targetNode.id, identityMap)
-          const syncRes = await fetchNode({
-            node: targetNode,
-            method: "POST",
-            path: "/api/internal/users/sync",
-            bodyBytes: encoder.encode(
-              JSON.stringify({
-                email: targetEmail,
-                displayName: owner.displayName,
-                role: owner.role,
-                disabled: owner.disabled,
-              })
-            ),
-            identityMap,
-          })
-          if (syncRes.ok) {
-            const synced = (await syncRes.json()) as { user?: { id: string } }
-            if (synced.user?.id) {
-              cleaned.userId = synced.user.id
-            }
-          }
-        }
-      }
+      if (syncedId) cleaned.userId = syncedId
     }
 
     const res = await fetchNode({
@@ -1073,7 +1400,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       clientIP,
     })
     if (res.ok) {
-      cachedUserMailboxes.clear()
+      clearMailboxCaches()
     }
     return passthroughNodeJson(res, targetNode, true)
   }
@@ -1171,17 +1498,36 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
     const degraded: string[] = []
     let primaryAuthDeniedStatus = 0
+    const isAdminCursorPaged =
+      pathname === "/api/admin/messages" || pathname === "/api/admin/send-audit"
+    const isDeliveryQueue = pathname === "/api/admin/delivery-queue"
+    const incomingCursor = url.searchParams.get("cursor") || ""
+    const perNodeCursors = isAdminCursorPaged ? decodeMergedCursor(incomingCursor) : {}
+    const nextNodeCursors: Record<string, string> = {}
+    let anyMore = false
+    let totalCountSum = 0
+    const entries: Array<{ nodeId: string; rawId: string; receivedAt: string; item: Record<string, unknown> }> = []
     const merged: Array<Record<string, unknown>> = []
     const domainMap: Record<string, string> = {}
 
     await Promise.all(
       activeNodes.map(async (node) => {
+        if (isAdminCursorPaged && incomingCursor && perNodeCursors[node.id] === CURSOR_DONE_SENTINEL) {
+          nextNodeCursors[node.id] = CURSOR_DONE_SENTINEL
+          return
+        }
         try {
+          const q = new URLSearchParams(url.searchParams)
+          if (isAdminCursorPaged) {
+            const nc = perNodeCursors[node.id]
+            if (nc && nc !== CURSOR_DONE_SENTINEL) q.set("cursor", nc)
+            else q.delete("cursor")
+          }
           const res = await fetchNode({
             node,
             method: "GET",
             path: pathname,
-            rawQuery: url.search.slice(1),
+            rawQuery: q.toString(),
             session,
             identityMap,
           })
@@ -1193,13 +1539,34 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             degraded.push(node.id)
             return
           }
-          const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
-          const prefixed = prefixIdsDeep(data.items || [], node.id, node.name, true)
-          for (const item of prefixed) {
+          const data = (await res.json()) as {
+            items?: Array<Record<string, unknown>>
+            nextCursor?: string
+            totalCount?: number
+          }
+          if (isDeliveryQueue && typeof data.totalCount === "number") {
+            totalCountSum += data.totalCount
+          }
+          const rawItems = data.items || []
+          const prefixed = prefixIdsDeep(rawItems, node.id, node.name, true)
+          for (let i = 0; i < prefixed.length; i++) {
+            const item = prefixed[i]
             merged.push(item)
+            if (isAdminCursorPaged) {
+              entries.push({
+                nodeId: node.id,
+                rawId: String(rawItems[i]?.id || ""),
+                receivedAt: String(rawItems[i]?.receivedAt || rawItems[i]?.createdAt || ""),
+                item,
+              })
+            }
             if (pathname === "/api/admin/domains" && typeof item.name === "string") {
               domainMap[item.name.toLowerCase()] = node.id
             }
+          }
+          if (isAdminCursorPaged) {
+            nextNodeCursors[node.id] = data.nextCursor || CURSOR_DONE_SENTINEL
+            if (data.nextCursor) anyMore = true
           }
         } catch {
           degraded.push(node.id)
@@ -1212,9 +1579,54 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     if (pathname === "/api/admin/domains" && Object.keys(domainMap).length > 0 && degraded.length === 0) {
       await updateDomainIndexKV(env, domainMap)
     }
-    merged.sort((a, b) => itemTimestamp(b) - itemTimestamp(a))
     const headers: Record<string, string> = {}
     if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    if (isAdminCursorPaged) {
+      const pageLimit = 50
+      entries.sort((a, b) => {
+        const diff = itemTimestamp(b.item) - itemTimestamp(a.item)
+        if (diff !== 0) return diff
+        return String(b.item.id || "").localeCompare(String(a.item.id || ""))
+      })
+      const sliced = entries.slice(0, pageLimit)
+      const countByNode = new Map<string, { count: number; last: (typeof entries)[number] }>()
+      for (const e of sliced) {
+        const cur = countByNode.get(e.nodeId)
+        countByNode.set(e.nodeId, { count: (cur?.count || 0) + 1, last: e })
+      }
+      const totalByNode = new Map<string, number>()
+      for (const e of entries) {
+        totalByNode.set(e.nodeId, (totalByNode.get(e.nodeId) || 0) + 1)
+      }
+      for (const [nodeId, fetched] of totalByNode.entries()) {
+        const inc = countByNode.get(nodeId)
+        if (inc && inc.count < fetched) {
+          anyMore = true
+          if (inc.last.receivedAt && inc.last.rawId) {
+            nextNodeCursors[nodeId] = encodeBackendMessageCursor(inc.last.receivedAt, inc.last.rawId)
+          }
+        } else if (!inc && fetched > 0) {
+          anyMore = true
+          if (perNodeCursors[nodeId] && perNodeCursors[nodeId] !== CURSOR_DONE_SENTINEL) {
+            nextNodeCursors[nodeId] = perNodeCursors[nodeId]
+          } else {
+            delete nextNodeCursors[nodeId]
+          }
+        }
+      }
+      const nextCursor = anyMore ? encodeMergedCursor(nextNodeCursors) : ""
+      return jsonResponse(
+        { items: sliced.map((e) => e.item), ...(nextCursor ? { nextCursor } : {}) },
+        200,
+        headers
+      )
+    }
+    merged.sort((a, b) => itemTimestamp(b) - itemTimestamp(a))
+    if (isDeliveryQueue) {
+      const page = Number(url.searchParams.get("page") || 1) || 1
+      const limit = Number(url.searchParams.get("limit") || 50) || 50
+      return jsonResponse({ items: merged, page, limit, totalCount: totalCountSum }, 200, headers)
+    }
     return jsonResponse({ items: merged }, 200, headers)
   }
 
@@ -1288,20 +1700,124 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       pathname === "/api/mail/scheduled-sends" ||
       pathname === "/api/mail/send-queue")
   ) {
-    const { targets: allTargets, degraded: listDegraded } = await listActiveUserMailboxes({
-      nodes: activeNodes,
-      session,
-      identityMap,
-    })
-    const degradedSet = new Set<string>(listDegraded)
     const labelParam = url.searchParams.get("labelId") || ""
     const parsedLabel = parseCompositeId(labelParam, knownNodeIds)
-    const targets = parsedLabel
-      ? allTargets.filter((t) => t.node.id === parsedLabel.nodeId)
-      : allTargets
+    const eligibleNodes = parsedLabel
+      ? activeNodes.filter((n) => n.id === parsedLabel.nodeId)
+      : activeNodes
+    const degradedSet = new Set<string>()
+    const nativeResults: Array<{
+      node: NodeConfig
+      data: {
+        items?: Array<Record<string, unknown>>
+        nextCursor?: string
+        totalCount?: number
+      }
+    }> = []
+    const fallbackNodes: NodeConfig[] = []
+    const incomingCursor = url.searchParams.get("cursor") || ""
+    const perTargetCursors = decodeMergedCursor(incomingCursor)
+    const hasIncomingCursor = Boolean(incomingCursor)
+    const isListPaged =
+      pathname === "/api/mail/messages" ||
+      pathname === "/api/mail/starred" ||
+      pathname === "/api/mail/send-queue"
+    const limit = normalizeMailListLimit(url.searchParams.get("limit"))
+
+    if (pathname !== "/api/mail/threads") {
+      await Promise.all(
+        eligibleNodes.map(async (node) => {
+          if (!canTryNativeAll(node.id)) {
+            fallbackNodes.push(node)
+            return
+          }
+          const tKey = `${node.id}:all`
+          const prevCursor = perTargetCursors[tKey] || ""
+          if (isListPaged && hasIncomingCursor && prevCursor === CURSOR_DONE_SENTINEL) {
+            return
+          }
+          try {
+            const q = new URLSearchParams(url.searchParams)
+            q.set("mailboxId", "all")
+            if (parsedLabel) q.set("labelId", parsedLabel.rawId)
+            if (isListPaged) {
+              if (prevCursor && prevCursor !== CURSOR_DONE_SENTINEL) q.set("cursor", prevCursor)
+              else q.delete("cursor")
+              if (pathname === "/api/mail/messages" || pathname === "/api/mail/starred") {
+                q.set("limit", String(limit))
+              }
+            }
+            const res = await fetchNode({
+              node,
+              method: "GET",
+              path: pathname,
+              rawQuery: q.toString(),
+              session,
+              identityMap,
+            })
+            if (res.status === 404) {
+              recordNativeAllSupport(node.id, false)
+              fallbackNodes.push(node)
+              return
+            }
+            if (res.status === 401 || res.status === 403) return
+            if (!res.ok) {
+              degradedSet.add(node.id)
+              return
+            }
+            recordNativeAllSupport(node.id, true)
+            nativeResults.push({
+              node,
+              data: (await res.json()) as {
+                items?: Array<Record<string, unknown>>
+                nextCursor?: string
+                totalCount?: number
+              },
+            })
+          } catch {
+            degradedSet.add(node.id)
+          }
+        })
+      )
+    } else {
+      fallbackNodes.push(...eligibleNodes)
+    }
+
+    let targets: Array<{ node: NodeConfig; rawMailboxId: string }> = []
+    if (fallbackNodes.length > 0) {
+      const fb = await listActiveUserMailboxes({
+        nodes: fallbackNodes,
+        session,
+        identityMap,
+      })
+      targets = parsedLabel ? fb.targets.filter((t) => t.node.id === parsedLabel.nodeId) : fb.targets
+      for (const d of fb.degraded) degradedSet.add(d)
+    }
 
     if (pathname === "/api/mail/folders") {
       const folderMap = new Map<string, Record<string, unknown>>()
+      const mergeFolderItems = (node: NodeConfig, rawItems: Array<Record<string, unknown>>) => {
+        const prefixed = prefixIdsDeep(rawItems, node.id, node.name, false)
+        for (const f of prefixed) {
+          const roleOrName = String(f.role || f.slug || f.name || "").toLowerCase()
+          const isStd =
+            roleOrName === "inbox" ||
+            roleOrName === "sent" ||
+            roleOrName === "drafts" ||
+            roleOrName === "archive" ||
+            roleOrName === "spam" ||
+            roleOrName === "trash"
+          const key = isStd ? roleOrName : String(f.id || `${node.id}:${roleOrName}`)
+          const existing = folderMap.get(key)
+          if (!existing) {
+            folderMap.set(key, { ...f })
+          } else {
+            existing.unreadCount = Number(existing.unreadCount || 0) + Number(f.unreadCount || 0)
+            existing.totalCount = Number(existing.totalCount || 0) + Number(f.totalCount || 0)
+          }
+        }
+      }
+      for (const nr of nativeResults) mergeFolderItems(nr.node, nr.data.items || [])
       await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
         try {
           const q = new URLSearchParams(url.searchParams)
@@ -1314,22 +1830,13 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             session,
             identityMap,
           })
-          if (res.status === 401 || res.status === 404) return
+          if (res.status === 401 || res.status === 403 || res.status === 404) return
           if (!res.ok) {
             degradedSet.add(node.id)
             return
           }
           const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
-          for (const f of data.items || []) {
-            const key = String(f.role || f.slug || f.name || f.id).toLowerCase()
-            const existing = folderMap.get(key)
-            if (!existing) {
-              folderMap.set(key, { ...f })
-            } else {
-              existing.unreadCount = Number(existing.unreadCount || 0) + Number(f.unreadCount || 0)
-              existing.totalCount = Number(existing.totalCount || 0) + Number(f.totalCount || 0)
-            }
-          }
+          mergeFolderItems(node, data.items || [])
         } catch {
           degradedSet.add(node.id)
         }
@@ -1342,6 +1849,17 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     if (pathname === "/api/mail/labels") {
       const labels: Array<Record<string, unknown>> = []
       const seen = new Set<string>()
+      const addLabels = (node: NodeConfig, rawItems: Array<Record<string, unknown>>) => {
+        const prefixed = prefixIdsDeep(rawItems, node.id, node.name, true)
+        for (const item of prefixed) {
+          const id = String(item.id || "")
+          if (id && !seen.has(id)) {
+            seen.add(id)
+            labels.push(item)
+          }
+        }
+      }
+      for (const nr of nativeResults) addLabels(nr.node, nr.data.items || [])
       await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
         try {
           const q = new URLSearchParams(url.searchParams)
@@ -1354,20 +1872,13 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             session,
             identityMap,
           })
-          if (res.status === 401 || res.status === 404) return
+          if (res.status === 401 || res.status === 403 || res.status === 404) return
           if (!res.ok) {
             degradedSet.add(node.id)
             return
           }
           const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
-          const prefixed = prefixIdsDeep(data.items || [], node.id, node.name, true)
-          for (const item of prefixed) {
-            const id = String(item.id || "")
-            if (id && !seen.has(id)) {
-              seen.add(id)
-              labels.push(item)
-            }
-          }
+          addLabels(node, data.items || [])
         } catch {
           degradedSet.add(node.id)
         }
@@ -1376,10 +1887,6 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
       return jsonResponse({ items: labels }, 200, headers)
     }
-
-    const limit = normalizeMailListLimit(url.searchParams.get("limit"))
-    const perTargetCursors = decodeMergedCursor(url.searchParams.get("cursor") || "")
-    const hasIncomingCursor = Boolean(url.searchParams.get("cursor"))
 
     interface TargetFetchState {
       tKey: string
@@ -1396,6 +1903,33 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       receivedAt: string
       item: Record<string, unknown>
     }> = []
+    let totalCountSum = 0
+    let hasTotalCount = false
+
+    for (const nr of nativeResults) {
+      const tKey = `${nr.node.id}:all`
+      const rawItems = nr.data.items || []
+      const prefixed = prefixIdsDeep(rawItems, nr.node.id, nr.node.name, true)
+      if (typeof nr.data.totalCount === "number") {
+        totalCountSum += nr.data.totalCount
+        hasTotalCount = true
+      }
+      for (let i = 0; i < prefixed.length; i++) {
+        merged.push({
+          tKey,
+          rawId: String(rawItems[i]?.id || ""),
+          receivedAt: String(rawItems[i]?.receivedAt || rawItems[i]?.createdAt || ""),
+          item: prefixed[i],
+        })
+      }
+      targetStates.set(tKey, {
+        tKey,
+        fetchedCount: prefixed.length,
+        backendNextCursor: nr.data.nextCursor || "",
+        prevCursor: perTargetCursors[tKey] || "",
+        skippedDone: false,
+      })
+    }
 
     await runWithConcurrency(targets, FANOUT_CONCURRENCY, async ({ node, rawMailboxId }) => {
       const tKey = `${node.id}:${rawMailboxId}`
@@ -1416,10 +1950,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         if (parsedLabel) q.set("labelId", parsedLabel.rawId)
         if (prevCursor && prevCursor !== CURSOR_DONE_SENTINEL) q.set("cursor", prevCursor)
         else q.delete("cursor")
-        if (
-          pathname === "/api/mail/messages" ||
-          pathname === "/api/mail/starred"
-        ) {
+        if (pathname === "/api/mail/messages" || pathname === "/api/mail/starred") {
           q.set("limit", String(limit))
         }
         const res = await fetchNode({
@@ -1430,7 +1961,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           session,
           identityMap,
         })
-        if (res.status === 401 || res.status === 404) return
+        if (res.status === 401 || res.status === 403 || res.status === 404) return
         if (!res.ok) {
           degradedSet.add(node.id)
           return
@@ -1438,6 +1969,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         const data = (await res.json()) as {
           items?: Array<Record<string, unknown>>
           nextCursor?: string
+          totalCount?: number
+        }
+        if (typeof data.totalCount === "number") {
+          totalCountSum += data.totalCount
+          hasTotalCount = true
         }
         const rawItems = data.items || []
         const prefixed = prefixIdsDeep(rawItems, node.id, node.name, true)
@@ -1445,7 +1981,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           merged.push({
             tKey,
             rawId: String(rawItems[i]?.id || ""),
-            receivedAt: String(rawItems[i]?.receivedAt || ""),
+            receivedAt: String(rawItems[i]?.receivedAt || rawItems[i]?.createdAt || ""),
             item: prefixed[i],
           })
         }
@@ -1461,13 +1997,24 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       }
     })
 
-    merged.sort((a, b) => {
-      const diff = itemTimestamp(b.item) - itemTimestamp(a.item)
-      if (diff !== 0) return diff
-      return String(b.item.id || "").localeCompare(String(a.item.id || ""))
-    })
+    if (pathname === "/api/mail/scheduled-sends") {
+      merged.sort((a, b) => {
+        const at = typeof a.item.sendAt === "string" ? Date.parse(a.item.sendAt) : 0
+        const bt = typeof b.item.sendAt === "string" ? Date.parse(b.item.sendAt) : 0
+        const diff = (Number.isFinite(at) ? at : 0) - (Number.isFinite(bt) ? bt : 0)
+        if (diff !== 0) return diff
+        return itemTimestamp(b.item) - itemTimestamp(a.item)
+      })
+    } else {
+      merged.sort((a, b) => {
+        const diff = itemTimestamp(b.item) - itemTimestamp(a.item)
+        if (diff !== 0) return diff
+        return String(b.item.id || "").localeCompare(String(a.item.id || ""))
+      })
+    }
 
-    const pageEntries = merged.slice(0, limit)
+    const pageEntries =
+      pathname === "/api/mail/scheduled-sends" ? merged : merged.slice(0, limit)
     const pageItems = pageEntries.map((e) => e.item)
 
     const includedByTarget = new Map<string, { count: number; last: (typeof pageEntries)[number] }>()
@@ -1501,7 +2048,6 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           nextCursors[tKey] = CURSOR_DONE_SENTINEL
         }
       } else if (st.fetchedCount > 0) {
-        // All fetched items for this mailbox were older than this page; keep its previous cursor.
         anyMore = true
         if (st.prevCursor) nextCursors[tKey] = st.prevCursor
       } else {
@@ -1513,7 +2059,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     const headers: Record<string, string> = {}
     if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
     return jsonResponse(
-      { items: pageItems, ...(nextCursor ? { nextCursor } : {}) },
+      {
+        items: pageItems,
+        ...(nextCursor ? { nextCursor } : {}),
+        ...(hasTotalCount ? { totalCount: totalCountSum } : {}),
+      },
       200,
       headers
     )
@@ -1536,10 +2086,23 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   for (const [k, v] of Array.from(forwardQuery.entries())) {
     const parsed = parseCompositeId(v, knownNodeIds)
     if (parsed) {
+      if (pathMatch && parsed.nodeId !== pathMatch.nodeId) {
+        return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
+      }
       if (!pathMatch) targetNode = nodeById.get(parsed.nodeId) || primaryNode
       forwardQuery.set(k, parsed.rawId)
     } else if (k === "mailboxId" && v === "all") {
-      forwardQuery.delete(k)
+      if (method !== "GET" && method !== "HEAD") {
+        const resolvedId = await resolveDefaultPrimaryMailboxId({
+          primaryNode,
+          session,
+          identityMap,
+        })
+        if (resolvedId) forwardQuery.set(k, resolvedId)
+        else forwardQuery.delete(k)
+      } else {
+        forwardQuery.delete(k)
+      }
     }
   }
 
@@ -1569,6 +2132,42 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         if (resolvedId) parsedBody.mailboxId = resolvedId
       }
       const strippedBody = stripIdsDeep(parsedBody, knownNodeIds)
+
+      // Map primary userId on admin mailbox edit and toUserId on mailbox push requests
+      if (
+        method === "POST" &&
+        targetNode.id !== primaryNode.id &&
+        pathname.startsWith("/api/admin/mailboxes/") &&
+        typeof strippedBody.userId === "string" &&
+        strippedBody.userId
+      ) {
+        const syncedId = await resolveSecondaryNodeUserId({
+          primaryNode,
+          targetNode,
+          primaryUserId: strippedBody.userId,
+          session,
+          identityMap,
+        })
+        if (syncedId) strippedBody.userId = syncedId
+      }
+      if (
+        method === "POST" &&
+        targetNode.id !== primaryNode.id &&
+        pathname.startsWith("/api/me/mailboxes/") &&
+        pathname.endsWith("/push-requests") &&
+        typeof strippedBody.toUserId === "string" &&
+        strippedBody.toUserId
+      ) {
+        const syncedId = await resolveSecondaryNodeUserId({
+          primaryNode,
+          targetNode,
+          primaryUserId: strippedBody.toUserId,
+          session,
+          identityMap,
+        })
+        if (syncedId) strippedBody.toUserId = syncedId
+      }
+
       bodyBytes = encoder.encode(JSON.stringify(strippedBody))
     } catch {
       // Pass raw bytes if not valid JSON.
@@ -1594,7 +2193,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     (method === "POST" || method === "DELETE") &&
     pathname.startsWith("/api/admin/mailboxes")
   ) {
-    cachedUserMailboxes.clear()
+    clearMailboxCaches()
   }
   return passthroughNodeJson(res, targetNode, true)
 }

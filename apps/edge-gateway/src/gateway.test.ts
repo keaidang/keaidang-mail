@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { handleGatewayRequest } from "./router.ts"
+import { handleGatewayRequest, resetGatewayCachesForTest } from "./router.ts"
 import { encodeCompositeId, parseCompositeId, prefixIdsDeep, stripIdsDeep } from "./composite-id.ts"
 import type { EdgeEnv, KVNamespaceLike } from "./types.ts"
 
@@ -136,6 +136,12 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     }
     if (url.startsWith("https://sg.example.test/api/mail/messages")) {
       const u = new URL(url)
+      if (u.searchParams.get("mailboxId") === "all") {
+        return new Response(JSON.stringify({ error: "mailbox not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
       if (u.searchParams.get("mailboxId") === "mbx_sg2") {
         return new Response(
           JSON.stringify({
@@ -155,6 +161,12 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     }
     if (url.startsWith("https://us.example.test/api/mail/messages")) {
       const u = new URL(url)
+      if (u.searchParams.get("mailboxId") === "all") {
+        return new Response(JSON.stringify({ error: "mailbox not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
       if (u.searchParams.get("mailboxId") === "mbx_us_empty") {
         return new Response(JSON.stringify({ items: [] }), {
           status: 200,
@@ -669,6 +681,401 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
     const syncCall = calls.find((c) => c.url === "https://us.example.test/api/internal/users/sync")
     assert.ok(syncCall, "must sync shadow user on secondary node")
     assert.equal((JSON.parse(syncCall.body) as { email: string }).email, "k@cg.ax")
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync, edit mailbox/push mapping, personal routing, stats quotaUsedPct, folder prefixing, admin cursor, and native mailboxId=all fast path", async () => {
+  resetGatewayCachesForTest()
+
+  // 1. stripIdsDeep must NEVER mutate arbitrary text fields starting with us~ or sg~
+  const known = new Set(["us", "sg"])
+  const strippedMsg = stripIdsDeep(
+    {
+      mailboxId: "us~mbx_1",
+      subject: "us~hello world",
+      text: "sg~body content",
+      html: "<p>us~html</p>",
+      folders: [{ id: "us~fld_1", sortOrder: 2 }],
+      labelIds: ["sg~lbl_1", "custom-tag"],
+    },
+    known
+  )
+  assert.equal(strippedMsg.mailboxId, "mbx_1")
+  assert.equal(strippedMsg.subject, "us~hello world")
+  assert.equal(strippedMsg.text, "sg~body content")
+  assert.equal(strippedMsg.html, "<p>us~html</p>")
+  assert.equal(strippedMsg.folders[0].id, "fld_1")
+  assert.deepEqual(strippedMsg.labelIds, ["lbl_1", "custom-tag"])
+
+  const env = makeEnv(false)
+  const calls: Array<{ url: string; method: string; body: string }> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const method = init?.method || "GET"
+    const body = init?.body ? new TextDecoder().decode(init.body as Uint8Array) : ""
+    calls.push({ url, method, body })
+
+    if (url === "https://sg.example.test/api/auth/login") {
+      const req = JSON.parse(body) as { email?: string }
+      const email = req.email || "k@9o.pw"
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: email === "k@9o.pw" ? "usr_k" : "usr_coll",
+            email,
+            displayName: email,
+            role: email === "k@9o.pw" ? "admin" : "user",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://sg.example.test/api/admin/users/usr_bob" && method === "POST") {
+      // Flat User object (matches real Go handleUpdateUser)
+      return new Response(
+        JSON.stringify({ id: "usr_bob", email: "bob@9o.pw", displayName: "Bob", role: "user", disabled: true }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://sg.example.test/api/admin/users/usr_del" && method === "DELETE") {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://sg.example.test/api/admin/users?limit=200") {
+      return new Response(
+        JSON.stringify({
+          items: [
+            { id: "usr_k", email: "k@9o.pw", displayName: "K", role: "admin", disabled: false },
+            { id: "usr_del", email: "del@9o.pw", displayName: "Del", role: "user", disabled: false },
+            { id: "usr_bob", email: "bob@9o.pw", displayName: "Bob", role: "user", disabled: false },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://us.example.test/api/internal/users/sync") {
+      return new Response(JSON.stringify({ user: { id: "usr_us_synced" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/admin/mailboxes/mbx_u1" && method === "POST") {
+      const req = JSON.parse(body) as { userId?: string }
+      assert.equal(req.userId, "usr_us_synced", "edit mailbox must map SG userId to US shadow id")
+      return new Response(JSON.stringify({ id: "mbx_u1", userId: "usr_us_synced" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/me/mailboxes/mbx_u1/push-requests" && method === "POST") {
+      const req = JSON.parse(body) as { toUserId?: string }
+      assert.equal(req.toUserId, "usr_us_synced", "push-request must map SG toUserId to US shadow id")
+      return new Response(JSON.stringify({ id: "push_1", status: "pending" }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/me/cleanup" && method === "POST") {
+      return new Response(JSON.stringify({ ok: true, affected: 3 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/me/signatures/default?mailboxId=mbx_u1") {
+      return new Response(JSON.stringify({ signature: { id: "sig_us", content: "US Sig" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.startsWith("https://sg.example.test/api/me/stats?mailboxId=all")) {
+      return new Response(
+        JSON.stringify({
+          totalMessages: 10,
+          unreadMessages: 2,
+          starredMessages: 1,
+          attachmentCount: 0,
+          attachmentBytes: 0,
+          storageBytes: 100,
+          quotaBytes: 1000,
+          quotaUsedPct: 10,
+          byFolder: [{ folder: "Inbox", role: "inbox", count: 10, unread: 2, bytes: 100 }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://us.example.test/api/me/stats?mailboxId=all")) {
+      return new Response(
+        JSON.stringify({
+          totalMessages: 5,
+          unreadMessages: 1,
+          starredMessages: 0,
+          attachmentCount: 0,
+          attachmentBytes: 0,
+          storageBytes: 50,
+          quotaBytes: 500,
+          quotaUsedPct: 10,
+          byFolder: [{ folder: "Inbox", role: "inbox", count: 5, unread: 1, bytes: 50 }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://us.example.test/api/mail/folders?mailboxId=all")) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            { id: "fld_in_u", name: "Inbox", role: "inbox", unreadCount: 1, totalCount: 5 },
+            { id: "fld_custom_u", name: "VIP", role: "custom", unreadCount: 1, totalCount: 2 },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://sg.example.test/api/mail/folders?mailboxId=all")) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "fld_in_s", name: "Inbox", role: "inbox", unreadCount: 2, totalCount: 10 }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://sg.example.test/api/admin/messages")) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "msg_s1", subject: "S1", receivedAt: "2026-12-27T02:00:00Z" }],
+          nextCursor: "sg_cur_2",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://us.example.test/api/admin/messages")) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "msg_u1", subject: "U1", receivedAt: "2026-12-27T01:00:00Z" }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://sg.example.test/api/mail/messages?mailboxId=all")) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "msg_s1", mailboxId: "mbx_s1", subject: "S1", receivedAt: "2026-12-27T02:00:00Z" }],
+          totalCount: 10,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://us.example.test/api/mail/messages?mailboxId=all")) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "msg_u1", mailboxId: "mbx_u1", subject: "U1", receivedAt: "2026-12-27T01:00:00Z" }],
+          totalCount: 5,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  }) as typeof fetch
+
+  try {
+    // 2. Registering mapped target email k@cg.ax on primary node is blocked (403)
+    const regCollision = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@cg.ax", password: "Password123!" }),
+      }),
+      env,
+    })
+    assert.equal(regCollision.status, 403)
+
+    // 3. Even if an account k@cg.ax existed on SG, it cannot act as k@cg.ax on US (403)
+    const collLogin = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@cg.ax", password: "pw" }),
+      }),
+      env,
+    })
+    const collCookie = (collLogin.headers.get("Set-Cookie") || "").split(";")[0]
+    const collHit = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/me/cleanup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: collCookie },
+        body: JSON.stringify({ mailboxId: "us~mbx_u1", target: "empty-trash" }),
+      }),
+      env,
+    })
+    assert.equal(collHit.status, 403)
+
+    // Admin login
+    const adminLogin = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@9o.pw", password: "pw" }),
+      }),
+      env,
+    })
+    const adminCookie = (adminLogin.headers.get("Set-Cookie") || "").split(";")[0]
+
+    // 4. Flat user update and DELETE pre-lookup both sync to US
+    const updUser = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/admin/users/usr_bob", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: adminCookie },
+        body: JSON.stringify({ displayName: "Bob", role: "user", disabled: true }),
+      }),
+      env,
+    })
+    assert.equal(updUser.status, 200)
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.url === "https://us.example.test/api/internal/users/sync" &&
+          c.body.includes('"email":"bob@9o.pw"') &&
+          c.body.includes('"disabled":true')
+      )
+    )
+
+    const delUser = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/admin/users/usr_del", {
+        method: "DELETE",
+        headers: { Cookie: adminCookie },
+      }),
+      env,
+    })
+    assert.equal(delUser.status, 200)
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.url === "https://us.example.test/api/internal/users/sync" &&
+          c.body.includes('"email":"del@9o.pw"') &&
+          c.body.includes('"disabled":true')
+      )
+    )
+
+    // 5. Edit US mailbox & push-request map SG userId/toUserId
+    const editMbx = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/admin/mailboxes/us~mbx_u1", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: adminCookie },
+        body: JSON.stringify({ userId: "usr_bob", displayName: "Ops", quotaMb: 1024, status: "active" }),
+      }),
+      env,
+    })
+    assert.equal(editMbx.status, 200)
+
+    const pushReq = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/me/mailboxes/us~mbx_u1/push-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: adminCookie },
+        body: JSON.stringify({ mailboxId: "us~mbx_u1", toUserId: "usr_bob" }),
+      }),
+      env,
+    })
+    assert.equal(pushReq.status, 201)
+
+    // 6. Personal cleanup & US default signature route directly to US
+    const cleanupRes = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/me/cleanup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: adminCookie },
+        body: JSON.stringify({ mailboxId: "us~mbx_u1", target: "empty-trash" }),
+      }),
+      env,
+    })
+    assert.equal(cleanupRes.status, 200)
+
+    const usSig = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/me/signatures/default?mailboxId=us~mbx_u1", {
+        method: "GET",
+        headers: { Cookie: adminCookie },
+      }),
+      env,
+    })
+    const usSigData = (await usSig.json()) as { signature?: { id?: string; content?: string } }
+    assert.equal(usSigData.signature?.id, "us~sig_us")
+    assert.equal(usSigData.signature?.content, "US Sig")
+
+    // 7. Presign-send rejects cross-node draftId mismatch; Step 13 rejects path-vs-query conflict
+    const badPresign = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/gateway/presign-send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: adminCookie },
+        body: JSON.stringify({ mailboxId: "us~mbx_u1", kind: "draft_update", draftId: "sg~drf_1" }),
+      }),
+      env,
+    })
+    assert.equal(badPresign.status, 400)
+
+    const pqConflict = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/mail/messages/us~msg_1?mailboxId=sg~mbx_1", {
+        method: "GET",
+        headers: { Cookie: adminCookie },
+      }),
+      env,
+    })
+    assert.equal(pqConflict.status, 400)
+
+    // 8. Unified stats computes exact quotaUsedPct (150/1500 = 10%, NOT 20%) without fake fields
+    const statsAll = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/me/stats?mailboxId=all", {
+        method: "GET",
+        headers: { Cookie: adminCookie },
+      }),
+      env,
+    })
+    const statsJson = (await statsAll.json()) as Record<string, unknown>
+    assert.equal(statsJson.quotaUsedPct, 10)
+    assert.equal("sentMessages" in statsJson, false)
+    assert.equal("receivedMessages" in statsJson, false)
+
+    // 9. Unified folders prefixes custom US folder ID
+    const flds = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/mail/folders?mailboxId=all", {
+        method: "GET",
+        headers: { Cookie: adminCookie },
+      }),
+      env,
+    })
+    const fldJson = (await flds.json()) as { items: Array<{ id: string; name: string; totalCount: number }> }
+    const vip = fldJson.items.find((f) => f.name === "VIP")
+    assert.equal(vip?.id, "us~fld_custom_u")
+    const inbox = fldJson.items.find((f) => f.name === "Inbox")
+    assert.equal(inbox?.totalCount, 15)
+
+    // 10. Admin messages returns merged nextCursor; native mailboxId=all returns totalCount in 2 calls
+    const adm = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/admin/messages", {
+        method: "GET",
+        headers: { Cookie: adminCookie },
+      }),
+      env,
+    })
+    const admJson = (await adm.json()) as { items: Array<{ id: string }>; nextCursor?: string }
+    assert.equal(admJson.items.length, 2)
+    assert.ok(admJson.nextCursor)
+
+    const beforeMsgs = calls.length
+    const fastAll = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/mail/messages?mailboxId=all&limit=20", {
+        method: "GET",
+        headers: { Cookie: adminCookie },
+      }),
+      env,
+    })
+    const fastJson = (await fastAll.json()) as { items: Array<{ id: string }>; totalCount?: number }
+    assert.equal(fastJson.totalCount, 15)
+    assert.equal(calls.length - beforeMsgs, 2, "native mailboxId=all must use 1 call per node")
   } finally {
     globalThis.fetch = origFetch
   }

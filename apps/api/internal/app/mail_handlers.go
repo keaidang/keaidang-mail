@@ -115,7 +115,155 @@ func (a *App) handleMyMailboxes(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (a *App) isAllMailboxesRequest(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("mailboxId")), "all")
+}
+
+type accessibleMailboxEntry struct {
+	ID             string
+	Owner          bool
+	ShareID        string
+	Scope          string
+	IncludeStarred bool
+}
+
+func (a *App) listAccessibleMailboxEntries(ctx context.Context, userID string) ([]accessibleMailboxEntry, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT mb.id
+		FROM mailboxes mb
+		JOIN domains d ON d.id=mb.domain_id
+		WHERE mb.user_id=? AND mb.status='active' AND d.status='active'
+		ORDER BY mb.address`, userID)
+	if err != nil {
+		return nil, err
+	}
+	entries := []accessibleMailboxEntry{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		entries = append(entries, accessibleMailboxEntry{ID: id, Owner: true, Scope: "all", IncludeStarred: true})
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	sRows, err := a.db.QueryContext(ctx, `SELECT ms.mailbox_id,ms.id,ms.scope,ms.include_starred
+		FROM mailbox_shares ms
+		JOIN mailboxes mb ON mb.id=ms.mailbox_id
+		JOIN domains d ON d.id=mb.domain_id
+		WHERE ms.shared_with_user_id=? AND ms.owner_user_id=mb.user_id
+		AND ms.revoked_at IS NULL AND ms.left_at IS NULL AND (ms.expires_at IS NULL OR ms.expires_at>?)
+		AND mb.status='active' AND d.status='active'
+		ORDER BY mb.address`, userID, a.now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var e accessibleMailboxEntry
+		if err := sRows.Scan(&e.ID, &e.ShareID, &e.Scope, &e.IncludeStarred); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	if err := sRows.Err(); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func isStandardFolderRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "inbox", "sent", "drafts", "archive", "spam", "trash":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) handleMailFoldersAll(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	if user == nil {
+		respondError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	entries, err := a.listAccessibleMailboxEntries(r.Context(), user.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load mailboxes")
+		return
+	}
+	if len(entries) == 0 {
+		respondJSON(w, http.StatusOK, map[string]any{"items": []MailFolder{}})
+		return
+	}
+	clauses := make([]string, 0, len(entries))
+	args := make([]any, 0, len(entries)*2)
+	for _, e := range entries {
+		if e.Owner || e.Scope != "custom" {
+			clauses = append(clauses, `f.mailbox_id=?`)
+			args = append(args, e.ID)
+		} else {
+			clauses = append(clauses, `(f.mailbox_id=? AND EXISTS (SELECT 1 FROM mailbox_share_folders msf WHERE msf.share_id=? AND msf.folder_id=f.id))`)
+			args = append(args, e.ID, e.ShareID)
+		}
+	}
+	rows, err := a.db.QueryContext(r.Context(), `SELECT f.id,f.name,f.role,
+		COALESCE(SUM(CASE WHEN m.is_read=0 AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id) THEN 1 ELSE 0 END),0) AS unread,
+		COUNT(CASE WHEN NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id) THEN m.id END) AS total,
+		f.sort_order,f.uid_validity,f.uid_next,f.highest_modseq
+		FROM folders f LEFT JOIN messages m ON m.folder_id=f.id
+		WHERE NOT EXISTS (SELECT 1 FROM external_imap_folder_states efs WHERE efs.local_folder_id=f.id)
+		AND (`+strings.Join(clauses, " OR ")+`)
+		GROUP BY f.id,f.name,f.role,f.sort_order,f.uid_validity,f.uid_next,f.highest_modseq
+		ORDER BY CASE
+			WHEN lower(f.name)='inbox' THEN 1000
+			WHEN lower(f.name)='sent' THEN 5000
+			WHEN lower(f.name)='drafts' THEN 6000
+			WHEN lower(f.name)='archive' THEN 7000
+			WHEN lower(f.name)='spam' THEN 8000
+			WHEN lower(f.name)='trash' THEN 9000
+			ELSE f.sort_order
+		END, f.created_at,f.name`, args...)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load folders")
+		return
+	}
+	defer rows.Close()
+	items := []MailFolder{}
+	stdIndex := map[string]int{}
+	for rows.Next() {
+		var f MailFolder
+		if err := rows.Scan(&f.ID, &f.Name, &f.Role, &f.UnreadCount, &f.TotalCount, &f.SortOrder, &f.UIDValidity, &f.UIDNext, &f.HighestModSeq); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to scan folders")
+			return
+		}
+		if isStandardFolderRole(f.Role) || isStandardFolderRole(f.Name) {
+			key := strings.ToLower(strings.TrimSpace(f.Role))
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(f.Name))
+			}
+			if idx, ok := stdIndex[key]; ok {
+				items[idx].UnreadCount += f.UnreadCount
+				items[idx].TotalCount += f.TotalCount
+				continue
+			}
+			stdIndex[key] = len(items)
+		}
+		items = append(items, f)
+	}
+	if err := rows.Err(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load folders")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (a *App) handleMailFolders(w http.ResponseWriter, r *http.Request) {
+	if a.isAllMailboxesRequest(r) {
+		a.handleMailFoldersAll(w, r)
+		return
+	}
 	access, err := a.mailboxReadAccessForRequest(r)
 	if err != nil {
 		respondError(w, http.StatusNotFound, "mailbox not found")
@@ -397,7 +545,65 @@ func (a *App) nextCustomFolderSortOrder(ctx context.Context, mailboxID string) (
 	return maxOrder + 1, nil
 }
 
+func (a *App) handleMailMessagesAll(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	if user == nil {
+		respondError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	entries, err := a.listAccessibleMailboxEntries(r.Context(), user.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load mailboxes")
+		return
+	}
+	if len(entries) == 0 {
+		respondJSON(w, http.StatusOK, map[string]any{"items": []MailMessage{}, "nextCursor": "", "totalCount": 0})
+		return
+	}
+	if labelID := strings.TrimSpace(r.URL.Query().Get("labelId")); labelID != "" {
+		clauses := make([]string, 0, len(entries))
+		args := make([]any, 0, len(entries)*2+1)
+		for _, e := range entries {
+			if e.Owner || e.Scope != "custom" {
+				clauses = append(clauses, `m.mailbox_id=?`)
+				args = append(args, e.ID)
+			} else {
+				clauses = append(clauses, `(m.mailbox_id=? AND EXISTS (SELECT 1 FROM mailbox_share_labels msl WHERE msl.share_id=? AND msl.label_id=?))`)
+				args = append(args, e.ID, e.ShareID, labelID)
+			}
+		}
+		args = append(args, labelID)
+		a.respondMailMessageList(w, r, nil, `(`+strings.Join(clauses, " OR ")+`) AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id=m.id AND ml.label_id=?)`, args)
+		return
+	}
+	folder := r.URL.Query().Get("folder")
+	if folder == "" {
+		folder = "Inbox"
+	}
+	normalized, err := normalizeFolderNameForUser(folder)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	clauses := make([]string, 0, len(entries))
+	args := make([]any, 0, len(entries)*3)
+	for _, e := range entries {
+		if e.Owner || e.Scope != "custom" {
+			clauses = append(clauses, `(m.mailbox_id=? AND EXISTS (SELECT 1 FROM folders f2 WHERE f2.id=m.folder_id AND lower(f2.name)=lower(?)))`)
+			args = append(args, e.ID, normalized)
+		} else {
+			clauses = append(clauses, `(m.mailbox_id=? AND EXISTS (SELECT 1 FROM folders f2 WHERE f2.id=m.folder_id AND lower(f2.name)=lower(?)) AND EXISTS (SELECT 1 FROM mailbox_share_folders msf WHERE msf.share_id=? AND msf.folder_id=m.folder_id))`)
+			args = append(args, e.ID, normalized, e.ShareID)
+		}
+	}
+	a.respondMailMessageList(w, r, nil, `(`+strings.Join(clauses, " OR ")+`)`, args)
+}
+
 func (a *App) handleMailMessages(w http.ResponseWriter, r *http.Request) {
+	if a.isAllMailboxesRequest(r) {
+		a.handleMailMessagesAll(w, r)
+		return
+	}
 	access, err := a.mailboxReadAccessForRequest(r)
 	if err != nil {
 		respondError(w, http.StatusNotFound, "mailbox not found")
@@ -502,6 +708,32 @@ func (a *App) handleMailMessageThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleStarredMessages(w http.ResponseWriter, r *http.Request) {
+	if a.isAllMailboxesRequest(r) {
+		user := currentUser(r)
+		if user == nil {
+			respondError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		entries, err := a.listAccessibleMailboxEntries(r.Context(), user.ID)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load mailboxes")
+			return
+		}
+		ids := make([]string, 0, len(entries))
+		args := make([]any, 0, len(entries))
+		for _, e := range entries {
+			if e.Owner || e.Scope != "custom" || e.IncludeStarred {
+				ids = append(ids, "?")
+				args = append(args, e.ID)
+			}
+		}
+		if len(ids) == 0 {
+			respondJSON(w, http.StatusOK, map[string]any{"items": []MailMessage{}, "nextCursor": "", "totalCount": 0})
+			return
+		}
+		a.respondMailMessageList(w, r, nil, `m.mailbox_id IN (`+strings.Join(ids, ",")+`) AND m.is_starred=1`, args)
+		return
+	}
 	access, err := a.mailboxReadAccessForRequest(r)
 	if err != nil {
 		respondError(w, http.StatusNotFound, "mailbox not found")
@@ -641,6 +873,57 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 }
 
 func (a *App) handleMailLabels(w http.ResponseWriter, r *http.Request) {
+	if a.isAllMailboxesRequest(r) {
+		user := currentUser(r)
+		if user == nil {
+			respondError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		entries, err := a.listAccessibleMailboxEntries(r.Context(), user.ID)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load mailboxes")
+			return
+		}
+		if len(entries) == 0 {
+			respondJSON(w, http.StatusOK, map[string]any{"items": []MailLabel{}})
+			return
+		}
+		clauses := make([]string, 0, len(entries))
+		args := make([]any, 0, len(entries)*2)
+		for _, e := range entries {
+			if e.Owner || e.Scope != "custom" {
+				clauses = append(clauses, `l.mailbox_id=?`)
+				args = append(args, e.ID)
+			} else {
+				clauses = append(clauses, `(l.mailbox_id=? AND EXISTS (SELECT 1 FROM mailbox_share_labels msl WHERE msl.share_id=? AND msl.label_id=l.id))`)
+				args = append(args, e.ID, e.ShareID)
+			}
+		}
+		rows, err := a.db.QueryContext(r.Context(), `SELECT l.id,l.mailbox_id,l.name,l.color
+			FROM mail_labels l
+			WHERE `+strings.Join(clauses, " OR ")+`
+			ORDER BY lower(l.name), l.id`, args...)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load labels")
+			return
+		}
+		defer rows.Close()
+		labels := []MailLabel{}
+		for rows.Next() {
+			var label MailLabel
+			if err := rows.Scan(&label.ID, &label.MailboxID, &label.Name, &label.Color); err != nil {
+				respondError(w, http.StatusInternalServerError, "failed to scan labels")
+				return
+			}
+			labels = append(labels, label)
+		}
+		if err := rows.Err(); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load labels")
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"items": labels})
+		return
+	}
 	access, err := a.mailboxReadAccessForRequest(r)
 	if err != nil {
 		respondError(w, http.StatusNotFound, "mailbox not found")
@@ -1383,15 +1666,26 @@ func (a *App) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleScheduledSends(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	mb, err := a.mailboxForCurrentUser(r)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "mailbox not found")
-		return
+	var rows *sql.Rows
+	var err error
+	if a.isAllMailboxesRequest(r) {
+		rows, err = a.db.QueryContext(r.Context(), `SELECT s.id,s.mailbox_id,s.draft_id,s.payload_json,s.send_at,s.status,s.error,s.created_at,s.updated_at,s.sent_at
+			FROM scheduled_sends s
+			JOIN mailboxes mb ON mb.id=s.mailbox_id
+			JOIN domains d ON d.id=mb.domain_id
+			WHERE s.user_id=? AND mb.status='active' AND d.status='active' AND s.status IN ('pending','sending','failed')
+			ORDER BY s.send_at ASC, s.created_at DESC`, user.ID)
+	} else {
+		mb, mbErr := a.mailboxForCurrentUser(r)
+		if mbErr != nil {
+			respondError(w, http.StatusNotFound, "mailbox not found")
+			return
+		}
+		rows, err = a.db.QueryContext(r.Context(), `SELECT id,mailbox_id,draft_id,payload_json,send_at,status,error,created_at,updated_at,sent_at
+			FROM scheduled_sends
+			WHERE user_id=? AND mailbox_id=? AND status IN ('pending','sending','failed')
+			ORDER BY send_at ASC, created_at DESC`, user.ID, mb.ID)
 	}
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id,mailbox_id,draft_id,payload_json,send_at,status,error,created_at,updated_at,sent_at
-		FROM scheduled_sends
-		WHERE user_id=? AND mailbox_id=? AND status IN ('pending','sending','failed')
-		ORDER BY send_at ASC, created_at DESC`, user.ID, mb.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load scheduled sends")
 		return
@@ -1428,10 +1722,17 @@ func (a *App) handleScheduledSends(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleSendQueue(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	mb, err := a.mailboxForCurrentUser(r)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "mailbox not found")
-		return
+	allMailboxes := a.isAllMailboxesRequest(r)
+	args := []any{user.ID}
+	where := `mb.user_id=?`
+	if !allMailboxes {
+		mb, err := a.mailboxForCurrentUser(r)
+		if err != nil {
+			respondError(w, http.StatusNotFound, "mailbox not found")
+			return
+		}
+		where += ` AND sq.mailbox_id=?`
+		args = append(args, mb.ID)
 	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	cursorCreatedAt, cursorID, offsetCursor, err := parseSendQueueCursor(r.URL.Query().Get("cursor"))
@@ -1440,8 +1741,6 @@ func (a *App) handleSendQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := 30
-	args := []any{user.ID, mb.ID}
-	where := `mb.user_id=? AND sq.mailbox_id=?`
 	if status != "" {
 		if !validSendQueueStatus(status) {
 			badRequest(w, errors.New("invalid send queue status"))

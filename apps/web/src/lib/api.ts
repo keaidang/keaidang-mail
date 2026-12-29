@@ -81,6 +81,43 @@ const MAIL_DELIVERY_TIMEOUT_MS = 60_000
 const EDGE_DIRECT_UPLOAD_THRESHOLD_BYTES = 700_000
 const IS_EDGE_GATEWAY = import.meta.env.VITE_GATEWAY_MODE === "edge"
 
+const PRESIGN_ID_FIELDS = new Set([
+  "id",
+  "mailboxId",
+  "folderId",
+  "draftId",
+  "threadId",
+  "attachmentId",
+  "labelId",
+])
+
+function prefixPresignedResponse<T>(value: T, nodeId: string, nodeName?: string): T {
+  const walk = (v: unknown, isTop: boolean): unknown => {
+    if (Array.isArray(v)) return v.map((item) => walk(item, false))
+    if (!v || typeof v !== "object") return v
+    const obj = v as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const [k, val] of Object.entries(obj)) {
+      if (
+        PRESIGN_ID_FIELDS.has(k) &&
+        typeof val === "string" &&
+        val.includes("_") &&
+        !val.includes("~")
+      ) {
+        out[k] = `${nodeId}~${val}`
+      } else {
+        out[k] = walk(val, false)
+      }
+    }
+    if (isTop && typeof out.id === "string") {
+      if (!out.nodeId) out.nodeId = nodeId
+      if (nodeName && !out.nodeName) out.nodeName = nodeName
+    }
+    return out
+  }
+  return walk(value, true) as T
+}
+
 async function sendViaGatewayOrPresigned<T>(
   path: string,
   kind: "send" | "draft" | "draft_update" | "schedule_send",
@@ -92,6 +129,8 @@ async function sendViaGatewayOrPresigned<T>(
   if (IS_EDGE_GATEWAY && byteLength >= EDGE_DIRECT_UPLOAD_THRESHOLD_BYTES) {
     const ticket = await request<{
       url: string
+      nodeId?: string
+      nodeName?: string
       payloadMailboxId?: string
       payloadDraftId?: string
     }>("/api/gateway/presign-send", {
@@ -107,12 +146,16 @@ async function sendViaGatewayOrPresigned<T>(
     if (ticket.payloadDraftId && "draftId" in directPayload) {
       directPayload.draftId = ticket.payloadDraftId
     }
-    return request<T>(ticket.url, {
+    const result = await request<T>(ticket.url, {
       method: "POST",
       credentials: "omit",
       body: JSON.stringify(directPayload),
       timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
     })
+    if (ticket.nodeId) {
+      return prefixPresignedResponse(result, ticket.nodeId, ticket.nodeName)
+    }
+    return result
   }
   return request<T>(path, {
     method: "POST",

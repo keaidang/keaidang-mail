@@ -559,8 +559,8 @@ export function MailPage() {
       canReadMail &&
       !isPlainInboxView &&
       (!restrictedSharedMailbox || !!folders.data?.items.some((item) => item.name === "Inbox")),
-    refetchInterval: mailRefreshInterval,
-    refetchIntervalInBackground: true,
+    refetchInterval: import.meta.env.VITE_GATEWAY_MODE === "edge" ? false : mailRefreshInterval,
+    refetchIntervalInBackground: false,
   })
   const messages = useInfiniteQuery({
     queryKey: [
@@ -1213,11 +1213,16 @@ export function MailPage() {
           // Ignore transient edge poll errors
         }
       }
+      const onVisible = () => {
+        if (document.visibilityState === "visible") void poll()
+      }
       const timer = window.setInterval(() => void poll(), 12_000)
+      document.addEventListener("visibilitychange", onVisible)
       void poll()
       return () => {
         stopped = true
         window.clearInterval(timer)
+        document.removeEventListener("visibilitychange", onVisible)
       }
     }
     const events = new EventSource("/api/events", { withCredentials: true })
@@ -1239,13 +1244,14 @@ export function MailPage() {
       mailView === "sendQueue"
     )
       return
+    if (import.meta.env.VITE_GATEWAY_MODE === "edge" && mailView !== "external") return
     if (mailView === "label" && !selectedLabelId) return
     if (mailView === "external" && (!externalImapEnabled || !selectedExternalAccountId)) return
 
     let stopped = false
     let inFlight = false
     const probeFirstPage = async () => {
-      if (inFlight) return
+      if (inFlight || document.visibilityState !== "visible") return
       inFlight = true
       setListAutoRefreshing(true)
       try {
@@ -5808,21 +5814,22 @@ function ComposeDialog({
   const [scheduleDialogOpen, setScheduleDialogOpen] = React.useState(false)
   const [sendIntent, setSendIntent] = React.useState<ComposeSendIntent | null>(null)
   const sendStartedRef = React.useRef(false)
+  const signatureAppliedRef = React.useRef(false)
   const lastSavedPayloadRef = React.useRef("")
   const [showCc, setShowCc] = React.useState(Boolean(draft?.cc))
   const [showBcc, setShowBcc] = React.useState(Boolean(draft?.bcc))
   const [sendSeparately, setSendSeparately] = React.useState(false)
   const defaultSignature = useQuery({
-    queryKey: ["signature", "default", initialMailboxId],
-    queryFn: () => api.defaultSignature(initialMailboxId),
-    enabled: open && !!initialMailboxId && canManageSignatures,
+    queryKey: ["signature", "default", activeMailboxId],
+    queryFn: () => api.defaultSignature(activeMailboxId),
+    enabled: open && !!activeMailboxId && canManageSignatures,
   })
   const signatureText = defaultSignature.data?.signature?.content || ""
-  const composerText =
-    draft?.html ||
-    (draft?.text !== undefined ? draft.text : signatureText ? `\n\n-- \n${signatureText}` : "")
+  const initialComposerText = draft?.html || draft?.text || ""
   const [body, setBody] = React.useState<ComposerValue>(() =>
-    draft?.html !== undefined ? htmlComposerValue(draft.html) : plainTextComposerValue(composerText)
+    draft?.html !== undefined
+      ? htmlComposerValue(draft.html)
+      : plainTextComposerValue(initialComposerText)
   )
   const maxAttachmentBytes = attachmentLimitBytes(limits)
   const maxAttachmentText = maxAttachmentBytes > 0 ? formatBytes(maxAttachmentBytes) : "不限"
@@ -5910,12 +5917,13 @@ function ComposeDialog({
   React.useEffect(() => {
     if (!open) return
     sendStartedRef.current = false
+    signatureAppliedRef.current = false
     const nextShowCc = Boolean(draft?.cc)
     const nextShowBcc = Boolean(draft?.bcc)
     const nextBody =
       draft?.html !== undefined
         ? htmlComposerValue(draft.html)
-        : plainTextComposerValue(composerText)
+        : plainTextComposerValue(draft?.text || "")
     lastSavedPayloadRef.current = JSON.stringify({
       mailboxId: initialMailboxId,
       to: splitEmails(draft?.to || ""),
@@ -5949,9 +5957,52 @@ function ComposeDialog({
     draft?.bcc,
     draft?.subject,
     draft?.html,
+    draft?.text,
     draft?.files,
     initialMailboxId,
-    composerText,
+  ])
+
+  React.useEffect(() => {
+    if (
+      !open ||
+      !signatureText ||
+      signatureAppliedRef.current ||
+      draft?.isDraft ||
+      draft?.html !== undefined ||
+      draft?.text !== undefined
+    ) {
+      return
+    }
+    if (body.text.trim() || htmlContainsMeaningfulContent(body.html)) return
+    signatureAppliedRef.current = true
+    const sigBody = plainTextComposerValue(`\n\n-- \n${signatureText}`)
+    setBody(sigBody)
+    lastSavedPayloadRef.current = JSON.stringify({
+      mailboxId: activeMailboxId,
+      to: splitEmails(toValue),
+      cc: showCc ? splitEmails(ccValue) : [],
+      bcc: showBcc ? splitEmails(bccValue) : [],
+      subject: subjectValue,
+      text: sigBody.text,
+      html: sigBody.html || plainTextToHtml(sigBody.text),
+      draftId,
+    })
+  }, [
+    open,
+    signatureText,
+    draft?.isDraft,
+    draft?.html,
+    draft?.text,
+    body.text,
+    body.html,
+    activeMailboxId,
+    toValue,
+    showCc,
+    ccValue,
+    showBcc,
+    bccValue,
+    subjectValue,
+    draftId,
   ])
 
   React.useEffect(() => {

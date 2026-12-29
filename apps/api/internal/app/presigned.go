@@ -76,7 +76,15 @@ func (a *App) handlePresignedAttachment(w http.ResponseWriter, r *http.Request) 
 			respondError(w, http.StatusForbidden, "admin access required")
 			return
 		}
+		if !userHasPermission(user, PermissionMessagesAttachment) {
+			respondError(w, http.StatusForbidden, "permission denied")
+			return
+		}
 		a.handleAdminAttachment(w, reqWithUser)
+		return
+	}
+	if !userHasPermission(user, PermissionMailAttachments) {
+		respondError(w, http.StatusForbidden, "permission denied")
 		return
 	}
 	a.handleAttachment(w, reqWithUser)

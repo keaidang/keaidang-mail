@@ -24,25 +24,25 @@ func (a *App) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		UnreadMessages  int64 `json:"unreadMessages"`
 		StorageBytes    int64 `json:"storageBytes"`
 	}
-	queries := []struct {
-		q    string
-		dest *int64
-	}{
-		{`SELECT COUNT(*) FROM users`, &out.Users},
-		{`SELECT COUNT(*) FROM users WHERE disabled=0`, &out.ActiveUsers},
-		{`SELECT COUNT(*) FROM domains`, &out.Domains},
-		{`SELECT COUNT(*) FROM mailboxes`, &out.Mailboxes},
-		{`SELECT COUNT(*) FROM mailboxes WHERE status='active'`, &out.ActiveMailboxes},
-		{`SELECT COUNT(*) FROM aliases`, &out.Aliases},
-		{`SELECT COUNT(*) FROM messages`, &out.Messages},
-		{`SELECT COUNT(*) FROM messages WHERE is_read=0`, &out.UnreadMessages},
-		{`SELECT COALESCE(SUM(size_bytes),0) FROM messages`, &out.StorageBytes},
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*), COALESCE(SUM(CASE WHEN disabled=0 THEN 1 ELSE 0 END),0) FROM users`).Scan(&out.Users, &out.ActiveUsers); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load overview")
+		return
 	}
-	for _, item := range queries {
-		if err := a.db.QueryRowContext(r.Context(), item.q).Scan(item.dest); err != nil {
-			respondError(w, http.StatusInternalServerError, "failed to load overview")
-			return
-		}
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM domains`).Scan(&out.Domains); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load overview")
+		return
+	}
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='active' THEN 1 ELSE 0 END),0) FROM mailboxes`).Scan(&out.Mailboxes, &out.ActiveMailboxes); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load overview")
+		return
+	}
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM aliases`).Scan(&out.Aliases); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load overview")
+		return
+	}
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END),0), COALESCE(SUM(size_bytes),0) FROM messages`).Scan(&out.Messages, &out.UnreadMessages, &out.StorageBytes); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load overview")
+		return
 	}
 	respondJSON(w, http.StatusOK, out)
 }

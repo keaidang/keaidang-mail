@@ -2,6 +2,7 @@ export const COMPOSITE_DELIM = "~"
 
 const ID_FIELDS = new Set([
   "id",
+  "userId",
   "domainId",
   "mailboxId",
   "targetMailboxId",
@@ -14,9 +15,19 @@ const ID_FIELDS = new Set([
   "aliasId",
   "shareId",
   "queueId",
+  "sourceJobId",
+  "destinationId",
+  "artifactId",
 ])
 
-const ID_ARRAY_FIELDS = new Set(["folderIds", "labelIds", "attachmentIds", "domainIds"])
+const ID_ARRAY_FIELDS = new Set([
+  "folderIds",
+  "labelIds",
+  "attachmentIds",
+  "domainIds",
+  "destinationIds",
+  "permissionGroupIds",
+])
 
 export function encodeCompositeId(nodeId: string, rawId: string): string {
   if (!rawId) return rawId
@@ -82,10 +93,10 @@ export function stripIdsDeep<T>(value: T, knownNodeIds: ReadonlySet<string>): T 
     const obj = v as Record<string, unknown>
     const out: Record<string, unknown> = {}
     for (const [k, val] of Object.entries(obj)) {
-      if (typeof val === "string") {
+      if (ID_FIELDS.has(k) && typeof val === "string") {
         const parsed = parseCompositeId(val, knownNodeIds)
         out[k] = parsed ? parsed.rawId : val
-      } else if (Array.isArray(val)) {
+      } else if (ID_ARRAY_FIELDS.has(k) && Array.isArray(val)) {
         out[k] = val.map((item) => {
           if (typeof item === "string") {
             const parsed = parseCompositeId(item, knownNodeIds)
@@ -93,8 +104,10 @@ export function stripIdsDeep<T>(value: T, knownNodeIds: ReadonlySet<string>): T 
           }
           return walk(item)
         })
-      } else {
+      } else if (Array.isArray(val) || (val && typeof val === "object")) {
         out[k] = walk(val)
+      } else {
+        out[k] = val
       }
     }
     return out

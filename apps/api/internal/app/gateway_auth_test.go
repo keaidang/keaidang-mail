@@ -177,4 +177,66 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	if recMismatch.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for presigned mailbox mismatch, got %d: %s", recMismatch.Code, recMismatch.Body.String())
 	}
+
+	// 12. Non-admin gateway role header cannot impersonate an existing admin user
+	reqRoleMismatch := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReq(t, reqRoleMismatch, secret, "admin@keaidang.local", "user", nil)
+	recRoleMismatch := httptest.NewRecorder()
+	router.ServeHTTP(recRoleMismatch, reqRoleMismatch)
+	if recRoleMismatch.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin role impersonating admin, got %d: %s", recRoleMismatch.Code, recRoleMismatch.Body.String())
+	}
+
+	// 13. Presigned attachment enforces mail.attachments.download permission
+	// Re-enable alice as a regular user with a permission group lacking mail.attachments.download.
+	enableBody := []byte(`{"email":"alice@example.com","displayName":"Alice Shadow","role":"user","disabled":false}`)
+	reqEnable := httptest.NewRequest(http.MethodPost, "/api/internal/users/sync", bytes.NewReader(enableBody))
+	reqEnable.Header.Set("Content-Type", "application/json")
+	signGatewayTestReq(t, reqEnable, secret, "", "", enableBody)
+	recEnable := httptest.NewRecorder()
+	router.ServeHTTP(recEnable, reqEnable)
+	if recEnable.Code != http.StatusOK {
+		t.Fatalf("re-enable alice: %d %s", recEnable.Code, recEnable.Body.String())
+	}
+	var aliceID string
+	if err := a.db.QueryRow(`SELECT id FROM users WHERE email=?`, "alice@example.com").Scan(&aliceID); err != nil {
+		t.Fatalf("lookup alice id: %v", err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.db.Exec(`INSERT INTO permission_groups(id,name,description,permissions_json,limits_json,system,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+		"grp_no_att", "No Attachments", "", `["mail.access","mail.messages.read"]`, `{"maxAttachmentMb":25}`, 0, now, now); err != nil {
+		t.Fatalf("insert permission group: %v", err)
+	}
+	if _, err := a.db.Exec(`DELETE FROM user_permission_groups WHERE user_id=?`, aliceID); err != nil {
+		t.Fatalf("clear alice groups: %v", err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO user_permission_groups(user_id,group_id,created_at) VALUES(?,?,?)`, aliceID, "grp_no_att", now); err != nil {
+		t.Fatalf("assign alice group: %v", err)
+	}
+	attSig := computePresignedAttachmentSig(secret, "att_forbidden", goodExp, "alice@example.com", "0")
+	reqAttDenied := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_forbidden?exp=%s&uid=alice@example.com&admin=0&sig=%s", goodExp, attSig), nil)
+	recAttDenied := httptest.NewRecorder()
+	router.ServeHTTP(recAttDenied, reqAttDenied)
+	if recAttDenied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for presigned attachment without permission, got %d: %s", recAttDenied.Code, recAttDenied.Body.String())
+	}
+
+	// 14. Native mailboxId=all endpoints return aggregated 200 responses
+	for _, ep := range []string{
+		"/api/mail/folders?mailboxId=all",
+		"/api/mail/labels?mailboxId=all",
+		"/api/mail/messages?mailboxId=all",
+		"/api/mail/starred?mailboxId=all",
+		"/api/mail/scheduled-sends?mailboxId=all",
+		"/api/mail/send-queue?mailboxId=all",
+		"/api/me/stats?mailboxId=all",
+	} {
+		reqAll := httptest.NewRequest(http.MethodGet, ep, nil)
+		signGatewayTestReq(t, reqAll, secret, "admin@keaidang.local", "admin", nil)
+		recAll := httptest.NewRecorder()
+		router.ServeHTTP(recAll, reqAll)
+		if recAll.Code != http.StatusOK {
+			t.Fatalf("expected 200 for native %s, got %d: %s", ep, recAll.Code, recAll.Body.String())
+		}
+	}
 }

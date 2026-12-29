@@ -7,10 +7,7 @@ const decoder = new TextDecoder()
 export const EDGE_COOKIE_SECURE = "__Host-keaidang_edge_session"
 export const EDGE_COOKIE_PLAIN = "keaidang_edge_session"
 
-function isSecureRequest(request: Request, env: EdgeEnv): boolean {
-  if (String(env.ALLOW_INSECURE_HTTP || "").toLowerCase() === "true") {
-    return new URL(request.url).protocol === "https:"
-  }
+function isSecureRequest(request: Request, _env: EdgeEnv): boolean {
   return new URL(request.url).protocol === "https:"
 }
 

@@ -652,6 +652,9 @@ func (a *App) handleDeleteBlockedSender(w http.ResponseWriter, r *http.Request) 
 func (a *App) handleMailStats(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	mailboxID := strings.TrimSpace(r.URL.Query().Get("mailboxId"))
+	if strings.EqualFold(mailboxID, "all") {
+		mailboxID = ""
+	}
 	args := []any{user.ID}
 	where := `mb.user_id=?`
 	if mailboxID != "" {
@@ -673,16 +676,21 @@ func (a *App) handleMailStats(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to load attachment stats")
 		return
 	}
+	var quotaMB int64
 	if mailboxID != "" {
-		var quotaMB int64
 		if err := a.db.QueryRowContext(r.Context(), `SELECT quota_mb FROM mailboxes WHERE id=? AND user_id=?`, mailboxID, user.ID).Scan(&quotaMB); err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to load quota")
 			return
 		}
-		stats.QuotaBytes = quotaMB * 1024 * 1024
-		if stats.QuotaBytes > 0 {
-			stats.QuotaUsedPct = float64(stats.StorageBytes) / float64(stats.QuotaBytes) * 100
+	} else {
+		if err := a.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(quota_mb),0) FROM mailboxes WHERE user_id=? AND status='active'`, user.ID).Scan(&quotaMB); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load quota")
+			return
 		}
+	}
+	stats.QuotaBytes = quotaMB * 1024 * 1024
+	if stats.QuotaBytes > 0 {
+		stats.QuotaUsedPct = float64(stats.StorageBytes) / float64(stats.QuotaBytes) * 100
 	}
 	rows, err := a.db.QueryContext(r.Context(), `SELECT f.name,f.role,COUNT(m.id),COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END),0),COALESCE(SUM(m.size_bytes),0)
 		FROM mailboxes mb JOIN folders f ON f.mailbox_id=mb.id LEFT JOIN messages m ON m.folder_id=f.id AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id)
@@ -692,13 +700,36 @@ func (a *App) handleMailStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
-	for rows.Next() {
-		var item MailStatsFolderCount
-		if err := rows.Scan(&item.Folder, &item.Role, &item.Count, &item.Unread, &item.Bytes); err != nil {
-			respondError(w, http.StatusInternalServerError, "failed to scan folder stats")
-			return
+	if mailboxID != "" {
+		for rows.Next() {
+			var item MailStatsFolderCount
+			if err := rows.Scan(&item.Folder, &item.Role, &item.Count, &item.Unread, &item.Bytes); err != nil {
+				respondError(w, http.StatusInternalServerError, "failed to scan folder stats")
+				return
+			}
+			stats.ByFolder = append(stats.ByFolder, item)
 		}
-		stats.ByFolder = append(stats.ByFolder, item)
+	} else {
+		folderIndex := map[string]int{}
+		for rows.Next() {
+			var item MailStatsFolderCount
+			if err := rows.Scan(&item.Folder, &item.Role, &item.Count, &item.Unread, &item.Bytes); err != nil {
+				respondError(w, http.StatusInternalServerError, "failed to scan folder stats")
+				return
+			}
+			key := strings.ToLower(strings.TrimSpace(item.Role))
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(item.Folder))
+			}
+			if idx, ok := folderIndex[key]; ok {
+				stats.ByFolder[idx].Count += item.Count
+				stats.ByFolder[idx].Unread += item.Unread
+				stats.ByFolder[idx].Bytes += item.Bytes
+			} else {
+				folderIndex[key] = len(stats.ByFolder)
+				stats.ByFolder = append(stats.ByFolder, item)
+			}
+		}
 	}
 	respondJSON(w, http.StatusOK, stats)
 }

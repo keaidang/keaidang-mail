@@ -1,6 +1,7 @@
 import { useQuery, type UseQueryOptions } from "@tanstack/react-query"
 import { api } from "@/lib/api"
 import type { User } from "@/lib/api"
+import { ApiError } from "@/lib/ui-errors"
 
 type MeResponse = { user: User }
 
@@ -10,7 +11,9 @@ export function useMe(
   return useQuery({
     queryKey: ["me"],
     queryFn: api.me,
-    retry: 1,
+    staleTime: 30_000,
+    retry: (failureCount, error) =>
+      !(error instanceof ApiError && error.status === 401) && failureCount < 1,
     ...options,
   })
 }
