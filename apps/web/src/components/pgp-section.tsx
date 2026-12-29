@@ -39,7 +39,7 @@ import {
 import { Separator } from "@/components/ui/separator"
 import { Textarea } from "@/components/ui/textarea"
 import { api, type Mailbox, type PGPContactKey, type PGPUserKey, type User } from "@/lib/api"
-import { uiMessage, uiText, useUiLanguage } from "@/lib/language"
+import { uiMessage, uiText, useLanguage as useUiLanguage } from "@/lib/language"
 import {
   evaluatePassphraseStrength,
   generatePGPKeyPair,
@@ -322,7 +322,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
           <div className="flex items-center gap-2">
             <Badge variant={unlocked.length > 0 ? "secondary" : "outline"}>
               {unlocked.length > 0
-                ? uiMessage("已解锁 {0} 把私钥", [String(unlocked.length)])
+                ? uiText("已解锁 {0} 把私钥", [String(unlocked.length)])
                 : uiText("私钥已锁定")}
             </Badge>
             <Button
@@ -354,7 +354,9 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="cloud">{uiText("加密云同步（口令保护，跨设备可用）")}</SelectItem>
+                <SelectItem value="cloud">
+                  {uiText("加密云同步（口令保护，跨设备可用）")}
+                </SelectItem>
                 <SelectItem value="local">{uiText("仅存当前浏览器（IndexedDB）")}</SelectItem>
               </SelectContent>
             </Select>
@@ -608,7 +610,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                         </div>
                         {item.expiresAt && (
                           <div className="text-xs text-muted-foreground">
-                            {uiMessage("有效期至：{0}", [
+                            {uiText("有效期至：{0}", [
                               new Date(item.expiresAt).toLocaleDateString(),
                             ])}
                           </div>

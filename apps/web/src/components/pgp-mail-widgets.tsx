@@ -31,7 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { api, type MailMessage, type PGPLookupEntry, type PGPUserKey } from "@/lib/api"
-import { uiMessage, uiText, useUiLanguage, type Language } from "@/lib/language"
+import { uiText, useLanguage as useUiLanguage, type Language } from "@/lib/language"
 import {
   decryptIncomingRawMail,
   getUnlockedFingerprints,
@@ -130,11 +130,8 @@ export function PGPComposeControls({
   }, [lookup.data?.items, normalizedRecipients, senderKey, onResolvedKeysChange])
 
   const isEncryptedMode = mode === "mime_encrypted" || mode === "inline_encrypted"
-  const senderUnlocked = senderKey
-    ? unlocked.includes(senderKey.fingerprint.toUpperCase())
-    : false
-  const needUnlock =
-    (mode === "mime_signed" || mode === "inline_signed" || sign) && !senderUnlocked
+  const senderUnlocked = senderKey ? unlocked.includes(senderKey.fingerprint.toUpperCase()) : false
+  const needUnlock = (mode === "mime_signed" || mode === "inline_signed" || sign) && !senderUnlocked
 
   async function submitUnlock(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -142,11 +139,7 @@ export function PGPComposeControls({
     try {
       const armored =
         senderKey.encryptedPrivateKeyArmored ||
-        (await getLocalEncryptedPrivateKey(
-          userId,
-          senderKey.mailboxAddress,
-          senderKey.fingerprint
-        ))
+        (await getLocalEncryptedPrivateKey(userId, senderKey.mailboxAddress, senderKey.fingerprint))
       if (!armored) {
         toast({ title: uiText("当前设备未找到加密私钥，请先导入私钥") })
         return
@@ -269,7 +262,7 @@ export function PGPComposeControls({
               if (!found) {
                 return (
                   <Badge key={email} variant="destructive">
-                    {uiMessage("{0}：缺公钥", [email])}
+                    {uiText("{0}：缺公钥", [email])}
                   </Badge>
                 )
               }
@@ -279,8 +272,8 @@ export function PGPComposeControls({
                   variant={found.trustStatus === "verified" ? "default" : "secondary"}
                 >
                   {found.trustStatus === "verified"
-                    ? uiMessage("{0}：已核验", [email])
-                    : uiMessage("{0}：未核验", [email])}
+                    ? uiText("{0}：已核验", [email])
+                    : uiText("{0}：未核验", [email])}
                 </Badge>
               )
             })}
@@ -365,8 +358,7 @@ export function PGPMessageReader({
       } catch {
         if (!cancelled) {
           setResult({
-            isEncrypted:
-              message.pgpType === "encrypted" || message.pgpType === "inline_encrypted",
+            isEncrypted: message.pgpType === "encrypted" || message.pgpType === "inline_encrypted",
             isSigned: false,
             bodyText: "",
             bodyHtml: "",
@@ -474,12 +466,12 @@ export function PGPMessageReader({
           )}
           {result?.signatureStatus === "unknown_key" && (
             <Badge variant="outline">
-              {uiMessage("未找到发件人公钥 ({0})", [result.signerKeyId || ""])}
+              {uiText("未找到发件人公钥 ({0})", [result.signerKeyId || ""])}
             </Badge>
           )}
           {result?.decryptedByKeyId && (
             <span className="font-mono text-xs text-muted-foreground">
-              {uiMessage("解密密钥：{0}", [result.decryptedByKeyId])}
+              {uiText("解密密钥：{0}", [result.decryptedByKeyId])}
             </span>
           )}
         </div>
@@ -513,7 +505,9 @@ export function PGPMessageReader({
       {!loading && result?.error === "locked" && (
         <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed p-8 text-center">
           <Lock className="h-8 w-8 text-muted-foreground" />
-          <div className="text-sm font-medium">{uiText("此邮件已端到端加密，解锁私钥后查看内容")}</div>
+          <div className="text-sm font-medium">
+            {uiText("此邮件已端到端加密，解锁私钥后查看内容")}
+          </div>
           <Button
             type="button"
             onClick={() => {
@@ -738,7 +732,7 @@ function DiscoverKeyImportButton({
             <DialogTitle>{uiText("发现不同指纹的公钥")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-2 text-sm">
-            <div>{uiMessage("{0} 已存在其他指纹的公钥。", [targetEmail])}</div>
+            <div>{uiText("{0} 已存在其他指纹的公钥。", [targetEmail])}</div>
             <div className="break-all rounded border bg-muted/40 p-2 font-mono text-xs">
               {formatFingerprint(discovered.fingerprint)}
             </div>

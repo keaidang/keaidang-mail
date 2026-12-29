@@ -64,11 +64,7 @@ jobs:
         run: pnpm --dir apps/web run lint
 
       - name: Check formatting
-        run: |
-          if ! pnpm --dir apps/web run format:check; then
-            pnpm --dir apps/web exec prettier --write src/components/pgp-mail-widgets.tsx src/components/pgp-section.tsx src/lib/pgp/types.ts
-            git -C apps/web diff
-          fi
+        run: pnpm --dir apps/web run format:check
 
       - name: Build web (edge gateway mode)
         env:

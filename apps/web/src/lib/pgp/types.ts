@@ -2,17 +2,9 @@ export type PGPKeyAlgorithm = "ecc_curve25519" | "rsa_4096"
 export type PGPTrustStatus = "unverified" | "verified" | "revoked"
 export type PGPKeySource = "manual" | "attachment" | "autocrypt"
 export type PGPComposeMode =
-  | "none"
-  | "mime_encrypted"
-  | "mime_signed"
-  | "inline_encrypted"
-  | "inline_signed"
+  "none" | "mime_encrypted" | "mime_signed" | "inline_encrypted" | "inline_signed"
 export type PGPSignatureStatus =
-  | "none"
-  | "valid_verified"
-  | "valid_unverified"
-  | "invalid"
-  | "unknown_key"
+  "none" | "valid_verified" | "valid_unverified" | "invalid" | "unknown_key"
 
 export type PGPUserKey = {
   id: string
