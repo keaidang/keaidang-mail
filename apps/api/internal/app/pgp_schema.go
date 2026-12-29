@@ -102,6 +102,7 @@ func migrateExternalSchemaV13(ctx context.Context, conn *sql.Conn, driver string
 		return fmt.Errorf("unexpected schema before v13: %d/%d", count, version)
 	}
 	var executor externalSchemaExecutor = conn
+	var rowQueryer dbQueryer = conn
 	var tx *sql.Tx
 	if driver == databaseDriverPostgres {
 		var err error
@@ -111,9 +112,20 @@ func migrateExternalSchemaV13(ctx context.Context, conn *sql.Conn, driver string
 		}
 		defer tx.Rollback()
 		executor = tx
+		rowQueryer = tx
 	}
-	if _, err := executor.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN pgp_type VARCHAR(32) NOT NULL DEFAULT ''`); err != nil {
+	var hasPGPType int
+	colCheck := `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='messages' AND column_name='pgp_type'`
+	if driver == databaseDriverMySQL {
+		colCheck = `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='messages' AND column_name='pgp_type'`
+	}
+	if err := rowQueryer.QueryRowContext(ctx, colCheck).Scan(&hasPGPType); err != nil {
 		return err
+	}
+	if hasPGPType == 0 {
+		if _, err := executor.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN pgp_type VARCHAR(32) NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
 	}
 	for _, stmt := range pgpSchema() {
 		if driver == databaseDriverMySQL && strings.HasPrefix(stmt, "CREATE TABLE ") {

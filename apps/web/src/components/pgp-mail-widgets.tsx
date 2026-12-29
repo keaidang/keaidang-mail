@@ -338,6 +338,7 @@ export function PGPMessageReader({
 
   React.useEffect(() => subscribePGPUnlocked(() => setUnlocked(getUnlockedFingerprints())), [])
 
+  const unlockedKey = unlocked.join(",")
   const isPGP = Boolean(message.pgpType)
   const myKeys = useQuery({
     queryKey: ["pgp-user-keys"],
@@ -380,7 +381,7 @@ export function PGPMessageReader({
     return () => {
       cancelled = true
     }
-  }, [isPGP, message.id, message.from, message.pgpType, unlocked.join(",")])
+  }, [isPGP, message.id, message.from, message.pgpType, unlockedKey])
 
   React.useEffect(() => {
     return () => {
