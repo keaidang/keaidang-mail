@@ -297,6 +297,7 @@ export type MailMessage = {
   sendQueueId?: string
   sendQueueStatus?: SendQueueStatus
   externalAccountId?: string
+  pgpType?: "encrypted" | "signed" | "inline_encrypted" | "inline_signed" | ""
 }
 export type DNSRecord = { type: string; name: string; value: string; ttl: number }
 export type DNSCheckResult = {
@@ -321,6 +322,10 @@ export type SendPayload = {
   text: string
   html: string
   attachments: { filename: string; contentType: string; contentBase64: string }[]
+  pgpMode?: "mime_encrypted" | "mime_signed" | "inline_encrypted" | "inline_signed"
+  pgpContentType?: string
+  rawPgpBody?: string
+  autocrypt?: string
 }
 export type DraftPayload = Omit<SendPayload, "attachments"> & {
   attachments?: SendPayload["attachments"]

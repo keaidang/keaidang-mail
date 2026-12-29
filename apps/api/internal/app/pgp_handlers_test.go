@@ -1,0 +1,332 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func buildTestArmor(blockType string, packet []byte) string {
+	b64 := base64.StdEncoding.EncodeToString(packet)
+	return "-----BEGIN PGP " + blockType + "-----\n\n" + b64 + "\n=AAAA\n-----END PGP " + blockType + "-----"
+}
+
+func makeTestPacket(tag byte, body []byte) []byte {
+	out := make([]byte, 0, 2+len(body))
+	out = append(out, 0xC0|(tag&0x3f))
+	out = append(out, byte(len(body)))
+	out = append(out, body...)
+	return out
+}
+
+func makeV4Ed25519SecretBody(s2kUsage byte) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte(4)
+	buf.Write([]byte{0, 0, 0, 1})
+	buf.WriteByte(22)
+	oid := []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01}
+	buf.WriteByte(byte(len(oid)))
+	buf.Write(oid)
+	var bits [2]byte
+	binary.BigEndian.PutUint16(bits[:], 263)
+	buf.Write(bits[:])
+	buf.WriteByte(0x40)
+	buf.Write(make([]byte, 32))
+	buf.WriteByte(s2kUsage)
+	if s2kUsage != 0 {
+		buf.Write([]byte{9, 3, 8, 1, 2, 3, 4, 5, 6, 7, 8, 96})
+	}
+	return buf.Bytes()
+}
+
+func TestPGPEncryptedPrivateKeyGuard(t *testing.T) {
+	t.Parallel()
+	plainArmor := buildTestArmor("PRIVATE KEY BLOCK", makeTestPacket(5, makeV4Ed25519SecretBody(0)))
+	if err := isEncryptedArmoredPrivateKey(plainArmor); err == nil {
+		t.Fatal("expected unencrypted private key (s2kUsage=0) to be rejected")
+	}
+	encArmor := buildTestArmor("PRIVATE KEY BLOCK", makeTestPacket(5, makeV4Ed25519SecretBody(254)))
+	if err := isEncryptedArmoredPrivateKey(encArmor); err != nil {
+		t.Fatalf("expected encrypted private key (s2kUsage=254) to pass, got: %v", err)
+	}
+	mixed := append(makeTestPacket(5, makeV4Ed25519SecretBody(254)), makeTestPacket(7, makeV4Ed25519SecretBody(0))...)
+	if err := isEncryptedArmoredPrivateKey(buildTestArmor("PRIVATE KEY BLOCK", mixed)); err == nil {
+		t.Fatal("expected mixed key with plaintext subkey to be rejected")
+	}
+}
+
+func TestBuildMIMEPassesRawPGPVerbatim(t *testing.T) {
+	t.Parallel()
+	rawBody := "--b1\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n--b1\r\nContent-Type: application/octet-stream; name=\"encrypted.asc\"\r\n\r\n-----BEGIN PGP MESSAGE-----\r\n\r\nZm9v\r\n-----END PGP MESSAGE-----\r\n--b1--\r\n"
+	ct := `multipart/encrypted; protocol="application/pgp-encrypted"; boundary="b1"`
+	out, err := BuildMIME(MIMEMessage{
+		From:           "k@9o.pw",
+		To:             []string{"peer@example.com"},
+		Subject:        "...",
+		MessageID:      "<m1@9o.pw>",
+		Date:           time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC),
+		PGPContentType: ct,
+		RawPGPBody:     rawBody,
+		Autocrypt:      "addr=k@9o.pw; prefer-encrypt=mutual; keydata=AAA",
+	})
+	if err != nil {
+		t.Fatalf("BuildMIME failed: %v", err)
+	}
+	s := string(out)
+	if !strings.Contains(s, "Content-Type: "+ct+"\r\n") {
+		t.Fatalf("missing PGP Content-Type header in:\n%s", s)
+	}
+	if !strings.Contains(s, "Autocrypt: addr=k@9o.pw") {
+		t.Fatalf("missing Autocrypt header in:\n%s", s)
+	}
+	if !strings.Contains(s, "\r\n\r\n"+rawBody) {
+		t.Fatalf("raw PGP body was altered:\n%s", s)
+	}
+}
+
+func TestParseMaildirPGPMIME(t *testing.T) {
+	a := newTestApp(t)
+	rawEnc := strings.Join([]string{
+		"From: alice@example.com",
+		"To: k@9o.pw",
+		"Subject: ...",
+		"Message-Id: <enc1@example.com>",
+		"Date: Tue, 29 Dec 2026 10:00:00 +0000",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="enc"`,
+		"",
+		"--enc",
+		"Content-Type: application/pgp-encrypted",
+		"",
+		"Version: 1",
+		"--enc",
+		`Content-Type: application/octet-stream; name="encrypted.asc"`,
+		"",
+		"-----BEGIN PGP MESSAGE-----",
+		"",
+		"Zm9v",
+		"-----END PGP MESSAGE-----",
+		"--enc--",
+	}, "\r\n")
+	msg, atts, err := a.parseMaildirMessage([]byte(rawEnc), "k@9o.pw")
+	if err != nil {
+		t.Fatalf("parseMaildirMessage encrypted failed: %v", err)
+	}
+	if msg.PGPType != "encrypted" {
+		t.Fatalf("expected pgpType=encrypted, got %q", msg.PGPType)
+	}
+	if len(atts) != 0 {
+		t.Fatalf("expected 0 exposed attachments for PGP/MIME encrypted mail, got %d", len(atts))
+	}
+	if msg.BodyText != "" || msg.BodyHTML != "" {
+		t.Fatalf("expected empty plaintext body for encrypted mail")
+	}
+
+	rawSig := strings.Join([]string{
+		"From: bob@example.com",
+		"To: k@9o.pw",
+		"Subject: Signed",
+		"Message-Id: <sig1@example.com>",
+		"Date: Tue, 29 Dec 2026 10:00:00 +0000",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/signed; micalg=pgp-sha256; protocol="application/pgp-signature"; boundary="sig"`,
+		"",
+		"--sig",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Hello signed world",
+		"--sig",
+		`Content-Type: application/pgp-signature; name="signature.asc"`,
+		"",
+		"-----BEGIN PGP SIGNATURE-----",
+		"",
+		"YmFy",
+		"-----END PGP SIGNATURE-----",
+		"--sig--",
+	}, "\r\n")
+	smsg, satts, err := a.parseMaildirMessage([]byte(rawSig), "k@9o.pw")
+	if err != nil {
+		t.Fatalf("parseMaildirMessage signed failed: %v", err)
+	}
+	if smsg.PGPType != "signed" {
+		t.Fatalf("expected pgpType=signed, got %q", smsg.PGPType)
+	}
+	if len(satts) != 0 {
+		t.Fatalf("expected signature.asc stripped from normal attachments, got %d", len(satts))
+	}
+	if !strings.Contains(smsg.BodyText, "Hello signed world") {
+		t.Fatalf("expected signed text fallback, got %q", smsg.BodyText)
+	}
+}
+
+func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
+	const secret = "test-pgp-gateway-secret-32bytes!!"
+	dir := newTestDir(t)
+	maildir := filepath.Join(dir, "maildir")
+	if err := os.MkdirAll(maildir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestAppWithConfig(t, Config{
+		Addr:              ":0",
+		DBPath:            filepath.Join(dir, "keaidang.db"),
+		DataDir:           filepath.Join(dir, "data"),
+		MaildirRoot:       maildir,
+		CookieName:        "keaidang_test",
+		SessionTTLHours:   24,
+		AdminEmail:        "admin@keaidang.local",
+		AdminPassword:     "ChangeMe123!",
+		PublicHostname:    "mail.example.test",
+		PublicBaseURL:     "http://localhost:5173",
+		AllowInsecureHTTP: true,
+		GatewaySecret:     secret,
+	})
+	router := a.Router()
+	ctx := context.Background()
+
+	// Provision two separate users via gateway HMAC auth.
+	call := func(method, path, userEmail string, payload any) *httptest.ResponseRecorder {
+		var body []byte
+		if payload != nil {
+			body, _ = json.Marshal(payload)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("X-Keaidang-Ensure-User", "true")
+		signGatewayTestReq(t, req, secret, userEmail, "user", body)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	pub1 := buildTestArmor("PUBLIC KEY BLOCK", makeTestPacket(6, []byte{4, 0, 0, 0, 1, 22}))
+	encPriv1 := buildTestArmor("PRIVATE KEY BLOCK", makeTestPacket(5, makeV4Ed25519SecretBody(254)))
+	plainPriv := buildTestArmor("PRIVATE KEY BLOCK", makeTestPacket(5, makeV4Ed25519SecretBody(0)))
+	fp1 := strings.Repeat("A", 40)
+	fp2 := strings.Repeat("B", 40)
+
+	// 1. Plaintext private key MUST be rejected with 400.
+	recPlain := call(http.MethodPost, "/api/me/pgp/keys", "alice@9o.pw", map[string]any{
+		"mailboxAddress":             "k@9o.pw",
+		"fingerprint":                fp1,
+		"keyId":                      "0123456789ABCDEF",
+		"algorithm":                  "ecc_curve25519",
+		"publicKeyArmored":           pub1,
+		"encryptedPrivateKeyArmored": plainPriv,
+	})
+	if recPlain.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for plaintext private key, got %d: %s", recPlain.Code, recPlain.Body.String())
+	}
+
+	// 2. Two mailboxes under the same user each keep their own independent default key.
+	for _, item := range []struct{ addr, fp string }{{"k@9o.pw", fp1}, {"k@cg.ax", fp2}} {
+		rec := call(http.MethodPost, "/api/me/pgp/keys", "alice@9o.pw", map[string]any{
+			"mailboxAddress":             item.addr,
+			"fingerprint":                item.fp,
+			"keyId":                      "0123456789ABCDEF",
+			"algorithm":                  "ecc_curve25519",
+			"publicKeyArmored":           pub1,
+			"encryptedPrivateKeyArmored": encPriv1,
+			"isDefault":                  true,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create key %s failed: %d %s", item.addr, rec.Code, rec.Body.String())
+		}
+	}
+	var defaultCount int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pgp_user_keys WHERE is_default=1`).Scan(&defaultCount); err != nil {
+		t.Fatal(err)
+	}
+	if defaultCount != 2 {
+		t.Fatalf("expected 2 independent mailbox defaults, got %d", defaultCount)
+	}
+
+	// 3. Another user looking up k@cg.ax MUST NOT see alice's key.
+	recLookup := call(http.MethodGet, "/api/me/pgp/lookup?emails=k@cg.ax", "bob@9o.pw", nil)
+	if recLookup.Code != http.StatusOK || strings.Contains(recLookup.Body.String(), fp2) {
+		t.Fatalf("privacy leak: bob saw alice's key: %d %s", recLookup.Code, recLookup.Body.String())
+	}
+
+	// 4. Anti-substitution check on contact keys.
+	recC1 := call(http.MethodPost, "/api/me/pgp/contacts", "alice@9o.pw", map[string]any{
+		"email":            "peer@example.com",
+		"fingerprint":      fp1,
+		"keyId":            "0123456789ABCDEF",
+		"algorithm":        "ecc_curve25519",
+		"publicKeyArmored": pub1,
+	})
+	if recC1.Code != http.StatusCreated {
+		t.Fatalf("create contact key failed: %d %s", recC1.Code, recC1.Body.String())
+	}
+	recC2 := call(http.MethodPost, "/api/me/pgp/contacts", "alice@9o.pw", map[string]any{
+		"email":            "peer@example.com",
+		"fingerprint":      fp2,
+		"keyId":            "FEDCBA9876543210",
+		"algorithm":        "ecc_curve25519",
+		"publicKeyArmored": pub1,
+	})
+	if recC2.Code != http.StatusConflict || !strings.Contains(recC2.Body.String(), "fingerprint_mismatch") {
+		t.Fatalf("expected 409 fingerprint_mismatch, got %d: %s", recC2.Code, recC2.Body.String())
+	}
+
+	// 5. Raw message endpoint returns exact Maildir bytes only to the owner.
+	var aliceID string
+	if err := a.db.QueryRowContext(ctx, `SELECT id FROM users WHERE email=?`, "alice@9o.pw").Scan(&aliceID); err != nil {
+		t.Fatal(err)
+	}
+	domID := newID("dom")
+	mbID := newID("mbx")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := a.db.ExecContext(ctx, `INSERT INTO domains(id,name,status,dkim_selector,dkim_public_key,dns_status,created_at) VALUES(?,?,?,?,?,?,?)`, domID, "9o.pw", "active", "lanqin", "", "pending", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.db.ExecContext(ctx, `INSERT INTO mailboxes(id,user_id,domain_id,local_part,address,display_name,quota_mb,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, mbID, aliceID, domID, "alice", "alice@9o.pw", "Alice", 1024, "active", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folderID, err := a.ensureFolder(ctx, mbID, "Inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawContent := "From: peer@example.com\r\nTo: alice@9o.pw\r\nSubject: ...\r\n\r\nciphertext\r\n"
+	rawFile := filepath.Join(maildir, "raw-test.eml")
+	if err := os.WriteFile(rawFile, []byte(rawContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	msgID, err := a.insertMessage(ctx, storedMessage{
+		MailboxID:  mbID,
+		FolderID:   folderID,
+		MessageUID: newID("uid"),
+		MessageID:  "<raw1@example.com>",
+		Subject:    "...",
+		From:       "peer@example.com",
+		To:         []string{"alice@9o.pw"},
+		SentAt:     time.Now().UTC(),
+		ReceivedAt: time.Now().UTC(),
+		Snippet:    "[Encrypted Message]",
+		RawPath:    rawFile,
+		PGPType:    "encrypted",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recRaw := call(http.MethodGet, "/api/mail/messages/"+msgID+"/raw", "alice@9o.pw", nil)
+	if recRaw.Code != http.StatusOK || recRaw.Body.String() != rawContent {
+		t.Fatalf("raw endpoint mismatch: %d %q", recRaw.Code, recRaw.Body.String())
+	}
+	recRawBob := call(http.MethodGet, "/api/mail/messages/"+msgID+"/raw", "bob@9o.pw", nil)
+	if recRawBob.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-owner raw fetch, got %d", recRawBob.Code)
+	}
+}

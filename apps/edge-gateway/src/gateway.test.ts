@@ -1080,3 +1080,79 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
     globalThis.fetch = origFetch
   }
 })
+
+test("PGP endpoints route to primary node and raw message endpoint preserves RFC 822 bytes", async () => {
+  const env = makeEnv(false)
+  const calls: Array<{ url: string; method: string }> = []
+  const rawEml = "From: a@example.com\r\nTo: k@cg.ax\r\nSubject: ...\r\n\r\nciphertext\r\n"
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const method = init?.method || "GET"
+    calls.push({ url, method })
+    if (url === "https://sg.example.test/api/auth/login") {
+      return new Response(
+        JSON.stringify({
+          user: { id: "usr_k", email: "k@9o.pw", displayName: "K", role: "admin" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://sg.example.test/api/me/pgp/keys") {
+      return new Response(JSON.stringify({ items: [{ id: "pgpk_1", mailboxAddress: "k@9o.pw" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/mail/messages/mail_raw1/raw") {
+      return new Response(rawEml, {
+        status: 200,
+        headers: {
+          "Content-Type": "message/rfc822",
+          "Content-Disposition": 'attachment; filename="message.eml"',
+        },
+      })
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  }) as typeof fetch
+
+  try {
+    const login = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@9o.pw", password: "pw" }),
+      }),
+      env,
+    })
+    const cookieHeader = (login.headers.get("Set-Cookie") || "").split(";")[0]
+
+    const pgpRes = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/me/pgp/keys", {
+        method: "GET",
+        headers: { Cookie: cookieHeader },
+      }),
+      env,
+    })
+    assert.equal(pgpRes.status, 200)
+    assert.ok(calls.some((c) => c.url === "https://sg.example.test/api/me/pgp/keys"))
+
+    const rawRes = await handleGatewayRequest({
+      request: new Request("https://work.9o.pw/api/mail/messages/us~mail_raw1/raw", {
+        method: "GET",
+        headers: { Cookie: cookieHeader },
+      }),
+      env,
+    })
+    assert.equal(rawRes.status, 200)
+    assert.equal(rawRes.headers.get("Content-Type"), "message/rfc822")
+    assert.equal(rawRes.headers.get("Content-Disposition"), 'attachment; filename="message.eml"')
+    assert.equal(await rawRes.text(), rawEml)
+    assert.ok(calls.some((c) => c.url === "https://us.example.test/api/mail/messages/mail_raw1/raw"))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})

@@ -8,6 +8,7 @@ import {
 import { errorMessage } from "@/lib/ui-errors"
 import { LanguageSelector } from "@/components/language-selector"
 import { MailStatistics } from "@/components/mail-statistics"
+import { PGPSection } from "@/components/pgp-section"
 
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -27,6 +28,7 @@ import {
   KeyRound,
   Laptop,
   Link2,
+  Lock,
   LogOut,
   Mail,
   MailCheck,
@@ -153,6 +155,7 @@ type Tab =
   | "mailboxes"
   | "sharing"
   | "clients"
+  | "pgp"
   | "signatures"
   | "contacts"
   | "cleanup"
@@ -172,6 +175,7 @@ const tabs: Record<Tab, { label: string; icon: React.ReactNode }> = {
   mailboxes: { label: "邮箱管理", icon: <Mail className="h-4 w-4" /> },
   sharing: { label: "邮箱共享", icon: <Share2 className="h-4 w-4" /> },
   clients: { label: "第三方客户端", icon: <Laptop className="h-4 w-4" /> },
+  pgp: { label: "PGP 加密", icon: <Lock className="h-4 w-4" /> },
   signatures: { label: "签名管理", icon: <KeyRound className="h-4 w-4" /> },
   contacts: { label: "联系人管理", icon: <Contact className="h-4 w-4" /> },
   cleanup: { label: "邮件清理", icon: <Trash2 className="h-4 w-4" /> },
@@ -222,6 +226,7 @@ export function ProfilePage() {
     if (key === "mailboxes") return canAccessMail || canApplyMailbox
     if (key === "sharing") return canAccessMail && canReadMail
     if (key === "clients") return canAccessMail
+    if (key === "pgp") return canAccessMail
     if (key === "signatures") return canManageSignatures
     if (key === "contacts") return canManageContacts
     if (key === "cleanup") return canOrganizeMail
@@ -1054,6 +1059,7 @@ export function ProfilePage() {
           pending={createBlocked.isPending}
         />
       )
+    if (tab === "pgp") return <PGPSection mailboxes={mailboxes.data?.items || []} user={user!} />
     if (tab === "stats")
       return (
         <StatsSection

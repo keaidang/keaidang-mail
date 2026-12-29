@@ -28,9 +28,12 @@ type MIMEMessage struct {
 	Subject     string
 	Text        string
 	HTML        string
-	MessageID   string
-	Date        time.Time
-	Attachments []AttachmentInput
+	MessageID      string
+	Date           time.Time
+	Attachments    []AttachmentInput
+	PGPContentType string
+	RawPGPBody     string
+	Autocrypt      string
 }
 
 func BuildMIME(m MIMEMessage) ([]byte, error) {
@@ -52,6 +55,19 @@ func BuildMIME(m MIMEMessage) ([]byte, error) {
 	writeHeader("Message-ID", m.MessageID)
 	writeHeader("Date", m.Date.Format(time.RFC1123Z))
 	writeHeader("MIME-Version", "1.0")
+	if autocrypt := normalizeAutocryptHeader(m.Autocrypt); autocrypt != "" {
+		writeHeader("Autocrypt", autocrypt)
+	}
+
+	if strings.TrimSpace(m.RawPGPBody) != "" && strings.TrimSpace(m.PGPContentType) != "" {
+		writeHeader("Content-Type", m.PGPContentType)
+		buf.WriteString("\r\n")
+		buf.WriteString(m.RawPGPBody)
+		if !strings.HasSuffix(m.RawPGPBody, "\r\n") {
+			buf.WriteString("\r\n")
+		}
+		return buf.Bytes(), nil
+	}
 
 	mixed := multipart.NewWriter(&buf)
 	writeHeader("Content-Type", `multipart/mixed; boundary="`+mixed.Boundary()+`"`)

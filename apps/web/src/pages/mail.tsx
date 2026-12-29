@@ -67,6 +67,7 @@ import {
   Link,
   List,
   ListOrdered,
+  Lock,
   Mail,
   MailCheck,
   Moon,
@@ -199,6 +200,9 @@ import {
 } from "@/components/ui/sidebar"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
 import { MailAttachment } from "@/components/mail-attachment"
+import { PGPComposeControls, PGPMessageReader } from "@/components/pgp-mail-widgets"
+import { encryptOutgoingMail, isFingerprintUnlocked } from "@/lib/pgp/client"
+import type { PGPComposeMode, PGPLookupEntry, PGPUserKey } from "@/lib/pgp/types"
 import { useMe } from "@/hooks/use-me"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useToast } from "@/hooks/use-toast"
@@ -233,6 +237,7 @@ type ComposeDraft = {
   html?: string
   files?: File[]
   isDraft?: boolean
+  pgpMode?: PGPComposeMode
 }
 type MailFilter = "all" | "unread" | "starred" | "attachments"
 type MailView = "folder" | "starred" | "label" | "scheduled" | "sendQueue" | "external"
@@ -1541,12 +1546,14 @@ export function MailPage() {
   }
   function openReply(message: MailMessage) {
     if (!canSendSelectedMailbox) return
+    const isEncrypted =
+      message.pgpType === "encrypted" || message.pgpType === "inline_encrypted"
     openCompose({
       key: `reply-${message.id}-${Date.now()}`,
       mailboxId: message.mailboxId,
       to: message.from,
       subject: withPrefix(message.subject, "Re:"),
-      ...quoteMessage(message),
+      ...(isEncrypted ? { text: "", html: "", pgpMode: "mime_encrypted" } : quoteMessage(message)),
     })
   }
   function openForward(message: MailMessage) {
@@ -4891,6 +4898,7 @@ function CompactMessageDetail({
 
 function TranslatableMailBody({ message, language }: { message: MailMessage; language: Language }) {
   useUiLanguage()
+  const me = useMe()
 
   const [translatedText, setTranslatedText] = React.useState("")
   const [translatedHtml, setTranslatedHtml] = React.useState("")
@@ -4937,7 +4945,7 @@ function TranslatableMailBody({ message, language }: { message: MailMessage; lan
     resetTranslation()
   }, [language, message.id, resetTranslation])
 
-  return (
+  const bodyNode = (
     <>
       {(shouldShow || translatedText) && (
         <div className="mb-4 rounded-lg border bg-muted/30 p-3 text-sm">
@@ -4990,6 +4998,14 @@ function TranslatableMailBody({ message, language }: { message: MailMessage; lan
         <MailHtmlFrame bodyHtml={message.bodyHtml} bodyText={message.bodyText} />
       )}
     </>
+  )
+  return (
+    <PGPMessageReader
+      message={message}
+      language={language}
+      userId={me.data?.user?.id || ""}
+      fallback={bodyNode}
+    />
   )
 }
 
@@ -5102,6 +5118,12 @@ function CompactMessageRow({
             </div>
           </div>
           <div className="mt-1 flex min-w-0 items-center gap-2 sm:mt-0">
+            {(message.pgpType === "encrypted" || message.pgpType === "inline_encrypted") && (
+              <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            )}
+            {(message.pgpType === "signed" || message.pgpType === "inline_signed") && (
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            )}
             <span className="truncate font-medium">{message.subject}</span>
             {(message.threadCount || 0) > 1 && (
               <Badge
@@ -5701,6 +5723,12 @@ function MessageRow({
             </div>
           </div>
           <div className="mb-1 flex min-w-0 items-center gap-2">
+            {(message.pgpType === "encrypted" || message.pgpType === "inline_encrypted") && (
+              <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            )}
+            {(message.pgpType === "signed" || message.pgpType === "inline_signed") && (
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            )}
             <span className="min-w-0 truncate text-sm">{message.subject}</span>
             {scheduled && (
               <Badge
@@ -5777,6 +5805,7 @@ function ComposeDialog({
   useUiLanguage()
 
   const { toast } = useToast()
+  const me = useMe()
   const qc = useQueryClient()
   const selectableMailboxes = React.useMemo(
     () => (mailboxes || []).filter((item) => item.id !== "all" && item.access !== "read"),
@@ -5819,6 +5848,26 @@ function ComposeDialog({
   const [showCc, setShowCc] = React.useState(Boolean(draft?.cc))
   const [showBcc, setShowBcc] = React.useState(Boolean(draft?.bcc))
   const [sendSeparately, setSendSeparately] = React.useState(false)
+  const [pgpMode, setPgpMode] = React.useState<PGPComposeMode>(draft?.pgpMode || "none")
+  const [protectSubject, setProtectSubject] = React.useState(true)
+  const [pgpSign, setPgpSign] = React.useState(true)
+  const [attachPublicKey, setAttachPublicKey] = React.useState(false)
+  const [hideKeyIds, setHideKeyIds] = React.useState(false)
+  const [pgpResolved, setPgpResolved] = React.useState<{
+    senderKey?: PGPUserKey
+    recipientKeys: Record<string, PGPLookupEntry>
+    missingRecipients: string[]
+  }>({ recipientKeys: {}, missingRecipients: [] })
+  const handlePGPResolvedChange = React.useCallback(
+    (state: {
+      senderKey?: PGPUserKey
+      recipientKeys: Record<string, PGPLookupEntry>
+      missingRecipients: string[]
+    }) => {
+      setPgpResolved(state)
+    },
+    []
+  )
   const defaultSignature = useQuery({
     queryKey: ["signature", "default", activeMailboxId],
     queryFn: () => api.defaultSignature(activeMailboxId),
@@ -5947,6 +5996,11 @@ function ComposeDialog({
     setShowCc(nextShowCc)
     setShowBcc(nextShowBcc)
     setSendSeparately(false)
+    setPgpMode(draft?.pgpMode || "none")
+    setProtectSubject(true)
+    setPgpSign(true)
+    setAttachPublicKey(false)
+    setHideKeyIds(false)
     setFiles(draft?.files || [])
     setDraftAttachments([])
     setAttachmentsTouched(false)
@@ -5961,6 +6015,7 @@ function ComposeDialog({
     draft?.html,
     draft?.text,
     draft?.files,
+    draft?.pgpMode,
     initialMailboxId,
   ])
 
@@ -6020,7 +6075,15 @@ function ComposeDialog({
   }, [files])
 
   React.useEffect(() => {
-    if (!open || sendStartedRef.current || !hasDraftContent || !canManageDrafts) return
+    if (
+      !open ||
+      sendStartedRef.current ||
+      !hasDraftContent ||
+      !canManageDrafts ||
+      pgpMode !== "none"
+    ) {
+      return
+    }
     const payloadKey = JSON.stringify({ ...composePayload, draftId })
     if (payloadKey === lastSavedPayloadRef.current) return
     const timer = window.setTimeout(async () => {
@@ -6041,7 +6104,7 @@ function ComposeDialog({
       }
     }, 5000)
     return () => window.clearTimeout(timer)
-  }, [open, hasDraftContent, composePayload, draftId, qc, canManageDrafts])
+  }, [open, hasDraftContent, composePayload, draftId, qc, canManageDrafts, pgpMode])
 
   function buildSendWarnings(attachmentsCount: number) {
     const warnings: string[] = []
@@ -6051,6 +6114,12 @@ function ComposeDialog({
       warnings.push("正文还是空的。")
     if (/(附件|附上|见附件|attached|attachment)/i.test(normalizedBody) && attachmentsCount === 0)
       warnings.push("正文提到了附件，但还没有添加附件。")
+    if (
+      (pgpMode === "mime_encrypted" || pgpMode === "inline_encrypted") &&
+      files.reduce((sum, f) => sum + f.size, 0) >= 500_000
+    ) {
+      warnings.push("加密总体积可能超过网关直传上限（700 KB），建议精简附件。")
+    }
     return warnings
   }
 
@@ -6111,12 +6180,105 @@ function ComposeDialog({
     if (!canSend) return
     if (!effectiveMailbox || !activeMailboxId) return
     if (!attachmentsWithinLimit()) return
-    const attachments = await Promise.all(files.map(fileToAttachment))
     const to = splitEmails(toValue)
     const cc = showCc ? splitEmails(ccValue) : []
     const bcc = showBcc ? splitEmails(bccValue) : []
     const text = body.text
     const html = body.html || plainTextToHtml(text)
+    const separateRecipients = Array.from(new Set([...to, ...cc, ...bcc]))
+
+    if (pgpMode !== "none") {
+      const senderKey = pgpResolved.senderKey
+      if (!senderKey) {
+        toast({ title: uiText("当前发件邮箱尚未生成 PGP 密钥") })
+        return
+      }
+      const isEncrypted = pgpMode === "mime_encrypted" || pgpMode === "inline_encrypted"
+      const needsSign =
+        pgpMode === "mime_signed" || pgpMode === "inline_signed" || (isEncrypted && pgpSign)
+      if (needsSign && !isFingerprintUnlocked(senderKey.fingerprint)) {
+        toast({ title: uiText("请先解锁发件私钥后再签名或发送") })
+        return
+      }
+      if (isEncrypted && pgpResolved.missingRecipients.length > 0) {
+        toast({
+          title: uiText("存在缺少可用公钥的收件人"),
+          description: pgpResolved.missingRecipients.join(", "),
+        })
+        return
+      }
+      const decAttachments = await Promise.all(
+        files.map(async (file) => ({
+          filename: file.name,
+          contentType: file.type || "application/octet-stream",
+          data: new Uint8Array(await file.arrayBuffer()),
+          sizeBytes: file.size,
+        }))
+      )
+      const encryptOne = async (targetTo: string[], targetCc: string[], targetBcc: string[]) => {
+        const recipients = Array.from(
+          new Set([...targetTo, ...targetCc, ...targetBcc].map((r) => r.toLowerCase()))
+        )
+        const pubKeys = Array.from(
+          new Set([
+            senderKey.publicKeyArmored,
+            ...recipients.map((r) => pgpResolved.recipientKeys[r]?.publicKeyArmored).filter(Boolean),
+          ])
+        ) as string[]
+        const encrypted = await encryptOutgoingMail({
+          mode: pgpMode,
+          subject: subjectValue,
+          text,
+          html,
+          attachments: decAttachments,
+          protectSubject,
+          sign: needsSign,
+          attachPublicKey,
+          hideKeyIds,
+          senderEmail: effectiveMailbox.address,
+          senderPublicKeyArmored: senderKey.publicKeyArmored,
+          senderFingerprint: needsSign ? senderKey.fingerprint : undefined,
+          recipientPublicKeys: pubKeys,
+        })
+        return {
+          mailboxId: activeMailboxId,
+          to: targetTo,
+          cc: targetCc,
+          bcc: targetBcc,
+          subject: encrypted.outerSubject,
+          text: "",
+          html: "",
+          attachments: [],
+          pgpMode: encrypted.pgpMode,
+          pgpContentType: encrypted.pgpContentType,
+          rawPgpBody: encrypted.rawPgpBody,
+          autocrypt: encrypted.autocrypt,
+        } satisfies SendPayload
+      }
+      confirmOrRun({
+        title: isEncrypted ? "确认发送端到端加密邮件？" : "确认发送 PGP 签名邮件？",
+        confirmText: sendSeparately && separateRecipients.length > 1 ? "继续分别发送" : "继续发送",
+        warnings: buildSendWarnings(decAttachments.length),
+        onConfirm: () => {
+          void (async () => {
+            try {
+              const payloads =
+                sendSeparately && separateRecipients.length > 0
+                  ? await Promise.all(separateRecipients.map((r) => encryptOne([r], [], [])))
+                  : [await encryptOne(to, cc, bcc)]
+              sendStartedRef.current = true
+              setSendIntent(null)
+              send.mutate(payloads)
+            } catch (err) {
+              toast({ title: uiText("PGP 加密失败"), description: errorMessage(err) })
+            }
+          })()
+        },
+      })
+      return
+    }
+
+    const attachments = await Promise.all(files.map(fileToAttachment))
     const payload: SendPayload = {
       mailboxId: activeMailboxId,
       to,
@@ -6127,7 +6289,6 @@ function ComposeDialog({
       html,
       attachments,
     }
-    const separateRecipients = Array.from(new Set([...to, ...cc, ...bcc]))
     const payloads =
       sendSeparately && separateRecipients.length > 0
         ? separateRecipients.map((recipient): SendPayload => ({
@@ -6159,6 +6320,10 @@ function ComposeDialog({
   }
   async function scheduleAt(sendAt: string) {
     if (!canSchedule) return
+    if (pgpMode !== "none") {
+      toast({ title: uiText("PGP 加密或签名邮件暂不支持定时发送") })
+      return
+    }
     if (!effectiveMailbox || !activeMailboxId) {
       toast({ title: "请选择发件邮箱" })
       return
@@ -6327,6 +6492,26 @@ function ComposeDialog({
                 className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
               />
             </ComposeField>
+            <PGPComposeControls
+              userId={me.data?.user?.id || ""}
+              senderAddress={effectiveMailbox?.address || ""}
+              recipients={[
+                ...splitEmails(toValue),
+                ...(showCc ? splitEmails(ccValue) : []),
+                ...(showBcc ? splitEmails(bccValue) : []),
+              ]}
+              mode={pgpMode}
+              protectSubject={protectSubject}
+              sign={pgpSign}
+              attachPublicKey={attachPublicKey}
+              hideKeyIds={hideKeyIds}
+              onModeChange={setPgpMode}
+              onProtectSubjectChange={setProtectSubject}
+              onSignChange={setPgpSign}
+              onAttachPublicKeyChange={setAttachPublicKey}
+              onHideKeyIdsChange={setHideKeyIds}
+              onResolvedKeysChange={handlePGPResolvedChange}
+            />
             <MailBodyComposer
               defaultValue={composerDefaultText}
               defaultHtml={draft?.html}

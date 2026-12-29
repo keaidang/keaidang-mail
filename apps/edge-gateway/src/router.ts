@@ -574,12 +574,16 @@ async function passthroughNodeJson(
 ): Promise<Response> {
   const contentType = res.headers.get("Content-Type") || ""
   if (!contentType.includes("application/json")) {
+    const extraHeaders: Record<string, string> = {}
+    const contentDisposition = res.headers.get("Content-Disposition")
+    if (contentDisposition) extraHeaders["Content-Disposition"] = contentDisposition
     return new Response(res.body, {
       status: res.status,
       headers: {
         "Content-Type": contentType || "application/octet-stream",
         "Cache-Control": "no-store",
         ...SECURITY_HEADERS,
+        ...extraHeaders,
       },
     })
   }

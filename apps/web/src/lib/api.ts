@@ -74,7 +74,10 @@ import type {
   BackupDriveClientConfiguration,
   BackupDriveClientPayload,
 } from "./api-types"
+import type { PGPContactKey, PGPLookupEntry, PGPUserKey } from "./pgp/types"
+import { lockAllPGPKeys } from "./pgp/client"
 export * from "./api-types"
+export type { PGPContactKey, PGPLookupEntry, PGPUserKey }
 
 const REQUEST_TIMEOUT_MS = 15_000
 const MAIL_DELIVERY_TIMEOUT_MS = 60_000
@@ -230,7 +233,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
-  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  logout: () => {
+    void lockAllPGPKeys()
+    return request<{ ok: boolean }>("/api/auth/logout", { method: "POST" })
+  },
   me: () => request<{ user: User }>("/api/me"),
   linuxDoIdentity: () => request<LinuxDoIdentity>("/api/me/auth/linuxdo"),
   startLinuxDoLink: (payload: { currentPassword: string; twoFactorCode?: string }) =>
@@ -1014,4 +1020,88 @@ export const api = {
     }),
   delete: (id: string) =>
     request<{ ok: boolean }>(`/api/mail/messages/${id}`, { method: "DELETE" }),
+  messageRaw: async (id: string): Promise<Uint8Array> => {
+    const res = await fetch(`/api/mail/messages/${id}/raw`, {
+      credentials: "same-origin",
+      cache: "no-store",
+    })
+    if (!res.ok) {
+      let msg = res.statusText || "failed to load raw message"
+      try {
+        const data = (await res.json()) as { error?: string }
+        if (data.error) msg = data.error
+      } catch {
+        // ignore non-json error body
+      }
+      throw new ApiError(res.status, msg)
+    }
+    return new Uint8Array(await res.arrayBuffer())
+  },
+  pgpUserKeys: (mailboxAddress?: string) => {
+    const q = mailboxAddress ? `?mailboxAddress=${encodeURIComponent(mailboxAddress)}` : ""
+    return request<ListResponse<PGPUserKey>>(`/api/me/pgp/keys${q}`)
+  },
+  createPGPUserKey: (payload: {
+    mailboxAddress: string
+    fingerprint: string
+    keyId: string
+    algorithm: string
+    publicKeyArmored: string
+    encryptedPrivateKeyArmored?: string
+    isDefault?: boolean
+    expiresAt?: string
+  }) =>
+    request<PGPUserKey>("/api/me/pgp/keys", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updatePGPUserKey: (
+    id: string,
+    payload: {
+      isDefault?: boolean
+      publicKeyArmored?: string
+      encryptedPrivateKeyArmored?: string
+      revoked?: boolean
+    }
+  ) =>
+    request<PGPUserKey>(`/api/me/pgp/keys/${id}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deletePGPUserKey: (id: string) =>
+    request<{ ok: boolean }>(`/api/me/pgp/keys/${id}`, { method: "DELETE" }),
+  pgpContactKeys: (email?: string) => {
+    const q = email ? `?email=${encodeURIComponent(email)}` : ""
+    return request<ListResponse<PGPContactKey>>(`/api/me/pgp/contacts${q}`)
+  },
+  createPGPContactKey: (payload: {
+    email: string
+    displayName?: string
+    fingerprint: string
+    keyId: string
+    algorithm: string
+    publicKeyArmored: string
+    trustStatus?: "unverified" | "verified" | "revoked"
+    source?: "manual" | "attachment" | "autocrypt"
+    expiresAt?: string
+    confirmDifferent?: boolean
+  }) =>
+    request<PGPContactKey>("/api/me/pgp/contacts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updatePGPContactKey: (
+    id: string,
+    payload: { displayName?: string; trustStatus?: "unverified" | "verified" | "revoked" }
+  ) =>
+    request<PGPContactKey>(`/api/me/pgp/contacts/${id}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deletePGPContactKey: (id: string) =>
+    request<{ ok: boolean }>(`/api/me/pgp/contacts/${id}`, { method: "DELETE" }),
+  pgpLookup: (emails: string[]) =>
+    request<ListResponse<PGPLookupEntry>>(
+      `/api/me/pgp/lookup?emails=${encodeURIComponent(emails.join(","))}`
+    ),
 }

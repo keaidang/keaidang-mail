@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const externalSchemaVersion = 12
+const externalSchemaVersion = 13
 
 var externalSchemaTables = []string{
 	"domain_collections",
@@ -65,6 +65,8 @@ var externalSchemaTables = []string{
 	"users",
 	"user_notifications",
 	"mailbox_push_requests",
+	"pgp_user_keys",
+	"pgp_contact_keys",
 }
 
 // initializeExternalSchema initializes an empty PostgreSQL or MySQL database.
@@ -161,6 +163,9 @@ func initializeExternalSchemaOnConn(ctx context.Context, conn *sql.Conn, driver 
 			return err
 		}
 		if err := migrateExternalSchemaV12(ctx, conn, driver); err != nil {
+			return err
+		}
+		if err := migrateExternalSchemaV13(ctx, conn, driver); err != nil {
 			return err
 		}
 		pushTable := strings.Replace(mailboxPushExternalTable(driver), "CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)

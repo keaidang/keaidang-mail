@@ -5734,5 +5734,573 @@
   "部署节点": {
     "zh-TW": "部署節點",
     "en": "Target node"
+  },
+  "{0} 已存在其他指纹的公钥。": {
+    "zh-TW": "{0} 已存在其他指紋的公鑰。",
+    "en": "Another public key fingerprint already exists for {0}."
+  },
+  "{0}：缺公钥": {
+    "zh-TW": "{0}：缺公鑰",
+    "en": "{0}: missing key"
+  },
+  "{0}：未核验": {
+    "zh-TW": "{0}：未核驗",
+    "en": "{0}: unverified"
+  },
+  "{0}：已核验": {
+    "zh-TW": "{0}：已核驗",
+    "en": "{0}: verified"
+  },
+  "1 年": {
+    "zh-TW": "1 年",
+    "en": "1 year"
+  },
+  "1 小时无操作自动锁定": {
+    "zh-TW": "1 小時無操作自動鎖定",
+    "en": "Auto-lock after 1 hour"
+  },
+  "15 分钟无操作自动锁定": {
+    "zh-TW": "15 分鐘無操作自動鎖定",
+    "en": "Auto-lock after 15 minutes"
+  },
+  "2 年": {
+    "zh-TW": "2 年",
+    "en": "2 years"
+  },
+  "ASCII Armored 公钥": {
+    "zh-TW": "ASCII Armored 公鑰",
+    "en": "ASCII Armored public key"
+  },
+  "Inline PGP 加密": {
+    "zh-TW": "Inline PGP 加密",
+    "en": "Inline PGP encrypt"
+  },
+  "Inline PGP 签名": {
+    "zh-TW": "Inline PGP 簽名",
+    "en": "Inline PGP sign"
+  },
+  "PGP 安全": {
+    "zh-TW": "PGP 安全",
+    "en": "PGP security"
+  },
+  "PGP 加密": {
+    "zh-TW": "PGP 加密",
+    "en": "PGP encryption"
+  },
+  "PGP 加密或签名邮件暂不支持定时发送": {
+    "zh-TW": "PGP 加密或簽名郵件暫不支援定時傳送",
+    "en": "Scheduled sending is not supported for PGP encrypted or signed messages"
+  },
+  "PGP 加密失败": {
+    "zh-TW": "PGP 加密失敗",
+    "en": "PGP encryption failed"
+  },
+  "PGP 数字签名": {
+    "zh-TW": "PGP 數位簽名",
+    "en": "PGP digital signature"
+  },
+  "PGP/MIME 加密": {
+    "zh-TW": "PGP/MIME 加密",
+    "en": "PGP/MIME encrypt"
+  },
+  "PGP/MIME 仅签名": {
+    "zh-TW": "PGP/MIME 僅簽名",
+    "en": "PGP/MIME sign only"
+  },
+  "保护主题": {
+    "zh-TW": "保護主旨",
+    "en": "Protect subject"
+  },
+  "备注名": {
+    "zh-TW": "備註名",
+    "en": "Display name"
+  },
+  "标记已核验": {
+    "zh-TW": "標記已核驗",
+    "en": "Mark verified"
+  },
+  "不加密（普通邮件）": {
+    "zh-TW": "不加密（一般郵件）",
+    "en": "None (standard email)"
+  },
+  "查看二维码": {
+    "zh-TW": "檢視 QR Code",
+    "en": "Show QR code"
+  },
+  "此邮件已端到端加密，解锁私钥后查看内容": {
+    "zh-TW": "此郵件已端到端加密，解鎖私鑰後檢視內容",
+    "en": "This message is end-to-end encrypted. Unlock your private key to view it."
+  },
+  "存在缺少可用公钥的收件人": {
+    "zh-TW": "存在缺少可用公鑰的收件者",
+    "en": "Some recipients are missing a usable public key"
+  },
+  "当前发件邮箱尚未生成 PGP 密钥": {
+    "zh-TW": "目前寄件信箱尚未產生 PGP 金鑰",
+    "en": "No PGP key is configured for the sending mailbox"
+  },
+  "当前设备未找到加密私钥，请先导入私钥": {
+    "zh-TW": "目前裝置未找到加密私鑰，請先匯入私鑰",
+    "en": "Encrypted private key not found on this device. Please import it first."
+  },
+  "当前设备未找到加密私钥，无法开启云同步": {
+    "zh-TW": "目前裝置未找到加密私鑰，無法開啟雲端同步",
+    "en": "Encrypted private key not found on this device. Cannot enable cloud sync."
+  },
+  "当前设备无加密私钥": {
+    "zh-TW": "目前裝置無加密私鑰",
+    "en": "No encrypted private key on this device"
+  },
+  "当前已解锁的私钥无法解密此邮件，请解锁对应的收件邮箱私钥。": {
+    "zh-TW": "目前已解鎖的私鑰無法解密此郵件，請解鎖對應的收件信箱私鑰。",
+    "en": "Unlocked private keys cannot decrypt this message. Unlock the matching mailbox key."
+  },
+  "导出公钥": {
+    "zh-TW": "匯出公鑰",
+    "en": "Export public key"
+  },
+  "导入发件人公钥": {
+    "zh-TW": "匯入寄件者公鑰",
+    "en": "Import sender key"
+  },
+  "导入公钥": {
+    "zh-TW": "匯入公鑰",
+    "en": "Import public key"
+  },
+  "导入联系人公钥": {
+    "zh-TW": "匯入聯絡人公鑰",
+    "en": "Import contact key"
+  },
+  "导入密钥": {
+    "zh-TW": "匯入金鑰",
+    "en": "Import key"
+  },
+  "导入自有密钥 (.asc)": {
+    "zh-TW": "匯入自有金鑰 (.asc)",
+    "en": "Import own key (.asc)"
+  },
+  "吊销": {
+    "zh-TW": "撤銷",
+    "en": "Revoke"
+  },
+  "吊销 OpenPGP 密钥": {
+    "zh-TW": "撤銷 OpenPGP 金鑰",
+    "en": "Revoke OpenPGP key"
+  },
+  "吊销失败": {
+    "zh-TW": "撤銷失敗",
+    "en": "Revocation failed"
+  },
+  "吊销证书（可选；留空则使用已解锁私钥生成）": {
+    "zh-TW": "撤銷憑證（選填；留空則使用已解鎖私鑰產生）",
+    "en": "Revocation certificate (optional; leave blank to revoke with unlocked private key)"
+  },
+  "独立域名密钥": {
+    "zh-TW": "獨立網域金鑰",
+    "en": "Isolated per-mailbox key"
+  },
+  "端到端加密安全设置": {
+    "zh-TW": "端到端加密安全設定",
+    "en": "End-to-end encryption security"
+  },
+  "发件人公钥已导入": {
+    "zh-TW": "寄件者公鑰已匯入",
+    "en": "Sender public key imported"
+  },
+  "发现不同指纹的公钥": {
+    "zh-TW": "發現不同指紋的公鑰",
+    "en": "Different public key fingerprint detected"
+  },
+  "附加我的公钥": {
+    "zh-TW": "附加我的公鑰",
+    "en": "Attach my public key"
+  },
+  "复制指纹": {
+    "zh-TW": "複製指紋",
+    "en": "Copy fingerprint"
+  },
+  "该公钥已在公钥簿中": {
+    "zh-TW": "該公鑰已在公鑰簿中",
+    "en": "This public key is already in your keyring"
+  },
+  "公钥": {
+    "zh-TW": "公鑰",
+    "en": "Public key"
+  },
+  "关闭页面即锁定": {
+    "zh-TW": "關閉頁面即鎖定",
+    "en": "Lock when tab closes"
+  },
+  "加密算法": {
+    "zh-TW": "加密演算法",
+    "en": "Algorithm"
+  },
+  "加密云同步": {
+    "zh-TW": "加密雲端同步",
+    "en": "Encrypted cloud sync"
+  },
+  "加密云同步（口令保护，跨设备可用）": {
+    "zh-TW": "加密雲端同步（口令保護，跨裝置可用）",
+    "en": "Encrypted cloud sync (passphrase-protected, cross-device)"
+  },
+  "加密总体积可能超过网关直传上限（700 KB），建议精简附件。": {
+    "zh-TW": "加密總體積可能超過閘道直傳上限（700 KB），建議精簡附件。",
+    "en": "Encrypted payload may exceed the 700 KB gateway limit. Consider reducing attachments."
+  },
+  "检测到该邮箱已存在不同指纹的公钥，请勾选确认后再添加": {
+    "zh-TW": "檢測到該信箱已存在不同指紋的公鑰，請勾選確認後再新增",
+    "en": "Another fingerprint already exists for this address. Confirm before adding."
+  },
+  "检测到未加密的明文私钥，已拒绝导入": {
+    "zh-TW": "檢測到未加密的明文私鑰，已拒絕匯入",
+    "en": "Unencrypted plaintext private key rejected"
+  },
+  "解密密钥：{0}": {
+    "zh-TW": "解密金鑰：{0}",
+    "en": "Decrypted with key: {0}"
+  },
+  "解锁": {
+    "zh-TW": "解鎖",
+    "en": "Unlock"
+  },
+  "解锁 PGP 私钥": {
+    "zh-TW": "解鎖 PGP 私鑰",
+    "en": "Unlock PGP private key"
+  },
+  "解锁并解密": {
+    "zh-TW": "解鎖並解密",
+    "en": "Unlock & decrypt"
+  },
+  "解锁发件私钥": {
+    "zh-TW": "解鎖寄件私鑰",
+    "en": "Unlock sender key"
+  },
+  "解锁其他私钥": {
+    "zh-TW": "解鎖其他私鑰",
+    "en": "Unlock another key"
+  },
+  "仅本地": {
+    "zh-TW": "僅本機",
+    "en": "Local only"
+  },
+  "仅存当前浏览器（IndexedDB）": {
+    "zh-TW": "僅存目前瀏覽器（IndexedDB）",
+    "en": "This browser only (IndexedDB)"
+  },
+  "警告：该联系人已存在其他指纹的公钥，我已核实并确认添加新指纹。": {
+    "zh-TW": "警告：該聯絡人已存在其他指紋的公鑰，我已核實並確認新增新指紋。",
+    "en": "Warning: another fingerprint exists for this contact. I have verified and confirm adding this new key."
+  },
+  "开启云同步": {
+    "zh-TW": "開啟雲端同步",
+    "en": "Enable cloud sync"
+  },
+  "口令错误或私钥损坏": {
+    "zh-TW": "口令錯誤或私鑰損壞",
+    "en": "Incorrect passphrase or corrupted private key"
+  },
+  "立即锁定": {
+    "zh-TW": "立即鎖定",
+    "en": "Lock now"
+  },
+  "联系人公钥 (.asc)": {
+    "zh-TW": "聯絡人公鑰 (.asc)",
+    "en": "Contact public key (.asc)"
+  },
+  "联系人公钥簿": {
+    "zh-TW": "聯絡人公鑰簿",
+    "en": "Contact keyring"
+  },
+  "联系人公钥簿仅接受公钥，请勿粘贴私钥": {
+    "zh-TW": "聯絡人公鑰簿僅接受公鑰，請勿貼上私鑰",
+    "en": "Only public keys are accepted here. Do not paste a private key."
+  },
+  "联系人公钥已导入": {
+    "zh-TW": "聯絡人公鑰已匯入",
+    "en": "Contact public key imported"
+  },
+  "联系人邮箱": {
+    "zh-TW": "聯絡人信箱",
+    "en": "Contact email"
+  },
+  "两次输入的口令不一致": {
+    "zh-TW": "兩次輸入的口令不一致",
+    "en": "Passphrases do not match"
+  },
+  "密钥口令（不可找回）": {
+    "zh-TW": "金鑰口令（無法找回）",
+    "en": "Key passphrase (cannot be recovered)"
+  },
+  "密钥口令至少 8 位": {
+    "zh-TW": "金鑰口令至少 8 位",
+    "en": "Passphrase must be at least 8 characters"
+  },
+  "密钥已导入": {
+    "zh-TW": "金鑰已匯入",
+    "en": "Key imported"
+  },
+  "密钥已吊销": {
+    "zh-TW": "金鑰已撤銷",
+    "en": "Key revoked"
+  },
+  "默认存储：": {
+    "zh-TW": "預設儲存：",
+    "en": "Default storage:"
+  },
+  "签名无效": {
+    "zh-TW": "簽名無效",
+    "en": "Invalid signature"
+  },
+  "签名有效（未核验公钥）": {
+    "zh-TW": "簽名有效（未核驗公鑰）",
+    "en": "Valid signature (unverified key)"
+  },
+  "签名有效（已核验）": {
+    "zh-TW": "簽名有效（已核驗）",
+    "en": "Valid signature (verified)"
+  },
+  "请立即备份密钥与吊销证书": {
+    "zh-TW": "請立即備份金鑰與撤銷憑證",
+    "en": "Back up your key and revocation certificate"
+  },
+  "请填写联系人邮箱": {
+    "zh-TW": "請填寫聯絡人信箱",
+    "en": "Please enter the contact email"
+  },
+  "请同时提供对应的公钥，或从 Thunderbird 导出带公钥的加密私钥包": {
+    "zh-TW": "請同時提供對應的公鑰，或從 Thunderbird 匯出帶公鑰的加密私鑰包",
+    "en": "Please import the corresponding public key (.asc) first"
+  },
+  "请先解锁发件私钥后再签名或发送": {
+    "zh-TW": "請先解鎖寄件私鑰後再簽名或傳送",
+    "en": "Unlock your sender private key before signing or sending"
+  },
+  "请粘贴吊销证书或先解锁私钥": {
+    "zh-TW": "請貼上撤銷憑證或先解鎖私鑰",
+    "en": "Paste a revocation certificate or unlock the private key first"
+  },
+  "取消核验": {
+    "zh-TW": "取消核驗",
+    "en": "Unverify"
+  },
+  "确认吊销": {
+    "zh-TW": "確認撤銷",
+    "en": "Confirm revoke"
+  },
+  "确认发送 PGP 签名邮件？": {
+    "zh-TW": "確認傳送 PGP 簽名郵件？",
+    "en": "Send PGP signed message?"
+  },
+  "确认发送端到端加密邮件？": {
+    "zh-TW": "確認傳送端到端加密郵件？",
+    "en": "Send end-to-end encrypted message?"
+  },
+  "确认密钥口令": {
+    "zh-TW": "確認金鑰口令",
+    "en": "Confirm passphrase"
+  },
+  "确认删除密钥？": {
+    "zh-TW": "確認刪除金鑰？",
+    "en": "Delete key?"
+  },
+  "确认追加此公钥": {
+    "zh-TW": "確認追加此公鑰",
+    "en": "Confirm add key"
+  },
+  "尚未导入任何联系人公钥": {
+    "zh-TW": "尚未匯入任何聯絡人公鑰",
+    "en": "No contact public keys imported yet"
+  },
+  "尚未配置 OpenPGP 密钥对，点击右上角即可在浏览器本地生成。": {
+    "zh-TW": "尚未設定 OpenPGP 金鑰對，點擊右上角即可在瀏覽器本機產生。",
+    "en": "No OpenPGP key pair configured yet. Generate one locally in your browser."
+  },
+  "生成 OpenPGP 密钥对": {
+    "zh-TW": "產生 OpenPGP 金鑰對",
+    "en": "Generate OpenPGP key pair"
+  },
+  "生成密钥": {
+    "zh-TW": "產生金鑰",
+    "en": "Generate key"
+  },
+  "生成密钥失败": {
+    "zh-TW": "產生金鑰失敗",
+    "en": "Key generation failed"
+  },
+  "生成新密钥对": {
+    "zh-TW": "產生新金鑰對",
+    "en": "Generate key pair"
+  },
+  "输入口令解密": {
+    "zh-TW": "輸入口令解密",
+    "en": "Enter passphrase to decrypt"
+  },
+  "输入密钥口令": {
+    "zh-TW": "輸入金鑰口令",
+    "en": "Enter key passphrase"
+  },
+  "数字签名": {
+    "zh-TW": "數位簽名",
+    "en": "Sign message"
+  },
+  "私钥": {
+    "zh-TW": "私鑰",
+    "en": "Private key"
+  },
+  "私钥存储": {
+    "zh-TW": "私鑰儲存",
+    "en": "Private key storage"
+  },
+  "私钥已解锁": {
+    "zh-TW": "私鑰已解鎖",
+    "en": "Private key unlocked"
+  },
+  "私钥已解锁，正在解密邮件": {
+    "zh-TW": "私鑰已解鎖，正在解密郵件",
+    "en": "Private key unlocked, decrypting message"
+  },
+  "私钥已锁定": {
+    "zh-TW": "私鑰已鎖定",
+    "en": "Private keys locked"
+  },
+  "私钥自动锁定时间": {
+    "zh-TW": "私鑰自動鎖定時間",
+    "en": "Private key auto-lock"
+  },
+  "锁定": {
+    "zh-TW": "鎖定",
+    "en": "Lock"
+  },
+  "未核验": {
+    "zh-TW": "未核驗",
+    "en": "Unverified"
+  },
+  "未找到发件人公钥 ({0})": {
+    "zh-TW": "未找到寄件者公鑰 ({0})",
+    "en": "Sender public key not found ({0})"
+  },
+  "我的密钥对": {
+    "zh-TW": "我的金鑰對",
+    "en": "My key pairs"
+  },
+  "我已妥善备份": {
+    "zh-TW": "我已妥善備份",
+    "en": "I have saved my backup"
+  },
+  "无法读取或解析原始密文邮件": {
+    "zh-TW": "無法讀取或解析原始密文郵件",
+    "en": "Unable to read or parse the raw encrypted message"
+  },
+  "下载吊销证书 (.rev)": {
+    "zh-TW": "下載撤銷憑證 (.rev)",
+    "en": "Download revocation cert (.rev)"
+  },
+  "下载公钥 (.asc)": {
+    "zh-TW": "下載公鑰 (.asc)",
+    "en": "Download public key (.asc)"
+  },
+  "下载加密私钥 (.asc)": {
+    "zh-TW": "下載加密私鑰 (.asc)",
+    "en": "Download encrypted private key (.asc)"
+  },
+  "新建密钥默认存储方式": {
+    "zh-TW": "新建金鑰預設儲存方式",
+    "en": "Default storage for new keys"
+  },
+  "已吊销": {
+    "zh-TW": "已撤銷",
+    "en": "Revoked"
+  },
+  "已端到端加密": {
+    "zh-TW": "已端到端加密",
+    "en": "End-to-end encrypted"
+  },
+  "已复制 {0}": {
+    "zh-TW": "已複製 {0}",
+    "en": "Copied {0}"
+  },
+  "已核验": {
+    "zh-TW": "已核驗",
+    "en": "Verified"
+  },
+  "已解密附件": {
+    "zh-TW": "已解密附件",
+    "en": "Decrypted attachments"
+  },
+  "已解锁": {
+    "zh-TW": "已解鎖",
+    "en": "Unlocked"
+  },
+  "已解锁 {0} 把私钥": {
+    "zh-TW": "已解鎖 {0} 把私鑰",
+    "en": "{0} key(s) unlocked"
+  },
+  "已切换为仅本地存储，服务端密文备份已清空": {
+    "zh-TW": "已切換為僅本機儲存，服務端密文備份已清空",
+    "en": "Switched to local-only storage; server backup cleared"
+  },
+  "已删除联系人公钥": {
+    "zh-TW": "已刪除聯絡人公鑰",
+    "en": "Contact public key deleted"
+  },
+  "已删除密钥": {
+    "zh-TW": "已刪除金鑰",
+    "en": "Key deleted"
+  },
+  "已锁定全部私钥并清空内存缓存": {
+    "zh-TW": "已鎖定全部私鑰並清空記憶體快取",
+    "en": "All private keys locked and memory cleared"
+  },
+  "已同步加密私钥备份至主控节点": {
+    "zh-TW": "已同步加密私鑰備份至主控節點",
+    "en": "Encrypted private key backup synced"
+  },
+  "已暂停明文草稿自动保存": {
+    "zh-TW": "已暫停明文草稿自動儲存",
+    "en": "Plaintext draft autosave paused"
+  },
+  "隐藏接收者 Key ID": {
+    "zh-TW": "隱藏接收者 Key ID",
+    "en": "Hide recipient Key IDs"
+  },
+  "永久有效": {
+    "zh-TW": "永久有效",
+    "en": "Never expires"
+  },
+  "有效期": {
+    "zh-TW": "有效期",
+    "en": "Expiration"
+  },
+  "有效期至：{0}": {
+    "zh-TW": "有效期至：{0}",
+    "en": "Expires: {0}"
+  },
+  "原始密文 (.eml)": {
+    "zh-TW": "原始密文 (.eml)",
+    "en": "Raw message (.eml)"
+  },
+  "再次输入密钥口令": {
+    "zh-TW": "再次輸入金鑰口令",
+    "en": "Re-enter passphrase"
+  },
+  "正在浏览器本地解密/验签...": {
+    "zh-TW": "正在瀏覽器本機解密/驗簽...",
+    "en": "Decrypting / verifying locally..."
+  },
+  "正在浏览器本地生成...": {
+    "zh-TW": "正在瀏覽器本機產生...",
+    "en": "Generating locally in browser..."
+  },
+  "指纹": {
+    "zh-TW": "指紋",
+    "en": "Fingerprint"
+  },
+  "至少 8 位，建议独立强口令": {
+    "zh-TW": "至少 8 位，建議獨立強口令",
+    "en": "At least 8 characters; use a unique strong passphrase"
+  },
+  "转为仅本地": {
+    "zh-TW": "轉為僅本機",
+    "en": "Move to local only"
   }
 }

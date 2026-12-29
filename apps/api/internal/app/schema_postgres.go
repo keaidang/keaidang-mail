@@ -306,6 +306,7 @@ func postgresFreshSchema() []string {
 			auth_dkim VARCHAR(32) NOT NULL DEFAULT 'unknown',
 			auth_dmarc VARCHAR(32) NOT NULL DEFAULT 'unknown',
 			received_spf TEXT NOT NULL DEFAULT '',
+			pgp_type VARCHAR(32) NOT NULL DEFAULT '',
 			raw_path TEXT NOT NULL DEFAULT '',
 			imap_uid BIGINT NOT NULL DEFAULT 0,
 			imap_modseq BIGINT NOT NULL DEFAULT 1,
@@ -601,5 +602,5 @@ func postgresFreshSchema() []string {
 			PRIMARY KEY(message_id,label_id)
 		)`,
 		`CREATE INDEX idx_message_labels_label ON message_labels(label_id,message_id)`,
-	}, domainCollectionSchema()...)
+	}, append(domainCollectionSchema(), pgpSchema()...)...)
 }
