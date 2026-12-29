@@ -287,11 +287,11 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	domID := newID("dom")
 	mbID := newID("mbx")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := a.db.ExecContext(ctx, `INSERT INTO domains(id,name,status,dkim_selector,dkim_public_key,dns_status,created_at) VALUES(?,?,?,?,?,?,?)`, domID, "9o.pw", "active", "lanqin", "", "pending", now)
+	_, err := a.db.ExecContext(ctx, `INSERT INTO domains(id,name,status,dkim_selector,dkim_public_key,dkim_private_key,dns_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, domID, "9o.pw", "active", "lanqin", "", "", "unchecked", now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = a.db.ExecContext(ctx, `INSERT INTO mailboxes(id,user_id,domain_id,local_part,address,display_name,quota_mb,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, mbID, aliceID, domID, "alice", "alice@9o.pw", "Alice", 1024, "active", now)
+	_, err = a.db.ExecContext(ctx, `INSERT INTO mailboxes(id,user_id,domain_id,local_part,address,display_name,password_hash,quota_mb,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, mbID, aliceID, domID, "alice", "alice@9o.pw", "Alice", "", 1024, "active", now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
