@@ -1100,15 +1100,15 @@ func (a *App) handleMailMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 type mailComposeInput struct {
-	MailboxID   string            `json:"mailboxId"`
-	From        string            `json:"from"`
-	FromName    string            `json:"fromName"`
-	To          []string          `json:"to"`
-	CC          []string          `json:"cc"`
-	BCC         []string          `json:"bcc"`
-	Subject     string            `json:"subject"`
-	Text        string            `json:"text"`
-	HTML        string            `json:"html"`
+	MailboxID      string            `json:"mailboxId"`
+	From           string            `json:"from"`
+	FromName       string            `json:"fromName"`
+	To             []string          `json:"to"`
+	CC             []string          `json:"cc"`
+	BCC            []string          `json:"bcc"`
+	Subject        string            `json:"subject"`
+	Text           string            `json:"text"`
+	HTML           string            `json:"html"`
 	Attachments    []AttachmentInput `json:"attachments"`
 	PGPMode        string            `json:"pgpMode,omitempty"`
 	PGPContentType string            `json:"pgpContentType,omitempty"`

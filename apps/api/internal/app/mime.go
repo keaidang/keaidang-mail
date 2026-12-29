@@ -20,14 +20,14 @@ import (
 const smtpSessionTimeout = 45 * time.Second
 
 type MIMEMessage struct {
-	From        string
-	FromName    string
-	To          []string
-	CC          []string
-	BCC         []string
-	Subject     string
-	Text        string
-	HTML        string
+	From           string
+	FromName       string
+	To             []string
+	CC             []string
+	BCC            []string
+	Subject        string
+	Text           string
+	HTML           string
 	MessageID      string
 	Date           time.Time
 	Attachments    []AttachmentInput
