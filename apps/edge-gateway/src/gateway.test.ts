@@ -68,43 +68,42 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
     const method = init?.method || "GET"
     const headers = new Headers(init?.headers)
-    const bodyText = init?.body ? new TextDecoder().decode(init.body as Uint8Array) : ""
-    calls.push({ url, method, body: bodyText, actAs: headers.get("X-Keaidang-Act-As") })
-
     // Presigned endpoints verify URL query signature instead of X-Keaidang-Gateway-* headers
     const isPresigned = url.includes("/api/internal/presigned/")
-    if (!isPresigned) {
-      // Verify HMAC headers exist on every backend call
-      assert.equal(headers.get("X-Keaidang-Gateway-Version"), "1")
-      assert.ok(headers.get("X-Keaidang-Gateway-Signature"))
+    if (isPresigned) {
+      if (url.startsWith("https://us.example.test/api/internal/presigned/attachments/att_999?")) {
+        return new Response("US_ATT_BYTES", {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'inline; filename="secret.pdf"',
+          },
+        })
+      }
+      if (url.startsWith("https://sg.example.test/api/internal/presigned/attachments/att_999?")) {
+        return new Response("SG_ATT_BYTES", {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Disposition": 'inline; filename="pic.png"',
+          },
+        })
+      }
+      if (url.startsWith("https://us.example.test/api/internal/presigned/schedule-send?")) {
+        assert.ok(url.includes("kind=schedule_send"))
+        const streamedBody = init?.body ? await new Response(init.body as BodyInit).text() : ""
+        assert.equal(JSON.parse(streamedBody).mailboxId, "mbx_us1")
+        return new Response(
+          JSON.stringify({ id: "sched_us1", mailboxId: "mbx_us1", draftId: "mail_drf1" }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        )
+      }
     }
-    if (url.startsWith("https://us.example.test/api/internal/presigned/attachments/att_999?")) {
-      return new Response("US_ATT_BYTES", {
-        status: 200,
-        headers: {
-          "Content-Type": "application/pdf",
-          "Content-Disposition": 'inline; filename="secret.pdf"',
-        },
-      })
-    }
-    if (url.startsWith("https://sg.example.test/api/internal/presigned/attachments/att_999?")) {
-      return new Response("SG_ATT_BYTES", {
-        status: 200,
-        headers: {
-          "Content-Type": "image/png",
-          "Content-Disposition": 'inline; filename="pic.png"',
-        },
-      })
-    }
-    if (url.startsWith("https://us.example.test/api/internal/presigned/schedule-send?")) {
-      assert.ok(url.includes("kind=schedule_send"))
-      const streamedBody = init?.body ? await new Response(init.body as BodyInit).text() : ""
-      assert.equal(JSON.parse(streamedBody).mailboxId, "mbx_us1")
-      return new Response(
-        JSON.stringify({ id: "sched_us1", mailboxId: "mbx_us1", draftId: "mail_drf1" }),
-        { status: 201, headers: { "Content-Type": "application/json" } }
-      )
-    }
+    const bodyText = init?.body ? new TextDecoder().decode(init.body as Uint8Array) : ""
+    calls.push({ url, method, body: bodyText, actAs: headers.get("X-Keaidang-Act-As") })
+    // Verify HMAC headers exist on every backend call
+    assert.equal(headers.get("X-Keaidang-Gateway-Version"), "1")
+    assert.ok(headers.get("X-Keaidang-Gateway-Signature"))
 
     if (url === "https://sg.example.test/api/auth/login") {
       const req = JSON.parse(bodyText)
