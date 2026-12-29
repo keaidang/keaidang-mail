@@ -818,9 +818,51 @@ func (a *App) parseMaildirMessage(raw []byte, fallbackTo string) (storedMessage,
 		to = []string{fallbackTo}
 	}
 	sentAt := parseMailDate(m.Header.Get("Date"))
+	outerMediaType, outerParams, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	receivedAt := a.now().UTC()
+	if !sentAt.IsZero() {
+		receivedAt = sentAt
+	}
+	if isPGPMIMEEncryptedHeader(outerMediaType, outerParams) {
+		return storedMessage{
+			MessageUID:     newID("uid"),
+			MessageID:      strings.TrimSpace(m.Header.Get("Message-Id")),
+			ThreadID:       "",
+			InReplyTo:      strings.TrimSpace(m.Header.Get("In-Reply-To")),
+			References:     strings.TrimSpace(m.Header.Get("References")),
+			Subject:        subject,
+			From:           from,
+			FromName:       fromName,
+			To:             to,
+			CC:             cc,
+			SentAt:         sentAt,
+			ReceivedAt:     receivedAt,
+			Snippet:        "[Encrypted Message]",
+			BodyText:       "",
+			BodyHTML:       "",
+			IsRead:         false,
+			PGPType:        "encrypted",
+			Authentication: parseMailAuthentication(textproto.MIMEHeader(m.Header)),
+		}, nil, nil
+	}
 	parsed := &parsedMail{}
 	if err := parseMailPart(textproto.MIMEHeader(m.Header), m.Body, parsed); err != nil {
 		return storedMessage{}, nil, err
+	}
+	pgpType := ""
+	attachments := parsed.Attachments
+	if isPGPMIMESignedHeader(outerMediaType, outerParams) {
+		pgpType = "signed"
+		filtered := make([]AttachmentInput, 0, len(attachments))
+		for _, att := range attachments {
+			if strings.EqualFold(att.ContentType, "application/pgp-signature") {
+				continue
+			}
+			filtered = append(filtered, att)
+		}
+		attachments = filtered
+	} else {
+		pgpType = detectInlinePGPType(parsed.Text)
 	}
 	bodyHTML := a.policy.Sanitize(parsed.HTML)
 	bodyText := parsed.Text
@@ -830,9 +872,9 @@ func (a *App) parseMaildirMessage(raw []byte, fallbackTo string) (storedMessage,
 	if strings.TrimSpace(bodyHTML) == "" && strings.TrimSpace(bodyText) != "" {
 		bodyHTML = "<p>" + htmlEscape(bodyText) + "</p>"
 	}
-	receivedAt := a.now().UTC()
-	if !sentAt.IsZero() {
-		receivedAt = sentAt
+	snippet := snippetFrom(bodyText, bodyHTML)
+	if pgpType == "inline_encrypted" {
+		snippet = "[Encrypted Message]"
 	}
 	return storedMessage{
 		MessageUID:     newID("uid"),
@@ -847,12 +889,13 @@ func (a *App) parseMaildirMessage(raw []byte, fallbackTo string) (storedMessage,
 		CC:             cc,
 		SentAt:         sentAt,
 		ReceivedAt:     receivedAt,
-		Snippet:        snippetFrom(bodyText, bodyHTML),
+		Snippet:        snippet,
 		BodyText:       bodyText,
 		BodyHTML:       bodyHTML,
 		IsRead:         false,
+		PGPType:        pgpType,
 		Authentication: parseMailAuthentication(textproto.MIMEHeader(m.Header)),
-	}, parsed.Attachments, nil
+	}, attachments, nil
 }
 
 func parseMailPart(header textproto.MIMEHeader, body io.Reader, parsed *parsedMail) error {

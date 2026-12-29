@@ -192,6 +192,7 @@ type MailMessage struct {
 	SendQueueID       string             `json:"sendQueueId,omitempty"`
 	SendQueueStatus   string             `json:"sendQueueStatus,omitempty"`
 	ExternalAccountID string             `json:"externalAccountId,omitempty"`
+	PGPType           string             `json:"pgpType,omitempty"`
 }
 
 type MailAuthentication struct {
