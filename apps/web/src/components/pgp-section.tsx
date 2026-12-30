@@ -64,12 +64,7 @@ import {
   unlockPGPPrivateKey,
 } from "@/lib/pgp/client"
 import { formatFingerprint } from "@/lib/pgp/mime"
-import type {
-  PGPAutoLockMinutes,
-  PGPGeneratedKeyPair,
-  PGPKeyAlgorithm,
-  PGPKeyKDF,
-} from "@/lib/pgp/types"
+import type { PGPAutoLockMinutes, PGPGeneratedKeyPair, PGPKeyAlgorithm } from "@/lib/pgp/types"
 import {
   deleteLocalEncryptedPrivateKey,
   getAutoLockMinutes,
@@ -82,8 +77,6 @@ import {
 } from "@/lib/pgp/vault"
 import { errorMessage } from "@/lib/ui-errors"
 import { useToast } from "@/hooks/use-toast"
-
-type UserKeyKDFInfo = { s2kType?: string; s2kMemoryMiB?: number }
 
 function downloadTextFile(filename: string, content: string) {
   const blob = new Blob([content], { type: "text/plain;charset=utf-8" })
@@ -132,7 +125,6 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   const [contactFilter, setContactFilter] = React.useState("")
   const [reencryptTarget, setReencryptTarget] = React.useState<PGPUserKey | null>(null)
   const [publishTarget, setPublishTarget] = React.useState<PGPUserKey | null>(null)
-  const [keyKdfInfo, setKeyKdfInfo] = React.useState<Record<string, UserKeyKDFInfo>>({})
   const [unlockTarget, setUnlockTarget] = React.useState<PGPUserKey | null>(null)
   const [unlockPassphrase, setUnlockPassphrase] = React.useState("")
   const [qrKey, setQrKey] = React.useState<{
@@ -200,33 +192,6 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
         item.source.toLowerCase().includes(q)
     )
   }, [contactItems, contactFilter])
-
-  React.useEffect(() => {
-    const list = userKeys.data?.items || []
-    if (list.length === 0) return
-    let cancelled = false
-    void (async () => {
-      const next: Record<string, UserKeyKDFInfo> = {}
-      for (const item of list) {
-        try {
-          const armored =
-            item.encryptedPrivateKeyArmored ||
-            (await getLocalEncryptedPrivateKey(user.id, item.mailboxAddress, item.fingerprint))
-          if (!armored) continue
-          const meta = await inspectPGPKey(armored)
-          if (meta.s2kType) {
-            next[item.id] = { s2kType: meta.s2kType, s2kMemoryMiB: meta.s2kMemoryMiB }
-          }
-        } catch {
-          // Ignore uninspectable private key blocks.
-        }
-      }
-      if (!cancelled) setKeyKdfInfo(next)
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [userKeys.data?.items, localFps, user.id])
 
   const copyText = (value: string, label: string) => {
     void navigator.clipboard
@@ -515,18 +480,6 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                             <Badge variant="secondary">
                               {item.hasPrivateKeyBackup ? uiText("加密云同步") : uiText("仅本地")}
                             </Badge>
-                            {keyKdfInfo[item.id]?.s2kType === "argon2" && (
-                              <Badge variant="outline">
-                                {uiText("Argon2id · {0} MiB", [
-                                  String(keyKdfInfo[item.id]?.s2kMemoryMiB || 64),
-                                ])}
-                              </Badge>
-                            )}
-                            {keyKdfInfo[item.id]?.s2kType === "iterated" && (
-                              <Badge variant="secondary">
-                                {uiText("Iterated SHA-256 · 建议升级")}
-                              </Badge>
-                            )}
                             {isUnlocked && (
                               <Badge variant="outline">
                                 <LockOpen className="mr-1 h-3 w-3" />
@@ -667,8 +620,8 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                                 size="sm"
                                 onClick={() => setReencryptTarget(item)}
                               >
-                                <ShieldCheck className="h-3.5 w-3.5" />
-                                {uiText("升级保护")}
+                                <KeyRound className="h-3.5 w-3.5" />
+                                {uiText("改口令")}
                               </Button>
                             )}
                             {!item.revokedAt && (
@@ -1110,7 +1063,6 @@ function GenerateKeyDialog({
   const [mailboxAddress, setMailboxAddress] = React.useState("")
   const [displayName, setDisplayName] = React.useState("")
   const [algorithm, setAlgorithm] = React.useState<PGPKeyAlgorithm>("ecc_curve25519")
-  const [kdf, setKdf] = React.useState<PGPKeyKDF>("argon2")
   const [expiryDays, setExpiryDays] = React.useState("730")
   const [storageMode, setStorageMode] = React.useState<"cloud" | "local">(defaultStorageMode)
   const [passphrase, setPassphrase] = React.useState("")
@@ -1147,7 +1099,6 @@ function GenerateKeyDialog({
         passphrase,
         algorithm,
         expiryDays: Number(expiryDays) || 0,
-        kdf,
       })
       if (storageMode === "local") {
         await saveLocalEncryptedPrivateKey({
@@ -1249,22 +1200,6 @@ function GenerateKeyDialog({
                 </SelectContent>
               </Select>
             </div>
-          </div>
-          <div className="space-y-2">
-            <Label>{uiText("私钥保护算法（慢哈希）")}</Label>
-            <Select value={kdf} onValueChange={(v) => setKdf(v as PGPKeyKDF)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="argon2">
-                  {uiText("Argon2id 64 MiB（推荐，强抗 GPU 爆破）")}
-                </SelectItem>
-                <SelectItem value="iterated_compat">
-                  {uiText("高强度 Iterated SHA-256（兼容旧版 GPG）")}
-                </SelectItem>
-              </SelectContent>
-            </Select>
           </div>
           <div className="space-y-2">
             <Label>{uiText("密钥口令（不可找回）")}</Label>
@@ -1439,7 +1374,6 @@ function ReencryptKeyDialog({
   const [currentPassphrase, setCurrentPassphrase] = React.useState("")
   const [newPassphrase, setNewPassphrase] = React.useState("")
   const [confirm, setConfirm] = React.useState("")
-  const [kdf, setKdf] = React.useState<PGPKeyKDF>("argon2")
   const [pending, setPending] = React.useState(false)
 
   React.useEffect(() => {
@@ -1447,7 +1381,6 @@ function ReencryptKeyDialog({
       setCurrentPassphrase("")
       setNewPassphrase("")
       setConfirm("")
-      setKdf("argon2")
     }
   }, [target])
 
@@ -1480,7 +1413,7 @@ function ReencryptKeyDialog({
         armoredPrivateKey: sourceArmored,
         currentPassphrase,
         newPassphrase,
-        kdf,
+        kdf: "argon2",
       })
       if (localArmored) {
         await saveLocalEncryptedPrivateKey({
@@ -1495,10 +1428,10 @@ function ReencryptKeyDialog({
           encryptedPrivateKeyArmored: res.encryptedPrivateKeyArmored,
         })
       }
-      toast({ title: uiText("私钥保护已更新（公钥与指纹不变）") })
+      toast({ title: uiText("私钥口令已修改（公钥与指纹不变）") })
       onUpdated()
     } catch (err) {
-      toast({ title: uiText("更新私钥保护失败"), description: errorMessage(err) })
+      toast({ title: uiText("修改私钥口令失败"), description: errorMessage(err) })
     } finally {
       setPending(false)
     }
@@ -1509,7 +1442,7 @@ function ReencryptKeyDialog({
       <DialogContent className="sm:max-w-md">
         <form className="space-y-4" onSubmit={submit}>
           <DialogHeader>
-            <DialogTitle>{uiText("升级私钥保护 / 修改口令")}</DialogTitle>
+            <DialogTitle>{uiText("修改私钥口令")}</DialogTitle>
           </DialogHeader>
           {target && (
             <div className="space-y-1 text-xs text-muted-foreground">
@@ -1525,22 +1458,6 @@ function ReencryptKeyDialog({
               placeholder={uiText("输入当前私钥口令")}
               required
             />
-          </div>
-          <div className="space-y-2">
-            <Label>{uiText("私钥保护算法（慢哈希）")}</Label>
-            <Select value={kdf} onValueChange={(v) => setKdf(v as PGPKeyKDF)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="argon2">
-                  {uiText("Argon2id 64 MiB（推荐，强抗 GPU 爆破）")}
-                </SelectItem>
-                <SelectItem value="iterated_compat">
-                  {uiText("高强度 Iterated SHA-256（兼容旧版 GPG）")}
-                </SelectItem>
-              </SelectContent>
-            </Select>
           </div>
           <div className="space-y-2">
             <Label>{uiText("新口令（不可找回）")}</Label>
@@ -1577,7 +1494,7 @@ function ReencryptKeyDialog({
               {uiText("取消")}
             </Button>
             <Button type="submit" disabled={pending}>
-              {pending ? uiText("正在重新加密...") : uiText("更新保护")}
+              {pending ? uiText("正在保存...") : uiText("保存口令")}
             </Button>
           </DialogFooter>
         </form>

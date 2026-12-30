@@ -6,9 +6,7 @@ Keaidang Mail supports browser-side, zero-knowledge **OpenPGP end-to-end encrypt
 
 - **Browser-side Web Worker**: Crypto operations run off the main thread in `apps/web/src/lib/pgp/worker.ts` using bundled `openpgp@6.4.0` (compatible with `default-src 'self'` CSP and zero initial bundle overhead until PGP is used).
 - **Private Key Protection (Slow Hash / KDF)**:
-  - Newly generated private keys default to RFC 9580 **Argon2id** (`passes: 3`, `parallelism: 4`, `memoryExponent: 16` = **64 MiB** memory-hard derivation) to resist offline GPU/ASIC brute-force attacks against weak passphrases.
-  - A high-cost **Iterated SHA-256** mode (`s2kIterationCountByte: 255`) remains selectable for legacy GnuPG 2.2/2.3 compatibility.
-  - Existing keys display their detected S2K protection badge and can be upgraded in-place to Argon2id via **升级保护** without changing the public key or fingerprint.
+  - Newly generated private keys and passphrase changes (**改口令**) automatically use RFC 9580 **Argon2id** (`passes: 3`, `parallelism: 4`, `memoryExponent: 16` = **64 MiB** memory-hard derivation) to resist offline GPU/ASIC brute-force attacks.
   - CSP (`edgeone.json` and `deploy/all-in-one/nginx.conf`) includes `'wasm-unsafe-eval'` in `script-src` exclusively for `openpgp@6.4.0`'s bundled Argon2id WebAssembly module (never `'unsafe-eval'`).
 - **Private Key Storage Modes**:
   - **Encrypted cloud sync** (optional): private keys are passphrase-encrypted before upload to `encryptedPrivateKeyArmored`, letting you unlock them across browsers/devices.
