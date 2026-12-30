@@ -27,13 +27,12 @@ const emptyConfiguration: BackupDriveClientConfiguration = {
   redirectUri: "",
 }
 
-export function BackupDriveClientSettings({
-  userId,
-  nodeId,
-}: {
+type BackupDriveClientSettingsProps = {
   userId: string
   nodeId?: string
-}) {
+}
+
+export function BackupDriveClientSettings({ userId, nodeId }: BackupDriveClientSettingsProps) {
   useLanguage()
   const queryClient = useQueryClient()
   const nodeKey = nodeId || "primary"

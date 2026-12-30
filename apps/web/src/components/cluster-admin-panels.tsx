@@ -127,9 +127,7 @@ export function ClusterNodesPanel({
                         : uiText("跨根域隐匿流式 · 零 CORS")}
                     </Badge>
                     {bkpTypes.map((t) => (
-                      <Badge key={t} variant="outline">
-                        {backupTypeLabel(t)}
-                      </Badge>
+                      <Badge key={t} variant="outline">{backupTypeLabel(t)}</Badge>
                     ))}
                   </div>
                 </CardHeader>
@@ -147,9 +145,7 @@ export function ClusterNodesPanel({
                         </div>
                       </div>
                       <div className="rounded-md border bg-muted/15 p-2.5">
-                        <div className="text-xs text-muted-foreground">
-                          {uiText("Maildir 同步")}
-                        </div>
+                        <div className="text-xs text-muted-foreground">{uiText("Maildir 同步")}</div>
                         <div className="mt-0.5 text-xs font-medium">
                           {!node.healthy
                             ? "-"
@@ -268,8 +264,8 @@ export function ExternalClientSettingsCard({
         }
       })
     }
-    const host =
-      fallbackHostname || (typeof window !== "undefined" ? window.location.hostname : "")
+    const windowHost = typeof window !== "undefined" ? window.location.hostname : ""
+    const host = fallbackHostname || windowHost
     return [
       {
         key: "default",
