@@ -2,7 +2,7 @@ export type PGPKeyAlgorithm = "ecc_curve25519" | "rsa_4096"
 export type PGPKeyKDF = "argon2" | "iterated_compat"
 export type PGPTrustStatus = "unverified" | "verified" | "revoked"
 export type PGPDiscoverSource = "wkd" | "openpgp" | "hkp" | "dane"
-export type PGPKeySource = "manual" | "attachment" | "autocrypt" | "wkd" | "keyserver" | "dane"
+export type PGPKeySource = "manual" | "attachment" | "autocrypt"
 export type PGPComposeMode =
   "none" | "mime_encrypted" | "mime_signed" | "inline_encrypted" | "inline_signed"
 export type PGPSignatureStatus =

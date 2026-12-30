@@ -16,7 +16,7 @@ import { api } from "@/lib/api"
 import { uiText, useLanguage as useUiLanguage } from "@/lib/language"
 import { inspectPGPPublicKeyBundle } from "@/lib/pgp/client"
 import { formatFingerprint } from "@/lib/pgp/mime"
-import type { PGPDiscoveredRemoteKey, PGPDiscoverSource, PGPKeySource } from "@/lib/pgp/types"
+import type { PGPDiscoveredRemoteKey, PGPDiscoverSource } from "@/lib/pgp/types"
 import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { useToast } from "@/hooks/use-toast"
 
@@ -45,39 +45,23 @@ function sourceLabel(src: PGPDiscoverSource) {
   return "DANE (DoH)"
 }
 
-function pickImportSource(sources: PGPDiscoverSource[]): PGPKeySource {
-  if (sources.includes("wkd")) return "wkd"
-  if (sources.includes("dane")) return "dane"
-  if (sources.includes("openpgp") || sources.includes("hkp")) return "keyserver"
-  return "manual"
-}
-
 async function importDiscoveredContactKey(params: {
   key: PGPDiscoveredRemoteKey
   preferredEmail?: string
   confirmDifferent?: boolean
 }) {
   const targetEmail = (params.preferredEmail || params.key.emails[0] || "").trim().toLowerCase()
-  const payload = {
+  return await api.createPGPContactKey({
     email: targetEmail,
     displayName: params.key.name,
     fingerprint: params.key.fingerprint,
     keyId: params.key.keyId,
     algorithm: params.key.algorithm,
     publicKeyArmored: params.key.armored,
-    source: pickImportSource(params.key.sources),
+    source: "manual",
     expiresAt: params.key.expiresAt || undefined,
     confirmDifferent: params.confirmDifferent,
-  }
-  try {
-    return await api.createPGPContactKey(payload)
-  } catch (err) {
-    // Graceful fallback when running against an older v1.5.0 backend container.
-    if (err instanceof ApiError && err.status === 400 && err.message.includes("invalid source")) {
-      return await api.createPGPContactKey({ ...payload, source: "manual" })
-    }
-    throw err
-  }
+  })
 }
 
 export function PGPKeySearchDialog({

@@ -332,20 +332,17 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 		t.Fatalf("expected 404 for non-owner raw fetch, got %d", recRawBob.Code)
 	}
 
-	// 6. Contact keys accept discovery sources ("wkd", "keyserver", "dane").
-	for i, src := range []string{"wkd", "keyserver", "dane"} {
-		fpSrc := strings.Repeat(string(rune('A'+i)), 40)
-		recSrc := call(http.MethodPost, "/api/me/pgp/contacts", "alice@alpha.test", map[string]any{
-			"email":            "peer-" + src + "@example.com",
-			"fingerprint":      fpSrc,
-			"keyId":            fpSrc[24:],
-			"algorithm":        "ecc_curve25519",
-			"publicKeyArmored": pub1,
-			"source":           src,
-		})
-		if recSrc.Code != http.StatusCreated {
-			t.Fatalf("create contact key with source %s failed: %d %s", src, recSrc.Code, recSrc.Body.String())
-		}
+	// 6. Contact keys enforce the schema's source CHECK constraint (discovered keys save as "manual").
+	recBadSrc := call(http.MethodPost, "/api/me/pgp/contacts", "alice@alpha.test", map[string]any{
+		"email":            "peer-wkd@example.com",
+		"fingerprint":      strings.Repeat("A", 40),
+		"keyId":            strings.Repeat("A", 16),
+		"algorithm":        "ecc_curve25519",
+		"publicKeyArmored": pub1,
+		"source":           "wkd",
+	})
+	if recBadSrc.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported contact source, got %d %s", recBadSrc.Code, recBadSrc.Body.String())
 	}
 }
 
