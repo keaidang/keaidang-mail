@@ -31,6 +31,14 @@ function maildirStatusLabel(node: GatewayNode) {
   return uiText("正常")
 }
 
+function resolveNodeDomains(node: GatewayNode, domains: Domain[]) {
+  if (node.domains && node.domains.length > 0) return node.domains
+  return domains
+    .filter((d) => d.nodeId === node.id)
+    .map((d) => d.name)
+    .sort((a, b) => a.localeCompare(b))
+}
+
 type NodeMetricProps = {
   label: string
   value: string
@@ -125,6 +133,12 @@ export function ClusterNodesPanel({
               bkpCount > 0
                 ? uiText("已配置 {0} 个（启用 {1}）", [String(bkpCount), String(bkpActive)])
                 : uiText("未配置")
+            const hostLabel = uiText("邮件主机名")
+            const quotaLabel = uiText("域名 / 邮箱")
+            const quotaValue = `${node.domainCount ?? 0} / ${node.mailboxCount ?? 0}`
+            const syncLabel = uiText("Maildir 同步")
+            const syncValue = maildirStatusLabel(node)
+            const backupLabel = uiText("备份地点")
             return (
               <Card key={node.id} className="flex flex-col">
                 <CardHeader className="space-y-3 pb-3">
@@ -166,16 +180,10 @@ export function ClusterNodesPanel({
                 <CardContent className="flex flex-1 flex-col justify-between space-y-4">
                   <div className="space-y-3">
                     <div className="grid gap-2 text-sm sm:grid-cols-2">
-                      <NodeMetric label={uiText("邮件主机名")} value={host} mono />
-                      <NodeMetric
-                        label={uiText("域名 / 邮箱")}
-                        value={`${node.domainCount ?? 0} / ${node.mailboxCount ?? 0}`}
-                      />
-                      <NodeMetric
-                        label={uiText("Maildir 同步")}
-                        value={maildirStatusLabel(node)}
-                      />
-                      <NodeMetric label={uiText("备份地点")} value={bkpSummary} />
+                      <NodeMetric label={hostLabel} value={host} mono />
+                      <NodeMetric label={quotaLabel} value={quotaValue} />
+                      <NodeMetric label={syncLabel} value={syncValue} />
+                      <NodeMetric label={backupLabel} value={bkpSummary} />
                     </div>
 
                     {node.domains && node.domains.length > 0 && (
@@ -256,22 +264,13 @@ export function ExternalClientSettingsCard({
 
   const servers = React.useMemo<ClientServerEntry[]>(() => {
     if (nodes.length > 0) {
-      return nodes.map((n) => {
-        const nodeDomains =
-          n.domains && n.domains.length > 0
-            ? n.domains
-            : domains
-                .filter((d) => d.nodeId === n.id)
-                .map((d) => d.name)
-                .sort((a, b) => a.localeCompare(b))
-        return {
-          key: n.id,
-          name: n.name,
-          host: n.mxHost || n.hostname || fallbackHostname || "",
-          healthy: n.healthy,
-          domains: nodeDomains,
-        }
-      })
+      return nodes.map((n) => ({
+        key: n.id,
+        name: n.name,
+        host: n.mxHost || n.hostname || fallbackHostname || "",
+        healthy: n.healthy,
+        domains: resolveNodeDomains(n, domains),
+      }))
     }
     const windowHost = typeof window !== "undefined" ? window.location.hostname : ""
     const host = fallbackHostname || windowHost
@@ -320,25 +319,18 @@ export function ExternalClientSettingsCard({
             `Domains: ${srv.domains.map((d) => `@${d}`).join(", ") || "-"}`,
           ].join("\n")
 
+          const smtpTitle = uiText("SMTP 发信（推荐）")
+          const accountTitle = uiText("账号（用户名）")
+          const accountValue = uiText("完整邮箱地址，例如 {0}", [exampleEmail])
+          const passwordTitle = uiText("密码")
+          const passwordValue = uiText("该邮箱在「邮箱管理」中设置的独立密码（需开启身份验证）")
           const rows = [
             { title: uiText("收/发信服务器"), value: hostDisplay, copyable: srv.host },
             { title: uiText("IMAP 收信（推荐）"), value: "993 · SSL/TLS", copyable: "993" },
             { title: uiText("POP3 收信"), value: "995 · SSL/TLS", copyable: "995" },
-            {
-              title: uiText("SMTP 发信（推荐）"),
-              value: "465 · SSL/TLS / 587 · STARTTLS",
-              copyable: "465",
-            },
-            {
-              title: uiText("账号（用户名）"),
-              value: uiText("完整邮箱地址，例如 {0}", [exampleEmail]),
-              copyable: "",
-            },
-            {
-              title: uiText("密码"),
-              value: uiText("该邮箱在「邮箱管理」中设置的独立密码（需开启身份验证）"),
-              copyable: "",
-            },
+            { title: smtpTitle, value: "465 · SSL/TLS / 587 · STARTTLS", copyable: "465" },
+            { title: accountTitle, value: accountValue, copyable: "" },
+            { title: passwordTitle, value: passwordValue, copyable: "" },
           ]
 
           return (
