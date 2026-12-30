@@ -271,14 +271,22 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		badRequest(w, errors.New("外部 IMAP 加密密钥未设置"))
 		return
 	}
+	currentSMTPPort := strings.TrimSpace(currentCfg.SMTPPort)
+	if currentSMTPPort == "" {
+		currentSMTPPort = "25"
+	}
+	currentSessionTTL := currentCfg.SessionTTLHours
+	if currentSessionTTL == 0 {
+		currentSessionTTL = 24 * 7
+	}
 	securityFieldChanged := next.ExternalIMAPAllowPrivateHosts != currentCfg.ExternalIMAPAllowPrivateHosts ||
-		next.PublicBaseURL != currentCfg.PublicBaseURL ||
+		next.PublicBaseURL != strings.TrimSpace(currentCfg.PublicBaseURL) ||
 		next.AllowInsecureHTTP != currentCfg.AllowInsecureHTTP ||
-		next.MaildirRoot != currentCfg.MaildirRoot ||
-		next.SMTPHost != currentCfg.SMTPHost ||
-		next.SMTPPort != currentCfg.SMTPPort ||
+		next.MaildirRoot != strings.TrimSpace(currentCfg.MaildirRoot) ||
+		next.SMTPHost != strings.TrimSpace(currentCfg.SMTPHost) ||
+		next.SMTPPort != currentSMTPPort ||
 		next.TwoFactorEnabled != currentCfg.TwoFactorEnabled ||
-		next.SessionTTLHours != currentCfg.SessionTTLHours
+		next.SessionTTLHours != currentSessionTTL
 	if securityFieldChanged {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {
