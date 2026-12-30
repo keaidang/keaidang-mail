@@ -6662,5 +6662,301 @@
   "当前口令错误": {
     "zh-TW": "目前口令錯誤",
     "en": "Incorrect current passphrase"
+  },
+  "节点状态": {
+    "zh-TW": "節點狀態",
+    "en": "Nodes"
+  },
+  "节点状态总览": {
+    "zh-TW": "節點狀態總覽",
+    "en": "Cluster node status"
+  },
+  "{0}/{1} 节点在线": {
+    "zh-TW": "{0}/{1} 節點上線",
+    "en": "{0}/{1} nodes online"
+  },
+  "{0}/{1} 启用": {
+    "zh-TW": "{0}/{1} 啟用",
+    "en": "{0}/{1} enabled"
+  },
+  "刷新状态": {
+    "zh-TW": "重新整理狀態",
+    "en": "Refresh status"
+  },
+  "统一控制面": {
+    "zh-TW": "統一控制面",
+    "en": "Control plane"
+  },
+  "集群活跃域名": {
+    "zh-TW": "叢集活躍網域",
+    "en": "Active cluster domains"
+  },
+  "集群活跃邮箱": {
+    "zh-TW": "叢集活躍信箱",
+    "en": "Active cluster mailboxes"
+  },
+  "当前为单节点模式或暂无节点状态数据": {
+    "zh-TW": "目前為單節點模式或暫無節點狀態資料",
+    "en": "Single-node mode or no node telemetry available"
+  },
+  "在线": {
+    "zh-TW": "上線",
+    "en": "Online"
+  },
+  "离线": {
+    "zh-TW": "離線",
+    "en": "Offline"
+  },
+  "主身份节点": {
+    "zh-TW": "主身分節點",
+    "en": "Primary identity node"
+  },
+  "独立数据节点": {
+    "zh-TW": "獨立資料節點",
+    "en": "Independent data node"
+  },
+  "主节点": {
+    "zh-TW": "主節點",
+    "en": "Primary"
+  },
+  "独立节点": {
+    "zh-TW": "獨立節點",
+    "en": "Secondary"
+  },
+  "同根域直连": {
+    "zh-TW": "同根網域直連",
+    "en": "Same-root direct"
+  },
+  "跨根域隐匿流式 · 零 CORS": {
+    "zh-TW": "跨根網域隱匿串流 · 零 CORS",
+    "en": "Cross-root stealth stream · No CORS"
+  },
+  "邮件主机名": {
+    "zh-TW": "郵件主機名稱",
+    "en": "Mail hostname"
+  },
+  "域名 / 邮箱": {
+    "zh-TW": "網域 / 信箱",
+    "en": "Domains / Mailboxes"
+  },
+  "Maildir 同步": {
+    "zh-TW": "Maildir 同步",
+    "en": "Maildir sync"
+  },
+  "异常": {
+    "zh-TW": "異常",
+    "en": "Error"
+  },
+  "已配置 {0} 个（启用 {1}）": {
+    "zh-TW": "已設定 {0} 個（啟用 {1}）",
+    "en": "{0} configured ({1} enabled)"
+  },
+  "托管域名": {
+    "zh-TW": "託管網域",
+    "en": "Hosted domains"
+  },
+  "节点设置": {
+    "zh-TW": "節點設定",
+    "en": "Node settings"
+  },
+  "管理备份": {
+    "zh-TW": "管理備份",
+    "en": "Manage backups"
+  },
+  "当前邮件服务器": {
+    "zh-TW": "目前郵件伺服器",
+    "en": "Current mail server"
+  },
+  "外部邮件客户端收发信配置": {
+    "zh-TW": "外部郵件用戶端收發信設定",
+    "en": "External mail client setup"
+  },
+  "适用于 Thunderbird、Apple Mail、Outlook、Foxmail 及手机邮件 App。不同域名位于不同节点，请使用对应服务器的域名作为主机地址。": {
+    "zh-TW": "適用於 Thunderbird、Apple Mail、Outlook、Foxmail 及手機郵件 App。不同網域位於不同節點，請使用對應伺服器的網域作為主機位址。",
+    "en": "For Thunderbird, Apple Mail, Outlook, Foxmail, and mobile mail apps. Domains live on separate nodes; use the matching server hostname."
+  },
+  "未配置主机名": {
+    "zh-TW": "未設定主機名稱",
+    "en": "Hostname not configured"
+  },
+  "收/发信服务器": {
+    "zh-TW": "收/發信伺服器",
+    "en": "Mail server host"
+  },
+  "IMAP 收信（推荐）": {
+    "zh-TW": "IMAP 收信（推薦）",
+    "en": "IMAP incoming (recommended)"
+  },
+  "POP3 收信": {
+    "zh-TW": "POP3 收信",
+    "en": "POP3 incoming"
+  },
+  "SMTP 发信（推荐）": {
+    "zh-TW": "SMTP 發信（推薦）",
+    "en": "SMTP outgoing (recommended)"
+  },
+  "账号（用户名）": {
+    "zh-TW": "帳號（使用者名稱）",
+    "en": "Username"
+  },
+  "完整邮箱地址，例如 {0}": {
+    "zh-TW": "完整信箱位址，例如 {0}",
+    "en": "Full email address, e.g. {0}"
+  },
+  "该邮箱在「邮箱管理」中设置的独立密码（需开启身份验证）": {
+    "zh-TW": "此信箱於「信箱管理」中設定的獨立密碼（需開啟身分驗證）",
+    "en": "Mailbox password set in Mailboxes (authentication required)"
+  },
+  "全部配置": {
+    "zh-TW": "全部設定",
+    "en": "All settings"
+  },
+  "复制全部配置": {
+    "zh-TW": "複製全部設定",
+    "en": "Copy all"
+  },
+  "适用域名：": {
+    "zh-TW": "適用網域：",
+    "en": "Domains:"
+  },
+  "多节点备份管理": {
+    "zh-TW": "多節點備份管理",
+    "en": "Multi-node backup management"
+  },
+  "一键备份全部节点": {
+    "zh-TW": "一鍵備份全部節點",
+    "en": "Backup all nodes"
+  },
+  "正在触发备份...": {
+    "zh-TW": "正在觸發備份...",
+    "en": "Starting backups..."
+  },
+  "节点离线，已跳过": {
+    "zh-TW": "節點離線，已略過",
+    "en": "Node offline, skipped"
+  },
+  "未配置启用的备份地点（请先添加 WebDAV / S3）": {
+    "zh-TW": "未設定啟用的備份地點（請先新增 WebDAV / S3）",
+    "en": "No enabled backup destination (add WebDAV / S3 first)"
+  },
+  "请先在该节点完成备份加密配置": {
+    "zh-TW": "請先在該節點完成備份加密設定",
+    "en": "Configure backup encryption on this node first"
+  },
+  "已启动快照任务（{0} 个目的地）": {
+    "zh-TW": "已啟動快照任務（{0} 個目的地）",
+    "en": "Snapshot started ({0} destinations)"
+  },
+  "多节点共用同一个 WebDAV 时，建议为每个节点填写不同子目录路径（例如 /sgp 与 /buf），避免备份文件互相覆盖。": {
+    "zh-TW": "多節點共用同一個 WebDAV 時，建議為每個節點填寫不同子目錄路徑（例如 /sgp 與 /buf），避免備份檔案互相覆蓋。",
+    "en": "When sharing one WebDAV endpoint across nodes, use separate subdirectories (e.g. /sgp and /buf) to avoid overwriting files."
+  },
+  "当前正在管理节点备份：{0}": {
+    "zh-TW": "目前正在管理節點備份：{0}",
+    "en": "Managing backups for node: {0}"
+  },
+  "目标节点：": {
+    "zh-TW": "目標節點：",
+    "en": "Target node:"
+  },
+  "正在编辑独立节点：{0}": {
+    "zh-TW": "正在編輯獨立節點：{0}",
+    "en": "Editing independent node: {0}"
+  },
+  "SMTP 测试发送（{0}）": {
+    "zh-TW": "SMTP 測試寄送（{0}）",
+    "en": "SMTP test send ({0})"
+  },
+  "{0} ms": {
+    "zh-TW": "{0} ms",
+    "en": "{0} ms"
+  },
+  "加载节点设置失败": {
+    "zh-TW": "載入節點設定失敗",
+    "en": "Failed to load node settings"
+  },
+  "无效的重定向地址": {
+    "zh-TW": "無效的重導向位址",
+    "en": "Invalid redirect URL"
+  },
+  "服务端未返回加密私钥且本地无副本，无法转为仅本地存储": {
+    "zh-TW": "伺服器未傳回加密私鑰且本機無副本，無法轉為僅本機儲存",
+    "en": "No encrypted private key returned from server or found locally; cannot switch to local-only"
+  },
+  "PGP 后台解密进程异常，已自动锁定所有私钥": {
+    "zh-TW": "PGP 背景解密程序異常，已自動鎖定所有私鑰",
+    "en": "PGP worker encountered an error; all private keys have been locked"
+  },
+  "导入失败，无法从私钥提取公钥": {
+    "zh-TW": "匯入失敗，無法從私鑰提取公鑰",
+    "en": "Import failed: could not extract public key from private key"
+  },
+  "ASCII Armored 公钥或加密私钥": {
+    "zh-TW": "ASCII Armored 公鑰或加密私鑰",
+    "en": "ASCII Armored public key or encrypted private key"
+  },
+  "已自动启用「隐藏接收者 Key ID」以保护密送收件人": {
+    "zh-TW": "已自動啟用「隱藏接收者 Key ID」以保護密件副本收件人",
+    "en": "Hide recipient Key IDs was enabled automatically to protect BCC recipients"
+  },
+  "已取消默认置顶": {
+    "zh-TW": "已取消預設置頂",
+    "en": "Default pin removed"
+  },
+  "[此邮件为 PGP 加密邮件，请先解密后再复制内容转发]": {
+    "zh-TW": "[此郵件為 PGP 加密郵件，請先解密後再複製內容轉寄]",
+    "en": "[This email is PGP-encrypted; decrypt it first and copy the content to forward]"
+  },
+  "读取附件失败": {
+    "zh-TW": "讀取附件失敗",
+    "en": "Failed to read attachment"
+  },
+  "复制邮箱地址失败": {
+    "zh-TW": "複製信箱位址失敗",
+    "en": "Failed to copy mailbox address"
+  },
+  "复制邮箱地址": {
+    "zh-TW": "複製信箱位址",
+    "en": "Copy mailbox address"
+  },
+  "当前权限不允许下载或预览解密附件": {
+    "zh-TW": "目前權限不允許下載或預覽解密附件",
+    "en": "Current permissions do not allow downloading or previewing decrypted attachments"
+  },
+  "此文件不是有效的 PDF，无法预览": {
+    "zh-TW": "此檔案不是有效的 PDF，無法預覽",
+    "en": "This file is not a valid PDF and cannot be previewed"
+  },
+  "多节点邮箱请使用对应节点的邮件服务器主机名": {
+    "zh-TW": "多節點信箱請使用對應節點的郵件伺服器主機名稱",
+    "en": "For multi-node mailboxes, use the mail server hostname for the corresponding node"
+  },
+  "多节点邮箱请使用对应节点的邮件服务器主机名，若使用共享 MX 请向管理员确认。": {
+    "zh-TW": "多節點信箱請使用對應節點的郵件伺服器主機名稱，若使用共享 MX 請向管理員確認。",
+    "en": "For multi-node mailboxes, use the mail server hostname for the corresponding node; confirm with the admin if shared MX is used."
+  },
+  "删除": {
+    "zh-TW": "刪除",
+    "en": "Delete"
+  },
+  "下载": {
+    "zh-TW": "下載",
+    "en": "Download"
+  },
+  "新建文件夹": {
+    "zh-TW": "新增資料夾",
+    "en": "New folder"
+  },
+  "只读": {
+    "zh-TW": "唯讀",
+    "en": "Read-only"
+  },
+  "重试": {
+    "zh-TW": "重試",
+    "en": "Retry"
+  },
+  "邮箱地址已复制": {
+    "zh-TW": "信箱位址已複製",
+    "en": "Mailbox address copied"
   }
 }

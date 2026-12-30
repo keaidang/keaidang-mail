@@ -14,7 +14,11 @@ This guide covers running a **unified Keaidang Mail control plane** on Tencent C
   - Routes identity, auth, optional TOTP 2FA, RBAC, and `/api/me/pgp/*` requests to `PRIMARY_AUTH_NODE`.
 - **Data Plane (Independent Mail Backend Nodes)**:
   - Each backend node runs the standard all-in-one container (Go API, Nginx, Postfix, Dovecot, Rspamd, SQLite) with its own domains, Maildir, DKIM keys, and IP reputation.
-  - Gateway-to-node API traffic is authenticated with HMAC-SHA256 headers (`X-Keaidang-Gateway-Version`, timestamp, nonce replay protection, SHA-256 body hash, `X-Keaidang-Act-As`, and `X-Keaidang-Act-As-Role`).
+  - **Unified Control Plane Features**:
+  - **Cluster Node Status (`Admin > Settings > 节点状态`)**: live online status, latency, transport mode (`同根域直连` vs `跨根域隐匿流式 · 零 CORS`), hosted domains, mailbox counts, Maildir sync health, and backup destination counts per node.
+  - **Multi-Node Backups (`Admin > Backups`)**: node switcher powered by `X-Keaidang-Target-Node` header so WebDAV/S3/Drive destinations, encryption, schedules, retention, discoveries, restores, and manual snapshots operate independently per node, plus one-click **一键备份全部节点** batch triggering.
+  - **Node-Scoped Settings & External Client Setup (`Admin > Settings > SMTP`)**: edit `基础` / `SMTP` / `存储` / `邮件` and run SMTP test sends against any node, alongside dynamic per-server external client cards (IMAP `993 SSL/TLS`, POP3 `995 SSL/TLS`, SMTP `465 SSL/TLS` / `587 STARTTLS`, hostname, hosted domains, copy buttons).
+- **Gateway-to-node API traffic** is authenticated with HMAC-SHA256 headers (`X-Keaidang-Gateway-Version`, timestamp, nonce replay protection, SHA-256 body hash, `X-Keaidang-Act-As`, and `X-Keaidang-Act-As-Role`).
   - `/api/internal/*` and `/api/open/*` are strictly blocked at the browser gateway.
 
 ## 2. EdgeOne Pages Deployment

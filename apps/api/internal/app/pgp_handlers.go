@@ -2,9 +2,12 @@ package app
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -94,6 +97,24 @@ func normalizePGPKeyID(value string) (string, error) {
 	return cleaned, nil
 }
 
+func openPGPCRC24(data []byte) uint32 {
+	const (
+		crc24Init = 0xB704CE
+		crc24Poly = 0x1864CFB
+	)
+	crc := uint32(crc24Init)
+	for _, b := range data {
+		crc ^= uint32(b) << 16
+		for range 8 {
+			crc <<= 1
+			if crc&0x1000000 != 0 {
+				crc ^= crc24Poly
+			}
+		}
+	}
+	return crc & 0xFFFFFF
+}
+
 func parsePGPArmorBlock(armored, expectedHeader, expectedFooter string) ([]byte, error) {
 	normalized := strings.ReplaceAll(strings.TrimSpace(armored), "\r\n", "\n")
 	if len(normalized) == 0 || len(normalized) > maxPGPArmoredKeyBytes {
@@ -103,6 +124,12 @@ func parsePGPArmorBlock(armored, expectedHeader, expectedFooter string) ([]byte,
 	if len(lines) < 3 || strings.TrimSpace(lines[0]) != expectedHeader || strings.TrimSpace(lines[len(lines)-1]) != expectedFooter {
 		return nil, errors.New("invalid pgp armor header or footer")
 	}
+	for _, rawLine := range lines[1 : len(lines)-1] {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "-----BEGIN PGP ") || strings.HasPrefix(trimmed, "-----END PGP ") {
+			return nil, errors.New("multiple pgp armor blocks are not allowed")
+		}
+	}
 	i := 1
 	for i < len(lines)-1 && strings.TrimSpace(lines[i]) != "" {
 		i++
@@ -111,9 +138,17 @@ func parsePGPArmorBlock(armored, expectedHeader, expectedFooter string) ([]byte,
 		return nil, errors.New("missing pgp armor body separator")
 	}
 	var b64 strings.Builder
+	crcLine := ""
 	for j := i + 1; j < len(lines)-1; j++ {
 		line := strings.TrimSpace(lines[j])
-		if line == "" || strings.HasPrefix(line, "=") {
+		if line == "" {
+			return nil, errors.New("unexpected blank line in pgp armor body")
+		}
+		if strings.HasPrefix(line, "=") {
+			if j != len(lines)-2 {
+				return nil, errors.New("unexpected content after pgp armor checksum")
+			}
+			crcLine = line
 			break
 		}
 		b64.WriteString(line)
@@ -125,25 +160,93 @@ func parsePGPArmorBlock(armored, expectedHeader, expectedFooter string) ([]byte,
 	if err != nil {
 		return nil, errors.New("invalid pgp armor base64")
 	}
+	if crcLine != "" {
+		if len(crcLine) != 5 {
+			return nil, errors.New("invalid pgp armor checksum")
+		}
+		crcBytes, err := base64.StdEncoding.DecodeString(crcLine[1:])
+		if err != nil || len(crcBytes) != 3 {
+			return nil, errors.New("invalid pgp armor checksum")
+		}
+		got := uint32(crcBytes[0])<<16 | uint32(crcBytes[1])<<8 | uint32(crcBytes[2])
+		if got != openPGPCRC24(raw) {
+			return nil, errors.New("invalid pgp armor checksum")
+		}
+	}
 	return raw, nil
 }
 
-func isValidArmoredPublicKey(armored string) error {
+func validatePublicKeyPackets(raw []byte) ([]byte, error) {
+	offset := 0
+	var primaryBody []byte
+	for offset < len(raw) {
+		tag, body, next, err := readOpenPGPPacket(raw[offset:])
+		if err != nil {
+			return nil, errors.New("invalid pgp public key packet stream")
+		}
+		offset += next
+		if tag == 5 || tag == 7 {
+			return nil, errors.New("secret key packets are not allowed in public key blocks")
+		}
+		if tag == 6 {
+			if primaryBody != nil {
+				return nil, errors.New("multiple primary public key packets are not allowed")
+			}
+			primaryBody = body
+		}
+	}
+	if primaryBody == nil {
+		return nil, errors.New("missing pgp public key packet")
+	}
+	return primaryBody, nil
+}
+
+func extractPrimaryPublicKeyBody(armored string) ([]byte, error) {
 	raw, err := parsePGPArmorBlock(armored, "-----BEGIN PGP PUBLIC KEY BLOCK-----", "-----END PGP PUBLIC KEY BLOCK-----")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	tag, _, _, err := readOpenPGPPacket(raw)
-	if err != nil || tag != 6 {
-		return errors.New("invalid pgp public key packet")
+	return validatePublicKeyPackets(raw)
+}
+
+func deriveOpenPGPFingerprintAndKeyID(primaryBody []byte) (string, string, error) {
+	if len(primaryBody) < 6 {
+		return "", "", errors.New("public key packet too short")
 	}
-	return nil
+	switch primaryBody[0] {
+	case 4:
+		if len(primaryBody) > 0xFFFF {
+			return "", "", errors.New("v4 public key packet too large")
+		}
+		h := sha1.New()
+		h.Write([]byte{0x99, byte(len(primaryBody) >> 8), byte(len(primaryBody))})
+		h.Write(primaryBody)
+		fp := strings.ToUpper(hex.EncodeToString(h.Sum(nil)))
+		return fp, fp[len(fp)-16:], nil
+	case 6:
+		h := sha256.New()
+		var hdr [5]byte
+		hdr[0] = 0x9B
+		binary.BigEndian.PutUint32(hdr[1:5], uint32(len(primaryBody)))
+		h.Write(hdr[:])
+		h.Write(primaryBody)
+		fp := strings.ToUpper(hex.EncodeToString(h.Sum(nil)))
+		return fp, fp[:16], nil
+	default:
+		return "", "", errors.New("unsupported public key packet version")
+	}
+}
+
+func isValidArmoredPublicKey(armored string) error {
+	_, err := extractPrimaryPublicKeyBody(armored)
+	return err
 }
 
 // isEncryptedArmoredPrivateKey enforces Zero-Knowledge storage: any private key backup
 // uploaded to the server MUST have every secret key packet (primary tag 5 and any secret
-// subkey tag 7) encrypted with a non-zero S2K usage octet (253, 254, 255, or symmetric cipher ID).
-// Unencrypted plaintext private keys (S2K usage == 0) are rejected outright.
+// subkey tag 7) encrypted with a valid encrypted S2K usage octet (253, 254, or 255).
+// Unencrypted plaintext private keys (S2K usage == 0) and arbitrary unknown usage values
+// are rejected outright.
 func isEncryptedArmoredPrivateKey(armored string) error {
 	raw, err := parsePGPArmorBlock(armored, "-----BEGIN PGP PRIVATE KEY BLOCK-----", "-----END PGP PRIVATE KEY BLOCK-----")
 	if err != nil {
@@ -165,8 +268,13 @@ func isEncryptedArmoredPrivateKey(armored string) error {
 			if err != nil {
 				return fmt.Errorf("invalid pgp secret key packet: %w", err)
 			}
-			if s2kUsage == 0 {
+			switch s2kUsage {
+			case 0:
 				return errors.New("unencrypted private keys are rejected; encrypt with a passphrase before syncing")
+			case 253, 254, 255:
+				// Valid encrypted S2K usage octets (AEAD, SHA-1 integrity, legacy checksum).
+			default:
+				return errors.New("unsupported pgp secret key s2k usage")
 			}
 		}
 	}
@@ -205,11 +313,11 @@ func readOpenPGPPacket(data []byte) (tag byte, body []byte, consumed int, err er
 			if len(data) < 6 {
 				return 0, nil, 0, errors.New("truncated packet length")
 			}
-			pLen := int(binary.BigEndian.Uint32(data[2:6]))
-			end := 6 + pLen
-			if end > len(data) {
+			pLen := binary.BigEndian.Uint32(data[2:6])
+			if uint64(pLen) > uint64(len(data)-6) {
 				return 0, nil, 0, errors.New("truncated packet")
 			}
+			end := 6 + int(pLen)
 			return tag, data[6:end], end, nil
 		default:
 			return 0, nil, 0, errors.New("unsupported partial length packet")
@@ -240,11 +348,11 @@ func readOpenPGPPacket(data []byte) (tag byte, body []byte, consumed int, err er
 		if len(data) < 5 {
 			return 0, nil, 0, errors.New("truncated packet length")
 		}
-		pLen := int(binary.BigEndian.Uint32(data[1:5]))
-		end := 5 + pLen
-		if end > len(data) {
+		pLen := binary.BigEndian.Uint32(data[1:5])
+		if uint64(pLen) > uint64(len(data)-5) {
 			return 0, nil, 0, errors.New("truncated packet")
 		}
+		end := 5 + int(pLen)
 		return tag, data[5:end], end, nil
 	default:
 		return tag, data[1:], len(data), nil
@@ -277,8 +385,12 @@ func secretKeyPacketS2KUsage(body []byte) (byte, error) {
 		if pos+4 > len(body) {
 			return 0, errors.New("truncated v6 public material length")
 		}
-		pubLen := int(binary.BigEndian.Uint32(body[pos : pos+4]))
-		pos += 4 + pubLen
+		pubLen := binary.BigEndian.Uint32(body[pos : pos+4])
+		pos += 4
+		if uint64(pubLen) > uint64(len(body)-pos) {
+			return 0, errors.New("truncated v6 public material")
+		}
+		pos += int(pubLen)
 	} else if version == 4 {
 		var err error
 		switch algo {
@@ -460,6 +572,14 @@ func (a *App) handleCreatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("valid mailboxAddress is required"))
 		return
 	}
+	var ownedMailboxID string
+	if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM mailboxes WHERE user_id=? AND address=? AND status='active'`, user.ID, mailboxAddress).Scan(&ownedMailboxID); errors.Is(err, sql.ErrNoRows) {
+		respondError(w, http.StatusForbidden, "mailbox does not belong to user")
+		return
+	} else if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
+		return
+	}
 	fp, err := normalizePGPFingerprint(req.Fingerprint)
 	if err != nil {
 		badRequest(w, err)
@@ -471,8 +591,14 @@ func (a *App) handleCreatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pub := strings.TrimSpace(req.PublicKeyArmored)
-	if err := isValidArmoredPublicKey(pub); err != nil {
+	primaryBody, err := extractPrimaryPublicKeyBody(pub)
+	if err != nil {
 		badRequest(w, err)
+		return
+	}
+	derivedFP, derivedKeyID, err := deriveOpenPGPFingerprintAndKeyID(primaryBody)
+	if err != nil || derivedFP != fp || derivedKeyID != keyID {
+		badRequest(w, errors.New("public key fingerprint or key id does not match armored public key"))
 		return
 	}
 	priv := strings.TrimSpace(req.EncryptedPrivateKeyArmored)
@@ -562,12 +688,12 @@ func (a *App) handleUpdatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	var mailboxAddress string
+	var mailboxAddress, existingFP, existingKeyID string
 	var currentPub, currentPriv string
 	var currentDefault int
 	var currentRevoked sql.NullString
-	err = tx.QueryRowContext(r.Context(), `SELECT mailbox_address,public_key_armored,encrypted_private_key_armored,is_default,revoked_at FROM pgp_user_keys WHERE id=? AND user_id=?`, id, user.ID).
-		Scan(&mailboxAddress, &currentPub, &currentPriv, &currentDefault, &currentRevoked)
+	err = tx.QueryRowContext(r.Context(), `SELECT mailbox_address,fingerprint,key_id,public_key_armored,encrypted_private_key_armored,is_default,revoked_at FROM pgp_user_keys WHERE id=? AND user_id=?`, id, user.ID).
+		Scan(&mailboxAddress, &existingFP, &existingKeyID, &currentPub, &currentPriv, &currentDefault, &currentRevoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		respondError(w, http.StatusNotFound, "pgp key not found")
 		return
@@ -578,9 +704,20 @@ func (a *App) handleUpdatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PublicKeyArmored != nil {
 		trimmed := strings.TrimSpace(*req.PublicKeyArmored)
-		if err := isValidArmoredPublicKey(trimmed); err != nil {
+		newPrimary, err := extractPrimaryPublicKeyBody(trimmed)
+		if err != nil {
 			badRequest(w, err)
 			return
+		}
+		if trimmed != currentPub {
+			oldPrimary, oldErr := extractPrimaryPublicKeyBody(currentPub)
+			if oldErr != nil || !bytes.Equal(newPrimary, oldPrimary) {
+				derivedFP, derivedKeyID, fpErr := deriveOpenPGPFingerprintAndKeyID(newPrimary)
+				if fpErr != nil || derivedFP != existingFP || derivedKeyID != existingKeyID {
+					badRequest(w, errors.New("public key material cannot change without matching fingerprint and key id"))
+					return
+				}
+			}
 		}
 		currentPub = trimmed
 	}
@@ -733,8 +870,14 @@ func (a *App) handleCreatePGPContactKey(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	pub := strings.TrimSpace(req.PublicKeyArmored)
-	if err := isValidArmoredPublicKey(pub); err != nil {
+	primaryBody, err := extractPrimaryPublicKeyBody(pub)
+	if err != nil {
 		badRequest(w, err)
+		return
+	}
+	derivedFP, derivedKeyID, err := deriveOpenPGPFingerprintAndKeyID(primaryBody)
+	if err != nil || derivedFP != fp || derivedKeyID != keyID {
+		badRequest(w, errors.New("public key fingerprint or key id does not match armored public key"))
 		return
 	}
 	trust := strings.TrimSpace(req.TrustStatus)
@@ -780,7 +923,7 @@ func (a *App) handleCreatePGPContactKey(w http.ResponseWriter, r *http.Request) 
 	// Anti-substitution check: warn explicitly before adding a different fingerprint for an existing email.
 	if !req.ConfirmDifferent {
 		var existingFP string
-		if err := a.db.QueryRowContext(r.Context(), `SELECT fingerprint FROM pgp_contact_keys WHERE owner_user_id=? AND email=? AND trust_status<>'revoked' LIMIT 1`, user.ID, email).Scan(&existingFP); err == nil && existingFP != fp {
+		if err := a.db.QueryRowContext(r.Context(), `SELECT fingerprint FROM pgp_contact_keys WHERE owner_user_id=? AND email=? AND trust_status<>'revoked' ORDER BY created_at DESC, id DESC LIMIT 1`, user.ID, email).Scan(&existingFP); err == nil && existingFP != fp {
 			respondJSON(w, http.StatusConflict, map[string]any{
 				"error":               "different key fingerprint already exists for this contact",
 				"code":                "fingerprint_mismatch",
@@ -949,6 +1092,15 @@ func (a *App) handleMailMessageRaw(w http.ResponseWriter, r *http.Request) {
 	var external int
 	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM external_imap_messages WHERE local_message_id=?`, msg.ID).Scan(&external); err != nil || external > 0 {
 		respondError(w, http.StatusNotFound, "message not found")
+		return
+	}
+	access, err := a.mailboxReadAccessWithID(r, msg.MailboxID)
+	if err != nil {
+		respondError(w, http.StatusNotFound, "message not found")
+		return
+	}
+	if !access.Owner && !access.AllowAttachments {
+		respondError(w, http.StatusForbidden, "attachment access denied for shared mailbox")
 		return
 	}
 	var rawPath string

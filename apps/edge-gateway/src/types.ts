@@ -52,6 +52,7 @@ export interface EdgeSession {
   displayName: string
   role: "admin" | "user"
   twoFactorEnabled: boolean
+  createdAt?: number
   issuedAt?: number
   expiresAt: number
 }
@@ -72,27 +73,55 @@ function normalizeNodeLabel(raw: string | undefined, fallback: string): string {
   return trimmed
 }
 
+function isAllowedOriginUrl(rawUrl: string, allowInsecureHttp: boolean): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.username || parsed.password) return false
+    if (parsed.protocol === "https:") return true
+    if (parsed.protocol !== "http:") return false
+    if (allowInsecureHttp) return true
+    const host = parsed.hostname.toLowerCase()
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]"
+  } catch {
+    return false
+  }
+}
+
 export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   const globalPresign = String(env.PRESIGN_HMAC_KEY || "").trim()
+  const allowInsecureHttp = String(env.ALLOW_INSECURE_HTTP || "").trim().toLowerCase() === "true"
   if (env.KEAIDANG_NODES_JSON) {
     try {
       const parsed = JSON.parse(String(env.KEAIDANG_NODES_JSON)) as Array<Partial<NodeConfig>>
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed
-          .filter((n) => n && n.id && n.originUrl && n.gatewaySecret)
-          .map((n) => ({
-            id: String(n.id).trim(),
+        const nodes: NodeConfig[] = []
+        for (const n of parsed) {
+          if (!n || !n.id || !n.originUrl || !n.gatewaySecret) continue
+          const id = String(n.id).trim()
+          const originUrl = String(n.originUrl).trim().replace(/\/+$/, "")
+          if (!isAllowedOriginUrl(originUrl, allowInsecureHttp)) {
+            console.warn(`[edge-gateway] rejected node ${id}: insecure or invalid originUrl`)
+            continue
+          }
+          const presignSecret = String(n.presignSecret || globalPresign).trim()
+          if (!presignSecret) {
+            console.warn(`[edge-gateway] node ${id} missing PRESIGN_HMAC_KEY; presigned routes will return 503`)
+          }
+          nodes.push({
+            id,
             name: normalizeNodeLabel(
               n.name,
-              n.id === "sg" ? "SGP" : n.id === "us" ? "BUF" : String(n.id).trim()
+              id === "sg" ? "SGP" : id === "us" ? "BUF" : id
             ),
             region: String(n.region || "").trim(),
             mxHost: String(n.mxHost || "").trim(),
-            originUrl: String(n.originUrl).replace(/\/+$/, ""),
+            originUrl,
             gatewaySecret: String(n.gatewaySecret).trim(),
-            presignSecret: String(n.presignSecret || globalPresign || n.gatewaySecret).trim(),
+            presignSecret,
             enabled: n.enabled !== false,
-          }))
+          })
+        }
+        return nodes
       }
     } catch {
       // Fall back to individual NODE_* variables below.
@@ -101,28 +130,44 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
 
   const nodes: NodeConfig[] = []
   if (env.NODE_SG_ORIGIN_URL && env.NODE_SG_GATEWAY_SECRET) {
-    nodes.push({
-      id: "sg",
-      name: normalizeNodeLabel(env.NODE_SG_NAME, "SGP"),
-      region: String(env.NODE_SG_REGION || "SGP"),
-      mxHost: String(env.NODE_SG_MX_HOST || ""),
-      originUrl: String(env.NODE_SG_ORIGIN_URL).replace(/\/+$/, ""),
-      gatewaySecret: String(env.NODE_SG_GATEWAY_SECRET).trim(),
-      presignSecret: globalPresign || String(env.NODE_SG_GATEWAY_SECRET).trim(),
-      enabled: true,
-    })
+    const originUrl = String(env.NODE_SG_ORIGIN_URL).trim().replace(/\/+$/, "")
+    if (!isAllowedOriginUrl(originUrl, allowInsecureHttp)) {
+      console.warn("[edge-gateway] rejected node sg: insecure or invalid originUrl")
+    } else {
+      if (!globalPresign) {
+        console.warn("[edge-gateway] node sg missing PRESIGN_HMAC_KEY; presigned routes will return 503")
+      }
+      nodes.push({
+        id: "sg",
+        name: normalizeNodeLabel(env.NODE_SG_NAME, "SGP"),
+        region: String(env.NODE_SG_REGION || "SGP"),
+        mxHost: String(env.NODE_SG_MX_HOST || ""),
+        originUrl,
+        gatewaySecret: String(env.NODE_SG_GATEWAY_SECRET).trim(),
+        presignSecret: globalPresign,
+        enabled: true,
+      })
+    }
   }
   if (env.NODE_US_ORIGIN_URL && env.NODE_US_GATEWAY_SECRET) {
-    nodes.push({
-      id: "us",
-      name: normalizeNodeLabel(env.NODE_US_NAME, "BUF"),
-      region: String(env.NODE_US_REGION || "BUF"),
-      mxHost: String(env.NODE_US_MX_HOST || ""),
-      originUrl: String(env.NODE_US_ORIGIN_URL).replace(/\/+$/, ""),
-      gatewaySecret: String(env.NODE_US_GATEWAY_SECRET).trim(),
-      presignSecret: globalPresign || String(env.NODE_US_GATEWAY_SECRET).trim(),
-      enabled: true,
-    })
+    const originUrl = String(env.NODE_US_ORIGIN_URL).trim().replace(/\/+$/, "")
+    if (!isAllowedOriginUrl(originUrl, allowInsecureHttp)) {
+      console.warn("[edge-gateway] rejected node us: insecure or invalid originUrl")
+    } else {
+      if (!globalPresign) {
+        console.warn("[edge-gateway] node us missing PRESIGN_HMAC_KEY; presigned routes will return 503")
+      }
+      nodes.push({
+        id: "us",
+        name: normalizeNodeLabel(env.NODE_US_NAME, "BUF"),
+        region: String(env.NODE_US_REGION || "BUF"),
+        mxHost: String(env.NODE_US_MX_HOST || ""),
+        originUrl,
+        gatewaySecret: String(env.NODE_US_GATEWAY_SECRET).trim(),
+        presignSecret: globalPresign,
+        enabled: true,
+      })
+    }
   }
   return nodes
 }
@@ -132,7 +177,25 @@ export function loadUserIdentityMap(env: EdgeEnv): UserIdentityMap {
   try {
     const parsed = JSON.parse(String(env.USER_IDENTITY_MAP))
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as UserIdentityMap
+      const normalized: UserIdentityMap = {}
+      for (const [rawPrimary, rawNodeMap] of Object.entries(parsed)) {
+        const primary = rawPrimary.trim().toLowerCase()
+        if (!primary || !rawNodeMap || typeof rawNodeMap !== "object" || Array.isArray(rawNodeMap)) {
+          continue
+        }
+        const inner: Record<string, string> = normalized[primary] ? { ...normalized[primary] } : {}
+        for (const [rawNodeId, rawTarget] of Object.entries(rawNodeMap as Record<string, unknown>)) {
+          const nodeId = rawNodeId.trim()
+          const target = typeof rawTarget === "string" ? rawTarget.trim().toLowerCase() : ""
+          if (nodeId && target) {
+            inner[nodeId] = target
+          }
+        }
+        if (Object.keys(inner).length > 0) {
+          normalized[primary] = inner
+        }
+      }
+      return normalized
     }
   } catch {
     // Ignore invalid JSON.
@@ -168,14 +231,6 @@ export function resolveAuthorizedActAsEmail(
     return null
   }
   return normalized
-}
-
-export function resolveActAsEmail(
-  sessionEmail: string,
-  nodeId: string,
-  identityMap: UserIdentityMap
-): string {
-  return resolveAuthorizedActAsEmail(sessionEmail, nodeId, identityMap) ?? sessionEmail.trim().toLowerCase()
 }
 
 export function getAllMappedTargetEmails(identityMap: UserIdentityMap): Set<string> {

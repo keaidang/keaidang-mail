@@ -27,9 +27,16 @@ const emptyConfiguration: BackupDriveClientConfiguration = {
   redirectUri: "",
 }
 
-export function BackupDriveClientSettings({ userId }: { userId: string }) {
+type BackupDriveClientSettingsProps = {
+  userId: string
+  nodeId?: string
+}
+
+export function BackupDriveClientSettings({ userId, nodeId }: BackupDriveClientSettingsProps) {
   useLanguage()
   const queryClient = useQueryClient()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const [open, setOpen] = React.useState(false)
   const [clientId, setClientId] = React.useState("")
   const [clientSecret, setClientSecret] = React.useState("")
@@ -39,10 +46,10 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
   const [editor, setEditor] = React.useState<BackupDriveClientConfiguration | null>(null)
   const busy = React.useRef(false)
   const formId = React.useId()
-  const queryKey = ["admin", "backup-drive-client", userId]
+  const queryKey = ["admin", "backup-drive-client", userId, nodeKey]
   const configuration = useQuery({
     queryKey,
-    queryFn: api.backupDriveClientConfiguration,
+    queryFn: () => api.backupDriveClientConfiguration(targetNode),
     enabled: !!userId,
     retry: false,
   })
@@ -80,11 +87,15 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
     const payload = { revision: editor.revision, clientId: clientId.trim(), clientSecret: secret }
     setClientSecret("")
     try {
-      await api.saveBackupDriveClientConfiguration(payload)
+      await api.saveBackupDriveClientConfiguration(payload, targetNode)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey }),
-        queryClient.invalidateQueries({ queryKey: ["admin", "backup-capabilities", userId] }),
-        queryClient.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId] }),
+        queryClient.invalidateQueries({
+          queryKey: ["admin", "backup-capabilities", userId, nodeKey],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["admin", "backup-destinations", userId, nodeKey],
+        }),
       ])
       setOpen(false)
       clearForm()

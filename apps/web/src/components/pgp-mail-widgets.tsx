@@ -118,7 +118,7 @@ export function PGPComposeControls({
     enabled: mode !== "none" && normalizedRecipients.length > 0,
   })
 
-  React.useEffect(() => {
+  const resolvedMap = React.useMemo(() => {
     const map: Record<string, PGPLookupEntry> = {}
     const now = Date.now()
     for (const entry of lookup.data?.items || []) {
@@ -129,9 +129,13 @@ export function PGPComposeControls({
         map[email] = entry
       }
     }
-    const missing = normalizedRecipients.filter((r) => !map[r])
-    onResolvedKeysChange({ senderKey, recipientKeys: map, missingRecipients: missing })
-  }, [lookup.data?.items, normalizedRecipients, senderKey, onResolvedKeysChange])
+    return map
+  }, [lookup.data?.items])
+
+  React.useEffect(() => {
+    const missing = normalizedRecipients.filter((r) => !resolvedMap[r])
+    onResolvedKeysChange({ senderKey, recipientKeys: resolvedMap, missingRecipients: missing })
+  }, [resolvedMap, normalizedRecipients, senderKey, onResolvedKeysChange])
 
   const isEncryptedMode = mode === "mime_encrypted" || mode === "inline_encrypted"
   const senderUnlocked = senderKey ? unlocked.includes(senderKey.fingerprint.toUpperCase()) : false
@@ -171,7 +175,7 @@ export function PGPComposeControls({
           <span className="text-xs">{uiText("PGP 安全")}</span>
         </div>
         <Select value={mode} onValueChange={(v) => onModeChange(v as PGPComposeMode)}>
-          <SelectTrigger className="h-8 w-44 text-xs">
+          <SelectTrigger className="h-8 w-full text-xs sm:w-52">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -257,12 +261,7 @@ export function PGPComposeControls({
           {isEncryptedMode && <span>{uiText("已暂停明文草稿自动保存")}</span>}
           {isEncryptedMode &&
             normalizedRecipients.map((email) => {
-              const found = (lookup.data?.items || []).find(
-                (entry) =>
-                  entry.email.toLowerCase() === email &&
-                  entry.trustStatus !== "revoked" &&
-                  (!entry.expiresAt || new Date(entry.expiresAt).getTime() >= Date.now())
-              )
+              const found = resolvedMap[email]
               if (!found) {
                 return (
                   <div key={email} className="inline-flex items-center gap-1">
@@ -271,10 +270,10 @@ export function PGPComposeControls({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-6 px-2 text-xs"
+                      className="h-8 px-2.5 text-xs"
                       onClick={() => setSearchEmail(email)}
                     >
-                      <Plus className="h-3 w-3" />
+                      <Plus className="h-3.5 w-3.5" />
                       {uiText("添加公钥")}
                     </Button>
                   </div>
@@ -305,7 +304,13 @@ export function PGPComposeControls({
           setSearchEmail(null)
         }}
       />
-      <Dialog open={unlockOpen} onOpenChange={setUnlockOpen}>
+      <Dialog
+        open={unlockOpen}
+        onOpenChange={(open) => {
+          setUnlockOpen(open)
+          if (!open) setPassphrase("")
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <form className="space-y-4" onSubmit={submitUnlock}>
             <DialogHeader>
@@ -319,7 +324,14 @@ export function PGPComposeControls({
               required
             />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setUnlockOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setUnlockOpen(false)
+                  setPassphrase("")
+                }}
+              >
                 {uiText("取消")}
               </Button>
               <Button type="submit">{uiText("解锁")}</Button>
@@ -334,11 +346,13 @@ export function PGPComposeControls({
 export function PGPMessageReader({
   message,
   userId,
+  canDownloadAttachments = true,
   fallback,
 }: {
   message: MailMessage
   language: Language
   userId: string
+  canDownloadAttachments?: boolean
   fallback: React.ReactNode
 }) {
   useUiLanguage()
@@ -365,6 +379,10 @@ export function PGPMessageReader({
     queryFn: () => api.pgpUserKeys(),
     enabled: isPGP && unlockOpen,
   })
+  const activeUserKeys = React.useMemo(
+    () => (myKeys.data?.items || []).filter((k) => !k.revokedAt),
+    [myKeys.data?.items]
+  )
 
   React.useEffect(() => {
     if (!isPGP) {
@@ -413,8 +431,7 @@ export function PGPMessageReader({
 
   async function handleUnlock(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const list = myKeys.data?.items || []
-    const chosen = list.find((k) => k.id === selectedKeyId) || list[0]
+    const chosen = activeUserKeys.find((k) => k.id === selectedKeyId) || activeUserKeys[0]
     if (!chosen || !passphrase) return
     try {
       const armored =
@@ -434,6 +451,10 @@ export function PGPMessageReader({
   }
 
   function downloadDecryptedAttachment(att: PGPDecryptedAttachment) {
+    if (!canDownloadAttachments) {
+      toast({ title: uiText("当前权限不允许下载或预览解密附件") })
+      return
+    }
     const blob = new Blob([att.data as BlobPart], {
       type: att.contentType || "application/octet-stream",
     })
@@ -444,10 +465,14 @@ export function PGPMessageReader({
     document.body.appendChild(link)
     link.click()
     link.remove()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
   }
 
   function openPreview(att: PGPDecryptedAttachment) {
+    if (!canDownloadAttachments) {
+      toast({ title: uiText("当前权限不允许下载或预览解密附件") })
+      return
+    }
     if (att.sizeBytes > MAX_INLINE_PREVIEW_BYTES) {
       downloadDecryptedAttachment(att)
       return
@@ -458,6 +483,13 @@ export function PGPMessageReader({
     if (!isPdf && !imageMime) {
       downloadDecryptedAttachment(att)
       return
+    }
+    if (isPdf) {
+      const magic = new TextDecoder("ascii").decode(att.data.subarray(0, 5))
+      if (magic !== "%PDF-") {
+        toast({ title: uiText("此文件不是有效的 PDF，无法预览") })
+        return
+      }
     }
     const blob = new Blob([att.data as BlobPart], { type: isPdf ? "application/pdf" : imageMime })
     setPreviewAtt({ att, url: URL.createObjectURL(blob), isPdf })
@@ -510,15 +542,17 @@ export function PGPMessageReader({
               onImported={() => qc.invalidateQueries({ queryKey: ["pgp-contact-keys"] })}
             />
           ))}
-          <Button type="button" variant="ghost" size="sm" asChild>
-            <a
-              href={`/api/mail/messages/${encodeURIComponent(message.id)}/raw`}
-              download="message.eml"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {uiText("原始密文 (.eml)")}
-            </a>
-          </Button>
+          {canDownloadAttachments && (
+            <Button type="button" variant="ghost" size="sm" asChild>
+              <a
+                href={`/api/mail/messages/${encodeURIComponent(message.id)}/raw`}
+                download="message.eml"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {uiText("原始密文 (.eml)")}
+              </a>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -602,26 +636,34 @@ export function PGPMessageReader({
                         </span>
                       </div>
                       <div className="flex items-center gap-1">
-                        {canPreview && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openPreview(att)}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            {uiText("预览")}
-                          </Button>
+                        {canDownloadAttachments ? (
+                          <>
+                            {canPreview && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => openPreview(att)}
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                {uiText("预览")}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => downloadDecryptedAttachment(att)}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              {uiText("下载")}
+                            </Button>
+                          </>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">
+                            {uiText("当前权限不允许下载或预览解密附件")}
+                          </span>
                         )}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => downloadDecryptedAttachment(att)}
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          {uiText("下载")}
-                        </Button>
                       </div>
                     </div>
                   )
@@ -632,22 +674,28 @@ export function PGPMessageReader({
         </>
       )}
 
-      <Dialog open={unlockOpen} onOpenChange={setUnlockOpen}>
+      <Dialog
+        open={unlockOpen}
+        onOpenChange={(open) => {
+          setUnlockOpen(open)
+          if (!open) setPassphrase("")
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <form className="space-y-4" onSubmit={handleUnlock}>
             <DialogHeader>
               <DialogTitle>{uiText("解锁 PGP 私钥")}</DialogTitle>
             </DialogHeader>
-            {(myKeys.data?.items || []).length > 1 && (
+            {activeUserKeys.length > 1 && (
               <Select
-                value={selectedKeyId || myKeys.data?.items?.[0]?.id || ""}
+                value={selectedKeyId || activeUserKeys[0]?.id || ""}
                 onValueChange={setSelectedKeyId}
               >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {(myKeys.data?.items || []).map((k) => (
+                  {activeUserKeys.map((k) => (
                     <SelectItem key={k.id} value={k.id}>
                       {`${k.mailboxAddress} (${k.keyId})`}
                     </SelectItem>
@@ -663,7 +711,14 @@ export function PGPMessageReader({
               required
             />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setUnlockOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setUnlockOpen(false)
+                  setPassphrase("")
+                }}
+              >
                 {uiText("取消")}
               </Button>
               <Button type="submit">{uiText("解锁并解密")}</Button>
@@ -676,7 +731,6 @@ export function PGPMessageReader({
         open={!!previewAtt}
         onOpenChange={(v) => {
           if (!v && previewAtt) {
-            URL.revokeObjectURL(previewAtt.url)
             setPreviewAtt(null)
           }
         }}

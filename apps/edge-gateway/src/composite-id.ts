@@ -16,9 +16,26 @@ const ID_FIELDS = new Set([
   "shareId",
   "queueId",
   "sourceJobId",
+  "jobId",
+  "lastJobId",
+  "planId",
   "destinationId",
+  "destination_id",
+  "originalDestinationId",
   "artifactId",
+  "scheduleId",
+  "runId",
 ])
+
+const ID_FIELDS_LOWER = new Set(Array.from(ID_FIELDS, (k) => k.toLowerCase()))
+
+export const BACKUP_EXTERNAL_ID_FIELDS: ReadonlySet<string> = new Set(["folderId"])
+export const BACKUP_MAP_KEY_FIELDS: ReadonlySet<string> = new Set(["transfers", "pruned"])
+
+export interface PrefixIdsOptions {
+  skipFields?: ReadonlySet<string>
+  prefixMapKeyFields?: ReadonlySet<string>
+}
 
 const ID_ARRAY_FIELDS = new Set([
   "folderIds",
@@ -28,6 +45,7 @@ const ID_ARRAY_FIELDS = new Set([
   "destinationIds",
   "permissionGroupIds",
 ])
+const ID_ARRAY_FIELDS_LOWER = new Set(Array.from(ID_ARRAY_FIELDS, (k) => k.toLowerCase()))
 
 export function encodeCompositeId(nodeId: string, rawId: string): string {
   if (!rawId) return rawId
@@ -53,8 +71,11 @@ export function prefixIdsDeep<T>(
   value: T,
   nodeId: string,
   nodeName?: string,
-  annotateTopItems = false
+  annotateTopItems = false,
+  options?: PrefixIdsOptions
 ): T {
+  const skipFields = options?.skipFields
+  const prefixMapKeyFields = options?.prefixMapKeyFields
   const walk = (v: unknown, attachNodeMeta: boolean): unknown => {
     if (Array.isArray(v)) {
       return v.map((item) => walk(item, attachNodeMeta))
@@ -63,7 +84,21 @@ export function prefixIdsDeep<T>(
     const obj = v as Record<string, unknown>
     const out: Record<string, unknown> = {}
     for (const [k, val] of Object.entries(obj)) {
-      if (ID_FIELDS.has(k) && typeof val === "string" && val.length > 0) {
+      if (skipFields?.has(k)) {
+        out[k] = val
+      } else if (
+        prefixMapKeyFields?.has(k) &&
+        val &&
+        typeof val === "object" &&
+        !Array.isArray(val)
+      ) {
+        const mapped: Record<string, unknown> = {}
+        for (const [mk, mv] of Object.entries(val as Record<string, unknown>)) {
+          const nextKey = mk.includes("_") ? encodeCompositeId(nodeId, mk) : mk
+          mapped[nextKey] = walk(mv, false)
+        }
+        out[k] = mapped
+      } else if (ID_FIELDS.has(k) && typeof val === "string" && val.length > 0) {
         // Keep well-known virtual folder/system slugs unprefixed if not resource IDs,
         // while resource IDs always contain "_" (e.g. dom_xxx, mbx_xxx, msg_xxx).
         out[k] = val.includes("_") ? encodeCompositeId(nodeId, val) : val
@@ -93,10 +128,11 @@ export function stripIdsDeep<T>(value: T, knownNodeIds: ReadonlySet<string>): T 
     const obj = v as Record<string, unknown>
     const out: Record<string, unknown> = {}
     for (const [k, val] of Object.entries(obj)) {
-      if (ID_FIELDS.has(k) && typeof val === "string") {
+      const lowerKey = k.toLowerCase()
+      if (ID_FIELDS_LOWER.has(lowerKey) && typeof val === "string") {
         const parsed = parseCompositeId(val, knownNodeIds)
         out[k] = parsed ? parsed.rawId : val
-      } else if (ID_ARRAY_FIELDS.has(k) && Array.isArray(val)) {
+      } else if (ID_ARRAY_FIELDS_LOWER.has(lowerKey) && Array.isArray(val)) {
         out[k] = val.map((item) => {
           if (typeof item === "string") {
             const parsed = parseCompositeId(item, knownNodeIds)
@@ -127,10 +163,11 @@ export function collectCompositeNodeIdsDeep(
     }
     if (!v || typeof v !== "object") return
     for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-      if (ID_FIELDS.has(k) && typeof val === "string") {
+      const lowerKey = k.toLowerCase()
+      if (ID_FIELDS_LOWER.has(lowerKey) && typeof val === "string") {
         const parsed = parseCompositeId(val, knownNodeIds)
         if (parsed) found.add(parsed.nodeId)
-      } else if (ID_ARRAY_FIELDS.has(k) && Array.isArray(val)) {
+      } else if (ID_ARRAY_FIELDS_LOWER.has(lowerKey) && Array.isArray(val)) {
         for (const item of val) {
           if (typeof item === "string") {
             const parsed = parseCompositeId(item, knownNodeIds)

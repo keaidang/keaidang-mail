@@ -25,6 +25,7 @@ import (
 
 type App struct {
 	collectionMu                   sync.Mutex
+	cfgMu                          sync.RWMutex
 	cfg                            Config
 	db                             *sql.DB
 	log                            *slog.Logger
@@ -56,8 +57,23 @@ type App struct {
 	backupDeleteRemote             func(context.Context, storage.Destination, string, string, int64, storage.Credentials, func(context.Context) error) error
 	backupAbortTransfer            func(context.Context, storage.Destination, storage.Checkpoint, string, int64, storage.Credentials) error
 	backupMaintenanceClientFactory func(string) backupMaintenanceClient
+	backupSnapshotMu               sync.Mutex
 	gatewayNoncesMu                sync.Mutex
 	gatewayNonces                  map[string]time.Time
+	pgpDiscoverLimiter             pgpRateLimiter
+	pgpPublishLimiter              pgpRateLimiter
+}
+
+func (a *App) config() Config {
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	return a.cfg
+}
+
+func (a *App) setConfig(next Config) {
+	a.cfgMu.Lock()
+	a.cfg = next
+	a.cfgMu.Unlock()
 }
 
 func New(cfg Config, logger *slog.Logger) (*App, error) {
@@ -67,6 +83,15 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	cfg = normalizeDatabaseConfig(cfg)
 	if err := checkRestoreActivation(cfg.DataDir); err != nil {
 		return nil, err
+	}
+	gatewaySecret := strings.TrimSpace(cfg.GatewaySecret)
+	relaySyncSecret := strings.TrimSpace(cfg.RelaySyncSecret)
+	presignSecret := strings.TrimSpace(cfg.GatewayPresignSecret)
+	if gatewaySecret != "" && relaySyncSecret != "" && gatewaySecret == relaySyncSecret {
+		return nil, errors.New("KEAIDANG_GATEWAY_SECRET and KEAIDANG_RELAY_SYNC_SECRET must be distinct")
+	}
+	if cfg.GatewayOnlyMode && gatewaySecret != "" && presignSecret != "" && gatewaySecret == presignSecret {
+		return nil, errors.New("KEAIDANG_GATEWAY_PRESIGN_SECRET must differ from KEAIDANG_GATEWAY_SECRET")
 	}
 	if strings.TrimSpace(cfg.SiteTitle) == "" {
 		cfg.SiteTitle = "Keaidang Mail"
@@ -1675,7 +1700,7 @@ func (a *App) seed(ctx context.Context) error {
 			return err
 		}
 		adminPassword = base64.RawURLEncoding.EncodeToString(buf)
-		a.log.Warn("KEAIDANG_ADMIN_PASSWORD not set; generated random password", "password", adminPassword)
+		a.log.Warn("KEAIDANG_ADMIN_PASSWORD not set; generated random bootstrap password (value suppressed from logs; set KEAIDANG_ADMIN_PASSWORD before initializing a fresh database)")
 	}
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -1724,7 +1749,7 @@ func (a *App) seed(ctx context.Context) error {
 }
 
 func (a *App) ensureConfiguredAdminSuperAdmin(ctx context.Context) error {
-	adminEmail := normalizeEmail(a.cfg.AdminEmail)
+	adminEmail := normalizeEmail(a.config().AdminEmail)
 	if adminEmail == "" || !strings.Contains(adminEmail, "@") {
 		return nil
 	}

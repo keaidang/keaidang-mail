@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -32,7 +34,60 @@ const (
 	pgpOpenPGPManageURL    = "https://keys.openpgp.org/manage"
 	pgpDiscoverMaxDoHBytes = 256 * 1024
 	pgpDiscoverMaxIdxBytes = 64 * 1024
+	pgpRateWindow          = time.Minute
+	pgpDiscoverRateLimit   = 30
+	pgpPublishRateLimit    = 5
+	pgpRateMaxKeys         = 4096
 )
+
+type pgpRateBucket struct {
+	windowStart time.Time
+	count       int
+}
+
+type pgpRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*pgpRateBucket
+}
+
+func (l *pgpRateLimiter) allow(key string, limit int, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buckets == nil {
+		l.buckets = make(map[string]*pgpRateBucket)
+	}
+	if b, ok := l.buckets[key]; ok {
+		if now.Sub(b.windowStart) >= pgpRateWindow {
+			b.windowStart = now
+			b.count = 1
+			return true
+		}
+		if b.count >= limit {
+			return false
+		}
+		b.count++
+		return true
+	}
+	if len(l.buckets) >= pgpRateMaxKeys {
+		for k, existing := range l.buckets {
+			if now.Sub(existing.windowStart) >= pgpRateWindow {
+				delete(l.buckets, k)
+			}
+		}
+		if len(l.buckets) >= pgpRateMaxKeys {
+			return false
+		}
+	}
+	l.buckets[key] = &pgpRateBucket{windowStart: now, count: 1}
+	return true
+}
+
+func (a *App) pgpNow() time.Time {
+	if a.now != nil {
+		return a.now().UTC()
+	}
+	return time.Now().UTC()
+}
 
 var (
 	pgpDiscoverDomainRE   = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
@@ -40,7 +95,7 @@ var (
 	pgpDiscoverHex16RE    = regexp.MustCompile(`^[0-9a-fA-F]{16}$`)
 	pgpDiscoverNumericRE  = regexp.MustCompile(`^\d+$`)
 	pgpDiscoverRFC3597RE  = regexp.MustCompile(`^\\#\s+(\d+)\s+([0-9a-fA-F\s]+)$`)
-	pgpDiscoverReserved   = []string{".local", ".internal", ".lan", ".localhost", ".arpa"}
+	pgpDiscoverReserved   = []string{".local", ".internal", ".lan", ".localhost", ".arpa", ".invalid", ".onion"}
 	pgpDiscoverHTTPClient = newPGPDiscoverHTTPClient()
 	pgpDiscoverVKSBase    = "https://keys.openpgp.org"
 	pgpDiscoverHKPBase    = "https://keyserver.ubuntu.com/pks/lookup"
@@ -65,20 +120,42 @@ type parsedPGPDiscoverQuery struct {
 	Domain    string
 }
 
-func isCarrierGradeNAT(ip net.IP) bool {
-	ip4 := ip.To4()
-	if ip4 == nil {
-		return false
-	}
-	return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+var pgpDiscoverSpecialNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
 }
 
 func isPublicPGPDiscoverIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || isCarrierGradeNAT(ip) {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok || !addr.IsValid() || addr.Zone() != "" {
 		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	if addr.Is6() && !netip.MustParsePrefix("2000::/3").Contains(addr) {
+		return false
+	}
+	for _, prefix := range pgpDiscoverSpecialNetworks {
+		if prefix.Contains(addr) {
+			return false
+		}
 	}
 	return true
 }
@@ -86,7 +163,8 @@ func isPublicPGPDiscoverIP(ip net.IP) bool {
 func newPGPDiscoverHTTPClient() *http.Client {
 	dialer := &net.Dialer{Timeout: pgpDiscoverTimeout}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		// Never honor proxy environment variables for user-driven discovery.
+		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -96,7 +174,7 @@ func newPGPDiscoverHTTPClient() *http.Client {
 			if err != nil {
 				return nil, err
 			}
-			if len(ips) == 0 {
+			if len(ips) == 0 || len(ips) > 64 {
 				return nil, errors.New("no resolved addresses")
 			}
 			for _, ipAddr := range ips {
@@ -104,8 +182,15 @@ func newPGPDiscoverHTTPClient() *http.Client {
 					return nil, errors.New("blocked non-public address")
 				}
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			for _, ipAddr := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+			}
+			return nil, errors.New("failed to connect to resolved address")
 		},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		ResponseHeaderTimeout: pgpDiscoverTimeout,
 	}
 	return &http.Client{
@@ -282,10 +367,15 @@ func queryPGPWKD(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscoverI
 		if status == http.StatusOK && len(body) > 0 {
 			text := strings.TrimSpace(string(body))
 			if strings.HasPrefix(text, pgpDiscoverArmorBegin) {
-				return []pgpDiscoverItem{{Source: "wkd", PublicKeyArmored: text}}, nil
+				if isValidArmoredPublicKey(text) == nil {
+					return []pgpDiscoverItem{{Source: "wkd", PublicKeyArmored: text}}, nil
+				}
+				continue
 			}
 			if body[0]&0x80 != 0 {
-				return []pgpDiscoverItem{{Source: "wkd", KeyDataBase64: base64.StdEncoding.EncodeToString(body)}}, nil
+				if _, err := validatePublicKeyPackets(body); err == nil {
+					return []pgpDiscoverItem{{Source: "wkd", KeyDataBase64: base64.StdEncoding.EncodeToString(body)}}, nil
+				}
 			}
 		}
 		if status != http.StatusOK && status != http.StatusNotFound {
@@ -319,7 +409,7 @@ func queryPGPOpenPGP(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDisco
 		return nil, &pgpDiscoverError{Source: "openpgp", Reason: fmt.Sprintf("http_%d", status)}
 	}
 	text := strings.TrimSpace(string(body))
-	if strings.Contains(text, pgpDiscoverArmorBegin) {
+	if strings.Contains(text, pgpDiscoverArmorBegin) && isValidArmoredPublicKey(text) == nil {
 		return []pgpDiscoverItem{{Source: "openpgp", PublicKeyArmored: text}}, nil
 	}
 	return nil, nil
@@ -390,7 +480,7 @@ func queryPGPHKP(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscoverI
 			return nil, &pgpDiscoverError{Source: "hkp", Reason: fmt.Sprintf("http_%d", status)}
 		}
 		text := strings.TrimSpace(string(body))
-		if strings.Contains(text, pgpDiscoverArmorBegin) {
+		if strings.Contains(text, pgpDiscoverArmorBegin) && isValidArmoredPublicKey(text) == nil {
 			return []pgpDiscoverItem{{Source: "hkp", PublicKeyArmored: text}}, nil
 		}
 		return nil, nil
@@ -416,7 +506,7 @@ func queryPGPHKP(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscoverI
 			continue
 		}
 		text := strings.TrimSpace(string(gBody))
-		if strings.Contains(text, pgpDiscoverArmorBegin) {
+		if strings.Contains(text, pgpDiscoverArmorBegin) && isValidArmoredPublicKey(text) == nil {
 			out = append(out, pgpDiscoverItem{Source: "hkp", PublicKeyArmored: text})
 		}
 	}
@@ -486,6 +576,9 @@ func queryPGPDANE(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscover
 		if !ok || len(decoded) == 0 || decoded[0]&0x80 == 0 {
 			continue
 		}
+		if _, err := validatePublicKeyPackets(decoded); err != nil {
+			continue
+		}
 		out = append(out, pgpDiscoverItem{
 			Source:        "dane",
 			KeyDataBase64: base64.StdEncoding.EncodeToString(decoded),
@@ -495,8 +588,14 @@ func queryPGPDANE(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscover
 }
 
 func (a *App) handlePGPDiscover(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r) == nil {
+	user := currentUser(r)
+	if user == nil {
 		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !a.pgpDiscoverLimiter.allow(user.ID, pgpDiscoverRateLimit, a.pgpNow()) {
+		w.Header().Set("Retry-After", "60")
+		respondError(w, http.StatusTooManyRequests, "too many pgp discovery requests")
 		return
 	}
 	parsed, ok := parsePGPDiscoverQuery(r.URL.Query().Get("q"))
@@ -607,8 +706,14 @@ func normalizePublishStringList(raw []string, maxLen int, lower bool) []string {
 }
 
 func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r) == nil {
+	user := currentUser(r)
+	if user == nil {
 		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !a.pgpPublishLimiter.allow(user.ID, pgpPublishRateLimit, a.pgpNow()) {
+		w.Header().Set("Retry-After", "60")
+		respondError(w, http.StatusTooManyRequests, "too many pgp publish requests")
 		return
 	}
 	var req struct {
@@ -639,6 +744,39 @@ func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
 	filterAddrs := normalizePublishStringList(req.Addresses, 20, true)
 	locale := normalizePublishStringList(req.Locale, 5, false)
 
+	owned := map[string]bool{}
+	if requestVerify {
+		if a.db == nil {
+			respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
+			return
+		}
+		rows, err := a.db.QueryContext(r.Context(), `SELECT address FROM mailboxes WHERE user_id=? AND status='active'`, user.ID)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
+			return
+		}
+		for rows.Next() {
+			var addr string
+			if scanErr := rows.Scan(&addr); scanErr == nil {
+				if norm := normalizeEmail(addr); norm != "" {
+					owned[norm] = true
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
+			return
+		}
+		_ = rows.Close()
+		for _, addr := range filterAddrs {
+			if !owned[addr] {
+				respondError(w, http.StatusForbidden, "mailbox does not belong to user")
+				return
+			}
+		}
+	}
+
 	uploadStatus, uploadJSON, reason := pgpPostJSON(r.Context(), pgpDiscoverVKSBase+"/vks/v1/upload", map[string]any{
 		"keytext": armored,
 	})
@@ -653,21 +791,20 @@ func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if uploadStatus < 200 || uploadStatus >= 300 {
-		upstreamErr, _ := uploadJSON["error"].(string)
-		upstreamErr = strings.TrimSpace(upstreamErr)
-		if upstreamErr == "" {
-			upstreamErr = fmt.Sprintf("keyserver upload failed (http %d)", uploadStatus)
-		}
 		mapped := http.StatusBadGateway
+		msg := "keyserver upload failed"
 		switch uploadStatus {
 		case http.StatusTooManyRequests:
 			mapped = http.StatusTooManyRequests
+			msg = "keyserver rate limit exceeded"
 		case http.StatusServiceUnavailable:
 			mapped = http.StatusServiceUnavailable
+			msg = "keyserver temporarily unavailable"
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:
 			mapped = http.StatusBadRequest
+			msg = "keyserver rejected public key"
 		}
-		respondError(w, mapped, upstreamErr)
+		respondError(w, mapped, msg)
 		return
 	}
 
@@ -694,7 +831,11 @@ func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
 		}
 		var toVerify []string
 		for addr, state := range statusMap {
-			if len(filterSet) > 0 && !filterSet[strings.ToLower(addr)] {
+			lowerAddr := strings.ToLower(strings.TrimSpace(addr))
+			if !owned[lowerAddr] {
+				continue
+			}
+			if len(filterSet) > 0 && !filterSet[lowerAddr] {
 				continue
 			}
 			if state == "unpublished" || state == "none" {
@@ -725,13 +866,10 @@ func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
 				}
 				verificationRequested = true
 				requestedAddresses = toVerify
+			} else if vStatus == http.StatusTooManyRequests {
+				verifyError = "verification request rate limited"
 			} else {
-				errMsg, _ := vJSON["error"].(string)
-				errMsg = strings.TrimSpace(errMsg)
-				if errMsg == "" {
-					errMsg = fmt.Sprintf("verification request failed (http %d)", vStatus)
-				}
-				verifyError = errMsg
+				verifyError = "verification request failed"
 			}
 		}
 	}

@@ -15,11 +15,17 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+const (
+	presignedMaxTTLSeconds  = 300
+	presignedMaxUploadBytes = 64 << 20
+)
+
 func (a *App) presignSecret() string {
-	if s := strings.TrimSpace(a.cfg.GatewayPresignSecret); s != "" {
+	cfg := a.config()
+	if s := strings.TrimSpace(cfg.GatewayPresignSecret); s != "" {
 		return s
 	}
-	return strings.TrimSpace(a.cfg.GatewaySecret)
+	return strings.TrimSpace(cfg.GatewaySecret)
 }
 
 func computePresignedAttachmentSig(secret, attachmentID, exp, uid, adminFlag string) string {
@@ -55,9 +61,10 @@ func (a *App) handlePresignedAttachment(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusUnauthorized, "invalid presigned parameters")
 		return
 	}
+	nowUnix := a.now().UTC().Unix()
 	expUnix, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || a.now().UTC().Unix() > expUnix {
-		respondError(w, http.StatusUnauthorized, "presigned link expired")
+	if err != nil || nowUnix > expUnix || expUnix-nowUnix > presignedMaxTTLSeconds {
+		respondError(w, http.StatusUnauthorized, "presigned link expired or invalid ttl")
 		return
 	}
 	expected := computePresignedAttachmentSig(secret, attID, expStr, uid, adminFlag)
@@ -68,6 +75,15 @@ func (a *App) handlePresignedAttachment(w http.ResponseWriter, r *http.Request) 
 	user, _, err := a.userByEmail(r.Context(), uid)
 	if err != nil || user.Disabled {
 		respondError(w, http.StatusUnauthorized, "user unavailable")
+		return
+	}
+	revokedAfter, err := a.gatewaySessionRevokedAfter(r.Context(), user.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to verify session state")
+		return
+	}
+	if revokedAfter > 0 && expUnix*1000 <= revokedAfter {
+		respondError(w, http.StatusUnauthorized, "session revoked")
 		return
 	}
 	reqWithUser := r.WithContext(context.WithValue(r.Context(), userContextKey, user))
@@ -110,9 +126,10 @@ func (a *App) handlePresignedSend(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "invalid presigned parameters")
 		return
 	}
+	nowUnix := a.now().UTC().Unix()
 	expUnix, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || a.now().UTC().Unix() > expUnix {
-		respondError(w, http.StatusUnauthorized, "presigned upload ticket expired")
+	if err != nil || nowUnix > expUnix || expUnix-nowUnix > presignedMaxTTLSeconds {
+		respondError(w, http.StatusUnauthorized, "presigned upload ticket expired or invalid ttl")
 		return
 	}
 	expected := computePresignedSendSig(secret, mbx, kind, draftID, expStr, uid)
@@ -125,17 +142,30 @@ func (a *App) handlePresignedSend(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "user unavailable")
 		return
 	}
+	revokedAfter, err := a.gatewaySessionRevokedAfter(r.Context(), user.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to verify session state")
+		return
+	}
+	if revokedAfter > 0 && expUnix*1000 <= revokedAfter {
+		respondError(w, http.StatusUnauthorized, "session revoked")
+		return
+	}
 	if mbx != "" || draftID != "" {
+		if r.ContentLength > presignedMaxUploadBytes {
+			respondError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
 		if r.Body == nil {
 			respondError(w, http.StatusForbidden, "presigned mailbox mismatch")
 			return
 		}
-		rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, gatewayMaxSignedBodyBytes+1))
+		rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, presignedMaxUploadBytes+1))
 		if readErr != nil {
 			respondError(w, http.StatusBadRequest, "failed to read request body")
 			return
 		}
-		if int64(len(rawBody)) > gatewayMaxSignedBodyBytes {
+		if int64(len(rawBody)) > presignedMaxUploadBytes {
 			respondError(w, http.StatusRequestEntityTooLarge, "request body too large")
 			return
 		}

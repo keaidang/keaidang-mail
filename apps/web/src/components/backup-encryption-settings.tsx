@@ -18,16 +18,20 @@ import { PasswordInput } from "@/components/ui/password-input"
 
 export function BackupEncryptionSettings({
   userId,
+  nodeId,
   editable,
 }: {
   userId: string
+  nodeId?: string
   editable: boolean
 }) {
   useLanguage()
   const client = useQueryClient()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const configuration = useQuery({
-    queryKey: ["admin", "backup-encryption", userId],
-    queryFn: api.backupEncryptionConfiguration,
+    queryKey: ["admin", "backup-encryption", userId, nodeKey],
+    queryFn: () => api.backupEncryptionConfiguration(targetNode),
     enabled: !!userId,
     retry: false,
   })
@@ -63,12 +67,12 @@ export function BackupEncryptionSettings({
     setError("")
     form.reset()
     try {
-      await api.saveBackupEncryptionConfiguration(payload)
+      await api.saveBackupEncryptionConfiguration(payload, targetNode)
       setEditor(null)
       await Promise.all([
-        client.invalidateQueries({ queryKey: ["admin", "backup-encryption", userId] }),
-        client.invalidateQueries({ queryKey: ["admin", "backup-capabilities", userId] }),
-        client.invalidateQueries({ queryKey: ["admin", "backup-schedules", userId] }),
+        client.invalidateQueries({ queryKey: ["admin", "backup-encryption", userId, nodeKey] }),
+        client.invalidateQueries({ queryKey: ["admin", "backup-capabilities", userId, nodeKey] }),
+        client.invalidateQueries({ queryKey: ["admin", "backup-schedules", userId, nodeKey] }),
       ])
     } catch (cause) {
       setError(errorMessage(cause))

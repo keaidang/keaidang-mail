@@ -325,35 +325,39 @@ func (a *App) registerOpenAPIRoutes(r chi.Router) {
 // read middleware.GetClientIP(ctx).
 func (a *App) clientIPMiddleware() func(http.Handler) http.Handler {
 	source := middleware.ClientIPFromRemoteAddr
-	if a.cfg.TrustedProxyCount > 0 {
-		source = middleware.ClientIPFromXFFTrustedProxies(a.cfg.TrustedProxyCount)
+	if a.config().TrustedProxyCount > 0 {
+		source = middleware.ClientIPFromXFFTrustedProxies(a.config().TrustedProxyCount)
 	}
 	return func(next http.Handler) http.Handler {
-		return source(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ip := middleware.GetClientIP(r.Context()); ip != "" {
-				r.RemoteAddr = ip
-			}
-			next.ServeHTTP(w, r)
-		}))
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := context.WithValue(r.Context(), rawRemoteAddrContextKey, r.RemoteAddr)
+			source(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if ip := middleware.GetClientIP(r.Context()); ip != "" {
+					r.RemoteAddr = ip
+				}
+				next.ServeHTTP(w, r)
+			})).ServeHTTP(w, r.WithContext(ctx))
+		})
 	}
 }
 
 func (a *App) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg := a.config()
 		origin := r.Header.Get("Origin")
 		// The localhost allowance is a development affordance: a page on the user's
 		// own machine would otherwise be unable to talk to the API. In production it
 		// only widens the attack surface, so it is tied to insecure-HTTP mode.
-		allowed := origin != "" && origin == a.cfg.PublicBaseURL
-		if !allowed && origin != "" && a.cfg.GatewayAllowedOrigins != "" {
-			for _, candidate := range strings.Split(a.cfg.GatewayAllowedOrigins, ",") {
+		allowed := origin != "" && origin == cfg.PublicBaseURL
+		if !allowed && origin != "" && cfg.GatewayAllowedOrigins != "" {
+			for _, candidate := range strings.Split(cfg.GatewayAllowedOrigins, ",") {
 				if strings.TrimSpace(candidate) == origin {
 					allowed = true
 					break
 				}
 			}
 		}
-		if !allowed && origin != "" && a.cfg.AllowInsecureHTTP {
+		if !allowed && origin != "" && cfg.AllowInsecureHTTP {
 			allowed = strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:")
 		}
 		if allowed {
@@ -417,7 +421,7 @@ func (a *App) authenticateRequest(r *http.Request) (*User, error) {
 	if u, ok := r.Context().Value(gatewayUserContextKey).(*User); ok && u != nil {
 		return u, nil
 	}
-	cookie, err := r.Cookie(a.cfg.CookieName)
+	cookie, err := r.Cookie(a.config().CookieName)
 	if err != nil || cookie.Value == "" {
 		return nil, errors.New("no session")
 	}
@@ -472,7 +476,7 @@ func (a *App) authenticateAPIToken(r *http.Request) (*User, map[string]bool, err
 	lastUsed, lastUsedErr := time.Parse(time.RFC3339Nano, lastUsedAt.String)
 	cutoff := nowTime.Add(-time.Minute)
 	if !lastUsedAt.Valid || lastUsedErr != nil || lastUsed.Before(cutoff) {
-		_, _ = a.db.ExecContext(r.Context(), apiTokenLastUsedUpdateSQL(a.cfg.DBDriver), now, tokenID, cutoff.Format(time.RFC3339Nano))
+		_, _ = a.db.ExecContext(r.Context(), apiTokenLastUsedUpdateSQL(a.config().DBDriver), now, tokenID, cutoff.Format(time.RFC3339Nano))
 	}
 	scopes := map[string]bool{}
 	for _, scope := range jsonDecodeSlice(scopesJSON) {

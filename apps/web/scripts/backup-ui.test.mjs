@@ -25,7 +25,7 @@ function setup(language = "en") {
     credentialsSet: true,
   }
   const userId = "synthetic-admin"
-  const set = (key, value) => client.setQueryData(["admin", key, userId], value)
+  const set = (key, value) => client.setQueryData(["admin", key, userId, "primary"], value)
   set("backup-capabilities", {
     onlineBackupAvailable: true,
     recipient: "password:synthetic-generation",

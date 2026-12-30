@@ -80,7 +80,7 @@ import {
   TelegramSettings,
   UserNotification,
 } from "@/lib/api"
-import { cn, formatBytes } from "@/lib/utils"
+import { cn, formatBytes, safeRedirectUrl } from "@/lib/utils"
 import { useTheme } from "@/lib/theme"
 import { DisplayMode, useDisplayMode } from "@/lib/display-mode"
 import { useMe } from "@/hooks/use-me"
@@ -683,7 +683,12 @@ export function ProfilePage() {
         enabled: true,
       }),
     onSuccess: (res) => {
-      window.location.href = res.url
+      const target = safeRedirectUrl(res.url)
+      if (!target) {
+        toast({ title: "授权失败", description: uiText("无效的重定向地址") })
+        return
+      }
+      window.location.href = target
     },
     onError: (error) => toast({ title: "授权失败", description: errorMessage(error) }),
   })
@@ -970,6 +975,7 @@ export function ProfilePage() {
           mailboxes={mailboxes.data?.items || []}
           selectedMailboxId={mailboxId}
           hostname={publicSettings.data?.publicHostname}
+          isAdmin={user?.role === "admin"}
           onSelectMailbox={setMailboxId}
           onCopy={copy}
         />
@@ -1402,7 +1408,14 @@ function LinuxDoAuthSection({ twoFactorEnabled }: { twoFactorEnabled: boolean })
         currentPassword: String(form.get("currentPassword") || ""),
         twoFactorCode: String(form.get("twoFactorCode") || ""),
       }),
-    onSuccess: (data) => window.location.assign(data.url),
+    onSuccess: (data) => {
+      const target = safeRedirectUrl(data.url)
+      if (!target) {
+        toast({ title: "无法开始绑定", description: uiText("无效的重定向地址") })
+        return
+      }
+      window.location.assign(target)
+    },
     onError: (error) => toast({ title: "无法开始绑定", description: errorMessage(error) }),
   })
   const unlink = useMutation({
@@ -2370,19 +2383,47 @@ function ClientSettingsSection({
   mailboxes,
   selectedMailboxId,
   hostname,
+  isAdmin = false,
   onSelectMailbox,
   onCopy,
 }: {
   mailboxes: Mailbox[]
   selectedMailboxId: string
   hostname?: string
+  isAdmin?: boolean
   onSelectMailbox: (id: string) => void
   onCopy: (text: string) => void
 }) {
   useUiLanguage()
 
+  const nodesQuery = useQuery({
+    queryKey: ["admin", "gateway-nodes"],
+    queryFn: api.gatewayNodes,
+    enabled: isAdmin,
+    retry: false,
+  })
   const selected = mailboxes.find((item) => item.id === selectedMailboxId) || mailboxes[0]
-  const server = clientServerHost(hostname, selected?.address)
+  const distinctNodeIds = React.useMemo(
+    () => new Set(mailboxes.map((item) => item.nodeId).filter(Boolean)),
+    [mailboxes]
+  )
+  const matchedNode = React.useMemo(
+    () =>
+      selected?.nodeId
+        ? (nodesQuery.data?.items || []).find((node) => node.id === selected.nodeId)
+        : undefined,
+    [nodesQuery.data?.items, selected?.nodeId]
+  )
+  const nodeHost = matchedNode?.mxHost || matchedNode?.hostname || ""
+  const hasMultipleNodes = distinctNodeIds.size > 1
+  const isKnownPrimary = Boolean(matchedNode?.isPrimary)
+  const unresolvedNodeHost =
+    !nodeHost && !isKnownPrimary && (hasMultipleNodes || Boolean(selected?.nodeId))
+  const server = nodeHost
+    ? nodeHost.trim()
+    : unresolvedNodeHost
+      ? clientServerHost(undefined, selected?.address)
+      : clientServerHost(hostname, selected?.address)
   const rows = [
     { label: "IMAP 服务器", value: `${server}:993`, security: "SSL" },
     { label: "POP3 服务器", value: `${server}:995`, security: "SSL" },
@@ -2392,14 +2433,21 @@ function ClientSettingsSection({
     <div className="space-y-6">
       <Card>
         <CardHeader>
-          <div className="flex items-start justify-between gap-4">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0">
               <CardTitle>{uiText("第三方客户端")}</CardTitle>
               <div className="mt-1 text-sm text-muted-foreground">
                 {uiText("IMAP / POP3 / SMTP 配置用于 Thunderbird、Apple Mail、手机邮件客户端等。")}
               </div>
             </div>
-            {!!selected && <Badge variant="secondary">{selected.address}</Badge>}
+            {!!selected && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="secondary" className="max-w-full break-all">
+                  {selected.address}
+                </Badge>
+                {selected.nodeName && <Badge variant="outline">{selected.nodeName}</Badge>}
+              </div>
+            )}
           </div>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -2411,7 +2459,9 @@ function ClientSettingsSection({
               <SelectContent>
                 {mailboxes.map((mailbox) => (
                   <SelectItem key={mailbox.id} value={mailbox.id}>
-                    {mailbox.address}
+                    {mailbox.nodeName
+                      ? `${mailbox.address} (${mailbox.nodeName})`
+                      : mailbox.address}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -2423,15 +2473,24 @@ function ClientSettingsSection({
               <div className="rounded-lg border p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="truncate font-medium">{selected.address}</div>
+                    <div className="break-all font-medium">{selected.address}</div>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <Badge variant="secondary" className="bg-emerald-100 text-emerald-700">
+                      <Badge
+                        variant="secondary"
+                        className="bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      >
                         ● IMAP
                       </Badge>
-                      <Badge variant="secondary" className="bg-emerald-100 text-emerald-700">
+                      <Badge
+                        variant="secondary"
+                        className="bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      >
                         ● POP3
                       </Badge>
-                      <Badge variant="secondary" className="bg-emerald-100 text-emerald-700">
+                      <Badge
+                        variant="secondary"
+                        className="bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      >
                         ● SMTP
                       </Badge>
                     </div>
@@ -2440,8 +2499,15 @@ function ClientSettingsSection({
                 </div>
               </div>
 
-              <div className="rounded-lg bg-muted p-5">
+              <div className="rounded-lg bg-muted p-4 sm:p-5">
                 <div className="mb-4 font-medium">{uiText("客户端配置")}</div>
+                {unresolvedNodeHost && (
+                  <div className="mb-3 rounded-md border bg-background px-3 py-2 text-xs text-muted-foreground">
+                    {uiText(
+                      "多节点邮箱请使用对应节点的邮件服务器主机名，若使用共享 MX 请向管理员确认。"
+                    )}
+                  </div>
+                )}
                 <div className="space-y-3">
                   {rows.map((row) => (
                     <ClientConfigRow
@@ -2457,12 +2523,14 @@ function ClientSettingsSection({
                 <div className="grid gap-3 text-sm sm:grid-cols-[120px_minmax(0,1fr)]">
                   <div className="text-muted-foreground">{uiText("用户名")}</div>
                   <div className="flex min-w-0 items-center justify-between gap-2">
-                    <span className="truncate text-right sm:text-left">{selected.address}</span>
+                    <span className="min-w-0 break-all sm:text-left">{selected.address}</span>
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="size-7"
+                      className="size-8 shrink-0"
+                      aria-label={uiText("复制")}
+                      title={uiText("复制")}
                       onClick={() => onCopy(selected.address)}
                     >
                       <Copy className="h-4 w-4" />
@@ -2498,15 +2566,21 @@ function ClientConfigRow({
   return (
     <div className="grid items-center gap-2 text-sm sm:grid-cols-[120px_minmax(0,1fr)]">
       <div className="text-muted-foreground">{uiText(label)}</div>
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <code className="truncate rounded border bg-background px-2 py-1 text-xs">{value}</code>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <code className="min-w-0 break-all rounded border bg-background px-2 py-1 text-xs">
+          {value}
+        </code>
         <div className="flex shrink-0 items-center gap-1">
-          <span className="text-xs font-medium text-emerald-600">{security}</span>
+          <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            {security}
+          </span>
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="size-7"
+            className="size-8 shrink-0"
+            aria-label={uiText("复制")}
+            title={uiText("复制")}
             onClick={() => onCopy(value)}
           >
             <Copy className="h-4 w-4" />

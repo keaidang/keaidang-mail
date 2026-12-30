@@ -1,5 +1,6 @@
 import { DomainCollectionDialog } from "@/components/domain-collection-dialog"
 import { BackupDestinationsSection } from "@/components/backup-destinations-section"
+import { ClusterNodesPanel, ExternalClientSettingsCard } from "@/components/cluster-admin-panels"
 import { localizePermissionInfo, permissionMessages } from "@/lib/permission-translations"
 import { dnsCheckMessage, dnsStatusLabel } from "@/lib/diagnostic-messages"
 import { uiMessage, type UiText, uiText, useLanguage as useUiLanguage } from "@/lib/language"
@@ -277,7 +278,11 @@ export function AdminPage() {
           />
         )}
         {section === "settings" && (
-          <SystemSettingsSection settings={settings.data} domains={domainItems} />
+          <SystemSettingsSection
+            settings={settings.data}
+            domains={domainItems}
+            onOpenNodeBackup={(nodeId) => setParams({ section: "backups", node: nodeId })}
+          />
         )}
         {section === "backups" && user?.role === "admin" && <BackupDestinationsSection />}
       </main>
@@ -1982,8 +1987,8 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_180px_180px_160px_160px]">
-          <div className="relative">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(180px,1fr)_170px_170px_156px_156px]">
+          <div className="relative min-w-[180px] sm:col-span-2 lg:col-span-1">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               value={messageId}
@@ -2341,11 +2346,13 @@ function AdminDeliveryQueueSection({
 }
 
 function SystemSettingsSection({
-  settings,
+  settings: primarySettings,
   domains,
+  onOpenNodeBackup,
 }: {
   settings?: SystemSettings
   domains: Domain[]
+  onOpenNodeBackup: (nodeId: string) => void
 }) {
   useUiLanguage()
 
@@ -2369,12 +2376,71 @@ function SystemSettingsSection({
     queryFn: api.mailTemplates,
     enabled: canViewTemplates,
   })
+  const nodesQuery = useQuery({
+    queryKey: ["admin", "gateway-nodes"],
+    queryFn: api.gatewayNodes,
+    enabled: canSettingsView,
+    retry: false,
+  })
+  const gatewayNodes = React.useMemo(() => nodesQuery.data?.items || [], [nodesQuery.data?.items])
+  const primaryNodeId = React.useMemo(() => {
+    const primary = gatewayNodes.find((n) => n.isPrimary)
+    return primary?.id || gatewayNodes[0]?.id || ""
+  }, [gatewayNodes])
+  const [activeNodeId, setActiveNodeId] = React.useState("")
+  React.useEffect(() => {
+    if (!activeNodeId && primaryNodeId) {
+      setActiveNodeId(primaryNodeId)
+    }
+  }, [activeNodeId, primaryNodeId])
   const [settingsTab, setSettingsTab] = React.useState<
-    "base" | "smtp" | "storage" | "mail" | "externalImap" | "templates" | "security" | "about"
+    | "nodes"
+    | "base"
+    | "smtp"
+    | "storage"
+    | "mail"
+    | "externalImap"
+    | "templates"
+    | "security"
+    | "about"
   >("base")
+  const initializedNodesTab = React.useRef(false)
+  React.useEffect(() => {
+    if (!initializedNodesTab.current && gatewayNodes.length > 1) {
+      initializedNodesTab.current = true
+      setSettingsTab("nodes")
+    }
+  }, [gatewayNodes.length])
+
+  const isNodeScopedTab =
+    settingsTab === "base" ||
+    settingsTab === "smtp" ||
+    settingsTab === "storage" ||
+    settingsTab === "mail"
+  const effectiveNodeId = isNodeScopedTab ? activeNodeId : primaryNodeId
+  const activeNode = gatewayNodes.find((n) => n.id === effectiveNodeId)
+  const isSecondaryNode = Boolean(activeNode && activeNode.isPrimary === false)
+
+  const nodeSettingsQuery = useQuery({
+    queryKey: ["admin", "settings", effectiveNodeId || "primary"],
+    queryFn: () => api.systemSettingsForNode(effectiveNodeId || undefined),
+    enabled: canSettingsView && Boolean(effectiveNodeId),
+    retry: false,
+  })
+  const settings = isSecondaryNode
+    ? nodeSettingsQuery.data
+    : nodeSettingsQuery.data || primarySettings
+  const isSettingsTabWithForm =
+    isNodeScopedTab || settingsTab === "externalImap" || settingsTab === "security"
+  const settingsLoadFailed =
+    canSettingsView &&
+    isSettingsTabWithForm &&
+    nodeSettingsQuery.isError &&
+    (isSecondaryNode || !settings)
+
   const maildirHealth = useQuery({
-    queryKey: ["admin", "maildir-sync", "health"],
-    queryFn: api.maildirSyncHealth,
+    queryKey: ["admin", "maildir-sync", "health", activeNodeId || "primary"],
+    queryFn: () => api.maildirSyncHealthForNode(activeNodeId || undefined),
     enabled: canSettingsView && settingsTab === "storage",
     refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
   })
@@ -2439,7 +2505,7 @@ function SystemSettingsSection({
   }, [settings])
   const save = useMutation({
     mutationFn: (form: FormData) =>
-      api.updateSystemSettings({
+      api.updateSystemSettingsForNode(effectiveNodeId || undefined, {
         publicHostname: fieldValue(form, "publicHostname", settings?.publicHostname || ""),
         publicBaseUrl: fieldValue(form, "publicBaseUrl", settings?.publicBaseUrl || ""),
         siteTitle: fieldValue(form, "siteTitle", settings?.siteTitle || "Keaidang Mail"),
@@ -2504,6 +2570,7 @@ function SystemSettingsSection({
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "settings"] })
+      qc.invalidateQueries({ queryKey: ["admin", "gateway-nodes"] })
       qc.invalidateQueries({ queryKey: ["admin", "maildir-sync", "health"] })
       qc.invalidateQueries({ queryKey: ["dns-records"] })
       qc.invalidateQueries({ queryKey: ["public-settings"] })
@@ -2513,6 +2580,7 @@ function SystemSettingsSection({
   })
   const formKey = settings
     ? [
+        effectiveNodeId || "primary",
         settings.publicHostname,
         settings.publicBaseUrl,
         settings.siteTitle,
@@ -2557,6 +2625,7 @@ function SystemSettingsSection({
     () => [
       ...(canSettingsView
         ? [
+            ...(gatewayNodes.length > 0 ? [{ key: "nodes" as const, label: "节点状态" }] : []),
             { key: "base" as const, label: "基础" },
             { key: "smtp" as const, label: "SMTP" },
             { key: "storage" as const, label: "存储" },
@@ -2568,7 +2637,7 @@ function SystemSettingsSection({
       ...(canSettingsView ? [{ key: "security" as const, label: "安全" }] : []),
       { key: "about", label: "关于" },
     ],
-    [canSettingsView, canViewTemplates]
+    [canSettingsView, canViewTemplates, gatewayNodes.length]
   )
   React.useEffect(() => {
     if (tabs.some((tab) => tab.key === settingsTab)) return
@@ -2597,7 +2666,81 @@ function SystemSettingsSection({
         ))}
       </div>
 
-      {settingsTab === "base" && (
+      {settingsTab === "nodes" && (
+        <ClusterNodesPanel
+          nodes={gatewayNodes}
+          loading={nodesQuery.isFetching}
+          canManageBackups={isSuperAdmin}
+          onRefresh={() => void nodesQuery.refetch()}
+          onSelectSettingsNode={(nodeId, tab) => {
+            setActiveNodeId(nodeId)
+            setSettingsTab(tab)
+          }}
+          onOpenNodeBackup={onOpenNodeBackup}
+        />
+      )}
+
+      {gatewayNodes.length > 1 && isNodeScopedTab && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted-foreground">{uiText("目标节点：")}</span>
+            {gatewayNodes.map((node) => {
+              const selected = node.id === activeNodeId
+              return (
+                <Button
+                  key={node.id}
+                  type="button"
+                  variant={selected ? "default" : "outline"}
+                  size="sm"
+                  className="h-7 gap-1.5 px-2.5 text-xs"
+                  onClick={() => setActiveNodeId(node.id)}
+                >
+                  <span
+                    className={
+                      node.healthy
+                        ? "h-1.5 w-1.5 rounded-full bg-emerald-500"
+                        : "h-1.5 w-1.5 rounded-full bg-destructive"
+                    }
+                  />
+                  {node.name}
+                  <span className="opacity-75">
+                    {node.isPrimary ? uiText("主节点") : uiText("独立节点")}
+                  </span>
+                </Button>
+              )
+            })}
+          </div>
+          {isSecondaryNode && (
+            <span className="text-muted-foreground">
+              {uiText("正在编辑独立节点：{0}", [activeNode?.name || activeNodeId])}
+            </span>
+          )}
+        </div>
+      )}
+
+      {settingsLoadFailed && (
+        <Card>
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 p-6">
+            <div role="alert" className="space-y-1 text-sm">
+              <div className="font-medium text-destructive">{uiText("加载节点设置失败")}</div>
+              <div className="text-muted-foreground">
+                {uiText(errorMessage(nodeSettingsQuery.error))}
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={nodeSettingsQuery.isFetching}
+              onClick={() => void nodeSettingsQuery.refetch()}
+            >
+              {uiText("重试")}
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {!settingsLoadFailed && settingsTab === "base" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("基础设置")}</CardTitle>
@@ -2682,66 +2825,86 @@ function SystemSettingsSection({
         </Card>
       )}
 
-      {settingsTab === "smtp" && (
-        <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <CardTitle>{uiText("发信通道")}</CardTitle>
-              </div>
-              {canTestSMTP && <TestSMTPDialog disabled={!settings} />}
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
-              <div className="font-medium text-foreground">{uiText("当前默认：内置 Postfix")}</div>
-              <div>
-                {uiText(
-                  "Host 填 127.0.0.1、端口 25、用户名/密码留空、强制 TLS 关闭。这里的“强制 TLS”仅用于外部 SMTP 中继（587 STARTTLS 或 465 TLS）。"
+      {!settingsLoadFailed && settingsTab === "smtp" && (
+        <div className="space-y-6">
+          <ExternalClientSettingsCard
+            nodes={gatewayNodes}
+            domains={domains}
+            fallbackHostname={
+              gatewayNodes.length === 0
+                ? settings?.publicHostname || ""
+                : primarySettings?.publicHostname || ""
+            }
+          />
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle>{uiText("发信通道")}</CardTitle>
+                  {activeNode && <Badge variant="outline">{activeNode.name}</Badge>}
+                </div>
+                {canTestSMTP && (
+                  <TestSMTPDialog
+                    disabled={!settings}
+                    targetNodeId={activeNodeId || undefined}
+                    targetNodeName={activeNode?.name}
+                  />
                 )}
               </div>
-            </div>
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field
-                name="smtpHost"
-                label={uiText("发信主机")}
-                defaultValue={settings?.smtpHost || ""}
-                placeholder="127.0.0.1"
-                required={false}
-              />
-              <Field
-                name="smtpPort"
-                label={uiText("发信端口")}
-                defaultValue={settings?.smtpPort || "25"}
-              />
-              <Field
-                name="smtpUsername"
-                label={uiText("中继用户名（内置 Postfix 留空）")}
-                defaultValue={settings?.smtpUsername || ""}
-                required={false}
-              />
-              <Field
-                name="smtpPassword"
-                label={
-                  settings?.smtpPasswordSet
-                    ? uiText("中继密码（留空不变）")
-                    : uiText("中继密码（内置 Postfix 留空）")
-                }
-                type="password"
-                required={false}
-              />
-              <SwitchRow
-                label={uiText("外部中继强制 TLS")}
-                checked={smtpRequireTls}
-                onCheckedChange={setSmtpRequireTls}
-                className="md:col-span-2"
-              />
-            </div>
-          </CardContent>
-        </Card>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
+                <div className="font-medium text-foreground">
+                  {uiText("当前默认：内置 Postfix")}
+                </div>
+                <div>
+                  {uiText(
+                    "Host 填 127.0.0.1、端口 25、用户名/密码留空、强制 TLS 关闭。这里的“强制 TLS”仅用于外部 SMTP 中继（587 STARTTLS 或 465 TLS）。"
+                  )}
+                </div>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <Field
+                  name="smtpHost"
+                  label={uiText("发信主机")}
+                  defaultValue={settings?.smtpHost || ""}
+                  placeholder="127.0.0.1"
+                  required={false}
+                />
+                <Field
+                  name="smtpPort"
+                  label={uiText("发信端口")}
+                  defaultValue={settings?.smtpPort || "25"}
+                />
+                <Field
+                  name="smtpUsername"
+                  label={uiText("中继用户名（内置 Postfix 留空）")}
+                  defaultValue={settings?.smtpUsername || ""}
+                  required={false}
+                />
+                <Field
+                  name="smtpPassword"
+                  label={
+                    settings?.smtpPasswordSet
+                      ? uiText("中继密码（留空不变）")
+                      : uiText("中继密码（内置 Postfix 留空）")
+                  }
+                  type="password"
+                  required={false}
+                />
+                <SwitchRow
+                  label={uiText("外部中继强制 TLS")}
+                  checked={smtpRequireTls}
+                  onCheckedChange={setSmtpRequireTls}
+                  className="md:col-span-2"
+                />
+              </div>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
-      {settingsTab === "storage" && (
+      {!settingsLoadFailed && settingsTab === "storage" && (
         <div className="space-y-6">
           <Card>
             <CardHeader>
@@ -2767,7 +2930,7 @@ function SystemSettingsSection({
         </div>
       )}
 
-      {settingsTab === "mail" && (
+      {!settingsLoadFailed && settingsTab === "mail" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("邮件设置")}</CardTitle>
@@ -2849,7 +3012,7 @@ function SystemSettingsSection({
         </Card>
       )}
 
-      {settingsTab === "externalImap" && (
+      {!settingsLoadFailed && settingsTab === "externalImap" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("外部 IMAP 接入")}</CardTitle>
@@ -2968,7 +3131,7 @@ function SystemSettingsSection({
         />
       )}
 
-      {settingsTab === "security" && (
+      {!settingsLoadFailed && settingsTab === "security" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("安全设置")}</CardTitle>
@@ -3100,13 +3263,17 @@ function SystemSettingsSection({
 
       {settingsTab === "about" && <AboutProjectCard />}
 
-      {settingsTab !== "about" && canUpdateSettings && (
-        <div className="flex justify-end">
-          <Button disabled={save.isPending || !settings}>
-            {save.isPending ? uiText("保存中...") : uiText("保存设置")}
-          </Button>
-        </div>
-      )}
+      {!settingsLoadFailed &&
+        settingsTab !== "about" &&
+        settingsTab !== "nodes" &&
+        settingsTab !== "templates" &&
+        canUpdateSettings && (
+          <div className="flex justify-end">
+            <Button disabled={save.isPending || !settings}>
+              {save.isPending ? uiText("保存中...") : uiText("保存设置")}
+            </Button>
+          </div>
+        )}
     </form>
   )
 }
@@ -3723,13 +3890,25 @@ function AboutRow({ label, children }: { label: string; children: React.ReactNod
   )
 }
 
-function TestSMTPDialog({ disabled }: { disabled?: boolean }) {
+function TestSMTPDialog({
+  disabled,
+  targetNodeId,
+  targetNodeName,
+}: {
+  disabled?: boolean
+  targetNodeId?: string
+  targetNodeName?: string
+}) {
   useUiLanguage()
 
   const { toast } = useToast()
   const [open, setOpen] = React.useState(false)
+  const dialogTitle = targetNodeName
+    ? uiText("SMTP 测试发送（{0}）", [targetNodeName])
+    : uiText("SMTP 测试发送")
   const test = useMutation({
-    mutationFn: (form: FormData) => api.testSmtp(String(form.get("to") || "")),
+    mutationFn: (form: FormData) =>
+      api.testSMTPForNode(targetNodeId, { to: String(form.get("to") || "") }),
     onSuccess: () => {
       setOpen(false)
       toast({ title: "测试邮件已发送" })
@@ -3745,7 +3924,7 @@ function TestSMTPDialog({ disabled }: { disabled?: boolean }) {
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{uiText("SMTP 测试发送")}</DialogTitle>
+          <DialogTitle>{dialogTitle}</DialogTitle>
         </DialogHeader>
         <form
           className="space-y-4"

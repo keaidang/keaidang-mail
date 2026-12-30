@@ -107,31 +107,62 @@ export async function createEdgeSession(
     issuedAt?: number
   }
 ): Promise<{ session: EdgeSession; setCookieHeader: string }> {
+  const now = Date.now()
   const ttl = sessionTTLSeconds(env)
   const sid = randomHex(24)
+  const normalizedEmail = user.email.trim().toLowerCase()
   const issuedAt =
     typeof user.issuedAt === "number" && Number.isFinite(user.issuedAt) && user.issuedAt > 0
       ? Math.floor(user.issuedAt)
-      : Date.now()
+      : now
+
+  const kv = getKV(env)
+  let createdAt = now
+  if (kv) {
+    const [revokedEmailRaw, revokedUidRaw] = await Promise.all([
+      kv.get(`revoked_after:${normalizedEmail}`),
+      user.id ? kv.get(`revoked_after_uid:${user.id}`) : Promise.resolve(null),
+    ])
+    const revokedEmail = revokedEmailRaw ? Number(revokedEmailRaw) : 0
+    const revokedUid = revokedUidRaw ? Number(revokedUidRaw) : 0
+    const maxRevoked = Math.max(
+      Number.isFinite(revokedEmail) ? revokedEmail : 0,
+      Number.isFinite(revokedUid) ? revokedUid : 0
+    )
+    if (maxRevoked > 0 && createdAt <= maxRevoked) {
+      createdAt = maxRevoked + 1
+    }
+  }
+
   const session: EdgeSession = {
     sid,
     userId: user.id,
-    email: user.email.trim().toLowerCase(),
+    email: normalizedEmail,
     displayName: user.displayName || user.email.split("@")[0],
     role: user.role === "admin" ? "admin" : "user",
     twoFactorEnabled: Boolean(user.twoFactorEnabled),
+    createdAt,
     issuedAt,
-    expiresAt: Date.now() + ttl * 1000,
+    expiresAt: now + ttl * 1000,
   }
 
-  const kv = getKV(env)
   let cookieValue: string
   if (kv) {
     const sidHash = await sha256Hex(sid)
     await kv.put(`session:${sidHash}`, JSON.stringify(session), { expirationTtl: ttl })
     const userKey = `user_sessions:${session.email}`
     const existingRaw = await kv.get(userKey)
-    const list: string[] = existingRaw ? (JSON.parse(existingRaw) as string[]) : []
+    let list: string[] = []
+    if (existingRaw) {
+      try {
+        const parsed = JSON.parse(existingRaw)
+        if (Array.isArray(parsed)) {
+          list = parsed.filter((h): h is string => typeof h === "string" && h.length > 0)
+        }
+      } catch {
+        list = []
+      }
+    }
     const nextList = [...list.slice(-19), sidHash]
     await kv.put(userKey, JSON.stringify(nextList), { expirationTtl: ttl })
     cookieValue = `kv.${sid}`
@@ -160,22 +191,46 @@ export async function readEdgeSession(
   const raw = cookies[cookieNameFor(request, env)]
   if (!raw) return null
 
-  if (raw.startsWith("kv.")) {
-    const kv = getKV(env)
-    if (!kv) return null
+  const kv = getKV(env)
+  if (kv) {
+    // When KV is active, strictly require a KV-backed session cookie; reject stateless v1.* fallback.
+    if (!raw.startsWith("kv.")) return null
     const sid = raw.slice(3)
+    if (!sid) return null
     const sidHash = await sha256Hex(sid)
     const stored = await kv.get(`session:${sidHash}`)
     if (!stored) return null
     try {
       const session = JSON.parse(stored) as EdgeSession
-      if (!session || Date.now() > session.expiresAt) return null
+      if (!session || !session.email || typeof session.expiresAt !== "number") return null
+      if (Date.now() > session.expiresAt) return null
+      const normalizedEmail = session.email.trim().toLowerCase()
+      const [revokedEmailRaw, revokedUidRaw] = await Promise.all([
+        kv.get(`revoked_after:${normalizedEmail}`),
+        session.userId ? kv.get(`revoked_after_uid:${session.userId}`) : Promise.resolve(null),
+      ])
+      const revokedEmail = revokedEmailRaw ? Number(revokedEmailRaw) : 0
+      const revokedUid = revokedUidRaw ? Number(revokedUidRaw) : 0
+      const maxRevoked = Math.max(
+        Number.isFinite(revokedEmail) ? revokedEmail : 0,
+        Number.isFinite(revokedUid) ? revokedUid : 0
+      )
+      if (maxRevoked > 0) {
+        const sessionCreatedAt =
+          typeof session.createdAt === "number" && Number.isFinite(session.createdAt)
+            ? session.createdAt
+            : typeof session.issuedAt === "number" && Number.isFinite(session.issuedAt)
+              ? session.issuedAt
+              : 0
+        if (sessionCreatedAt <= maxRevoked) return null
+      }
       return session
     } catch {
       return null
     }
   }
 
+  if (raw.startsWith("kv.")) return null
   return unsealStatelessSession(raw, sessionSecret(env))
 }
 
@@ -197,17 +252,47 @@ export async function destroyEdgeSession(
   return attrs.join("; ")
 }
 
-export async function revokeAllUserSessions(env: EdgeEnv, email: string): Promise<void> {
+export async function revokeAllUserSessions(
+  env: EdgeEnv,
+  email: string,
+  userId?: string
+): Promise<void> {
   const kv = getKV(env)
   if (!kv) return
-  const userKey = `user_sessions:${email.trim().toLowerCase()}`
-  const existingRaw = await kv.get(userKey)
-  if (!existingRaw) return
-  try {
-    const hashes = JSON.parse(existingRaw) as string[]
-    await Promise.all(hashes.map((h) => kv.delete(`session:${h}`)))
-  } catch {
-    // Ignore malformed session index.
+  const ttl = sessionTTLSeconds(env)
+  const normalizedEmail = email.trim().toLowerCase()
+  const now = Date.now()
+  if (normalizedEmail) {
+    const revokedKey = `revoked_after:${normalizedEmail}`
+    const existingRevokedRaw = await kv.get(revokedKey)
+    const existingRevoked = existingRevokedRaw ? Number(existingRevokedRaw) : 0
+    const cutoff = Math.max(now, Number.isFinite(existingRevoked) ? existingRevoked : 0)
+    await kv.put(revokedKey, String(cutoff), { expirationTtl: ttl })
+
+    const userKey = `user_sessions:${normalizedEmail}`
+    const existingRaw = await kv.get(userKey)
+    if (existingRaw) {
+      try {
+        const hashes = JSON.parse(existingRaw) as unknown
+        if (Array.isArray(hashes)) {
+          await Promise.all(
+            hashes
+              .filter((h): h is string => typeof h === "string" && h.length > 0)
+              .map((h) => kv.delete(`session:${h}`))
+          )
+        }
+      } catch {
+        // Ignore malformed session index.
+      }
+      await kv.delete(userKey)
+    }
   }
-  await kv.delete(userKey)
+  const normalizedUid = (userId || "").trim()
+  if (normalizedUid) {
+    const revokedUidKey = `revoked_after_uid:${normalizedUid}`
+    const existingUidRaw = await kv.get(revokedUidKey)
+    const existingUid = existingUidRaw ? Number(existingUidRaw) : 0
+    const cutoffUid = Math.max(now, Number.isFinite(existingUid) ? existingUid : 0)
+    await kv.put(revokedUidKey, String(cutoffUid), { expirationTtl: ttl })
+  }
 }

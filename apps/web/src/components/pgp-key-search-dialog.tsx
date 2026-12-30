@@ -120,6 +120,7 @@ export function PGPKeySearchDialog({
   const [confirmReplace, setConfirmReplace] = React.useState(false)
   const [importedFps, setImportedFps] = React.useState<Set<string>>(() => new Set())
   const autoSearchedRef = React.useRef<string>("")
+  const searchSeqRef = React.useRef(0)
 
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const [manualEmail, setManualEmail] = React.useState("")
@@ -138,12 +139,14 @@ export function PGPKeySearchDialog({
         toast({ title: uiText("请至少选择一个公钥来源") })
         return
       }
+      const seq = ++searchSeqRef.current
       setLoading(true)
       setMismatchFp(null)
       setConfirmReplace(false)
       setSourceErrors([])
       try {
         const res = await api.pgpDiscover(trimmed, sources)
+        if (seq !== searchSeqRef.current) return
         setSearchedQuery(res.query)
         setSearchedType(res.queryType)
         setSourceErrors(res.errors || [])
@@ -154,6 +157,7 @@ export function PGPKeySearchDialog({
               armoredKeys: item.publicKeyArmored,
               keyDataBase64: item.keyDataBase64,
             })
+            if (seq !== searchSeqRef.current) return
             for (const parsed of parsedList) {
               if (parsed.isPrivate) continue
               const fp = parsed.fingerprint.toUpperCase()
@@ -180,12 +184,14 @@ export function PGPKeySearchDialog({
             // Skip malformed external key blocks safely.
           }
         }
+        if (seq !== searchSeqRef.current) return
         setResults(Array.from(merged.values()))
       } catch (err) {
+        if (seq !== searchSeqRef.current) return
         setResults([])
         toast({ title: uiText("公钥搜索失败"), description: errorMessage(err) })
       } finally {
-        setLoading(false)
+        if (seq === searchSeqRef.current) setLoading(false)
       }
     },
     [toast]
@@ -194,6 +200,8 @@ export function PGPKeySearchDialog({
   React.useEffect(() => {
     if (!open) {
       autoSearchedRef.current = ""
+      searchSeqRef.current++
+      setLoading(false)
       return
     }
     const nextQ = initialQuery.trim()
@@ -362,12 +370,23 @@ export function PGPKeySearchDialog({
         confirmDifferent: manualConfirmReplace,
       })
       toast({ title: uiText("联系人公钥已导入") })
+      setManualEmail("")
+      setManualName("")
+      setManualArmored("")
+      setManualFileName("")
+      setManualMismatch(false)
+      setManualConfirmReplace(false)
       onImported(targetEmail)
+      onOpenChange(false)
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && err.message.includes("different")) {
         setManualMismatch(true)
         setManualConfirmReplace(false)
         toast({ title: uiText("检测到该邮箱已存在不同指纹的公钥，请勾选确认后再添加") })
+        return
+      }
+      if (err instanceof ApiError && err.status === 409) {
+        toast({ title: uiText("该公钥已在公钥簿中") })
         return
       }
       toast({ title: uiText("导入失败"), description: errorMessage(err) })
@@ -489,7 +508,7 @@ export function PGPKeySearchDialog({
                   const expanded = Boolean(expandedArmor[item.fingerprint])
                   const showConfirm = mismatchFp === item.fingerprint
                   return (
-                    <div key={item.fingerprint} className="space-y-2 rounded-md border p-3">
+                    <div key={item.fingerprint} className="min-w-0 space-y-2 rounded-md border p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {item.sources.map((src) => (
@@ -581,12 +600,12 @@ export function PGPKeySearchDialog({
                       {showConfirm && (
                         <div className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/5 p-2.5 text-xs">
                           <Checkbox
-                            id={`confirm-diff-${item.keyId}`}
+                            id={`confirm-diff-${item.fingerprint}`}
                             checked={confirmReplace}
                             onCheckedChange={(v) => setConfirmReplace(v === true)}
                           />
                           <Label
-                            htmlFor={`confirm-diff-${item.keyId}`}
+                            htmlFor={`confirm-diff-${item.fingerprint}`}
                             className="cursor-pointer font-normal"
                           >
                             {uiText(
@@ -596,7 +615,7 @@ export function PGPKeySearchDialog({
                         </div>
                       )}
                       {expanded && (
-                        <pre className="max-h-48 overflow-auto rounded bg-muted p-2 font-mono text-[11px]">
+                        <pre className="max-h-48 min-w-0 max-w-full overflow-auto rounded bg-muted p-2 font-mono text-[11px]">
                           {item.armored}
                         </pre>
                       )}
@@ -660,7 +679,11 @@ export function PGPKeySearchDialog({
                 <Input
                   type="email"
                   value={manualEmail}
-                  onChange={(e) => setManualEmail(e.target.value)}
+                  onChange={(e) => {
+                    setManualEmail(e.target.value)
+                    setManualMismatch(false)
+                    setManualConfirmReplace(false)
+                  }}
                   placeholder="alice@example.com"
                 />
               </div>
@@ -679,7 +702,11 @@ export function PGPKeySearchDialog({
                 rows={7}
                 className="font-mono text-xs"
                 value={manualArmored}
-                onChange={(e) => setManualArmored(e.target.value)}
+                onChange={(e) => {
+                  setManualArmored(e.target.value)
+                  setManualMismatch(false)
+                  setManualConfirmReplace(false)
+                }}
                 placeholder={"-----BEGIN PGP PUBLIC KEY BLOCK-----"}
                 required
               />

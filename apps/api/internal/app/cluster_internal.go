@@ -1,8 +1,10 @@
 package app
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,20 +15,21 @@ import (
 )
 
 func (a *App) handleInternalNodeInfo(w http.ResponseWriter, r *http.Request) {
+	cfg := a.config()
 	var domainCount, mailboxCount, userCount int
 	_ = a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM domains WHERE status='active'`).Scan(&domainCount)
 	_ = a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mailboxes WHERE status='active'`).Scan(&mailboxCount)
 	_ = a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM users WHERE disabled=0`).Scan(&userCount)
 
-	nodeName := strings.TrimSpace(a.cfg.NodeName)
+	nodeName := strings.TrimSpace(cfg.NodeName)
 	if nodeName == "" {
-		nodeName = a.cfg.NodeID
+		nodeName = cfg.NodeID
 	}
 	respondJSON(w, http.StatusOK, map[string]any{
-		"nodeId":       a.cfg.NodeID,
+		"nodeId":       cfg.NodeID,
 		"nodeName":     nodeName,
-		"nodeRegion":   a.cfg.NodeRegion,
-		"hostname":     a.cfg.PublicHostname,
+		"nodeRegion":   cfg.NodeRegion,
+		"hostname":     cfg.PublicHostname,
 		"domainCount":  domainCount,
 		"mailboxCount": mailboxCount,
 		"userCount":    userCount,
@@ -38,21 +41,25 @@ func (a *App) handleInternalNodeInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleInternalSyncCursor(w http.ResponseWriter, r *http.Request) {
+	user, _ := r.Context().Value(gatewayUserContextKey).(*User)
+	if user == nil {
+		user = currentUser(r)
+	}
+	if user == nil {
+		respondError(w, http.StatusUnauthorized, "authenticated gateway user required")
+		return
+	}
 	var latestAt string
 	var totalCount int64
 	var unreadCount int64
-	if user := currentUser(r); user != nil {
-		_ = a.db.QueryRowContext(r.Context(), `
-			SELECT COALESCE(MAX(m.created_at), ''), COUNT(*), COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END), 0)
-			FROM messages m
-			JOIN mailboxes mb ON mb.id = m.mailbox_id
-			WHERE mb.user_id = ?`, user.ID).Scan(&latestAt, &totalCount, &unreadCount)
-	} else {
-		_ = a.db.QueryRowContext(r.Context(), `SELECT COALESCE(MAX(created_at), ''), COUNT(*) FROM messages`).Scan(&latestAt, &totalCount)
-	}
+	_ = a.db.QueryRowContext(r.Context(), `
+		SELECT COALESCE(MAX(m.created_at), ''), COUNT(*), COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END), 0)
+		FROM messages m
+		JOIN mailboxes mb ON mb.id = m.mailbox_id
+		WHERE mb.user_id = ?`, user.ID).Scan(&latestAt, &totalCount, &unreadCount)
 	version := fmt.Sprintf("%s:%d:%d", latestAt, totalCount, unreadCount)
 	respondJSON(w, http.StatusOK, map[string]any{
-		"nodeId":          a.cfg.NodeID,
+		"nodeId":          a.config().NodeID,
 		"version":         version,
 		"latestMessageAt": latestAt,
 		"totalCount":      totalCount,
@@ -73,6 +80,10 @@ func (a *App) handleInternalUserSync(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := a.ensureShadowUser(r.Context(), req.Email, req.DisplayName, req.Role, req.Disabled)
 	if err != nil {
+		if errors.Is(err, errGatewayRoleMismatch) || errors.Is(err, errProtectedDefaultAdminSync) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
 		badRequest(w, err)
 		return
 	}
@@ -111,6 +122,7 @@ func (a *App) handleInternalRevokeUserSessions(w http.ResponseWriter, r *http.Re
 }
 
 func (a *App) handleInternalRelayMap(w http.ResponseWriter, r *http.Request) {
+	cfg := a.config()
 	rows, err := a.db.QueryContext(r.Context(), `SELECT name FROM domains WHERE status='active' ORDER BY name ASC`)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load domains")
@@ -126,8 +138,9 @@ func (a *App) handleInternalRelayMap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var catchAllVal string
-	_ = a.db.QueryRowContext(r.Context(), `SELECT value FROM system_settings WHERE key='catchAllEnabled'`).Scan(&catchAllVal)
-	catchAllEnabled := strings.EqualFold(strings.TrimSpace(catchAllVal), "true") || (catchAllVal == "" && a.cfg.CatchAllEnabled)
+	keyCol := keyColumnSQL(cfg.DBDriver)
+	_ = a.db.QueryRowContext(r.Context(), `SELECT value FROM system_settings WHERE `+keyCol+`='catchAllEnabled'`).Scan(&catchAllVal)
+	catchAllEnabled := strings.EqualFold(strings.TrimSpace(catchAllVal), "true") || (catchAllVal == "" && cfg.CatchAllEnabled)
 
 	recipients := []string{}
 	if !catchAllEnabled {
@@ -154,8 +167,8 @@ func (a *App) handleInternalRelayMap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, map[string]any{
-		"nodeId":          a.cfg.NodeID,
-		"hostname":        a.cfg.PublicHostname,
+		"nodeId":          cfg.NodeID,
+		"hostname":        cfg.PublicHostname,
 		"domains":         domains,
 		"catchAllEnabled": catchAllEnabled,
 		"recipients":      recipients,
@@ -166,21 +179,39 @@ func (a *App) handleInternalRelayMap(w http.ResponseWriter, r *http.Request) {
 // external backup node. It creates a transactionally consistent SQLite snapshot
 // via VACUUM INTO without implementing a backup scheduler here.
 func (a *App) handleInternalBackupSnapshot(w http.ResponseWriter, r *http.Request) {
-	if a.cfg.DBDriver != databaseDriverSQLite {
+	cfg := a.config()
+	if cfg.DBDriver != databaseDriverSQLite {
 		respondError(w, http.StatusNotImplemented, "hot sqlite snapshot only supported on sqlite driver")
 		return
 	}
-	snapDir := filepath.Join(a.cfg.DataDir, "snapshots")
-	if err := os.MkdirAll(snapDir, 0o750); err != nil {
+	a.backupSnapshotMu.Lock()
+	defer a.backupSnapshotMu.Unlock()
+
+	snapDir := filepath.Join(cfg.DataDir, "snapshots")
+	if err := os.MkdirAll(snapDir, 0o700); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to create snapshot dir")
 		return
 	}
+	suffixBuf := make([]byte, 4)
+	if _, err := rand.Read(suffixBuf); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to generate snapshot id")
+		return
+	}
+	nodeID := safeMaildirName(cfg.NodeID)
+	if nodeID == "" {
+		nodeID = "local"
+	}
 	now := a.now().UTC()
-	filename := fmt.Sprintf("keaidang-%s-%s.db", a.cfg.NodeID, now.Format("20060102T150405Z"))
+	filename := fmt.Sprintf("keaidang-%s-%s-%s.db", nodeID, now.Format("20060102T150405Z"), hex.EncodeToString(suffixBuf))
 	targetPath := filepath.Join(snapDir, filename)
-	_ = os.Remove(targetPath)
 	if _, err := a.db.ExecContext(r.Context(), `VACUUM INTO ?`, targetPath); err != nil {
+		_ = os.Remove(targetPath)
 		respondError(w, http.StatusInternalServerError, "sqlite vacuum snapshot failed")
+		return
+	}
+	if err := os.Chmod(targetPath, 0o600); err != nil {
+		_ = os.Remove(targetPath)
+		respondError(w, http.StatusInternalServerError, "failed to secure snapshot permissions")
 		return
 	}
 	f, err := os.Open(targetPath)
@@ -196,9 +227,8 @@ func (a *App) handleInternalBackupSnapshot(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	respondJSON(w, http.StatusCreated, map[string]any{
-		"nodeId":    a.cfg.NodeID,
+		"nodeId":    cfg.NodeID,
 		"filename":  filename,
-		"path":      targetPath,
 		"sizeBytes": sizeBytes,
 		"sha256":    hex.EncodeToString(hasher.Sum(nil)),
 		"createdAt": now.Format(time.RFC3339),

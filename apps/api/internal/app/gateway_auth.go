@@ -21,15 +21,34 @@ import (
 const (
 	gatewayUserContextKey     contextKey = "gateway_user"
 	gatewayVerifiedContextKey contextKey = "gateway_verified"
+	rawRemoteAddrContextKey   contextKey = "raw_remote_addr"
 )
 
-var errGatewayRoleMismatch = errors.New("gateway role mismatch")
+var (
+	errGatewayRoleMismatch       = errors.New("gateway role mismatch")
+	errProtectedDefaultAdminSync = errors.New("default administrator cannot be demoted or disabled via sync")
+)
 
 const (
 	gatewaySignatureWindow    = 120 * time.Second
 	gatewayNonceTTL           = 5 * time.Minute
-	gatewayMaxSignedBodyBytes = 64 << 20
+	maxGatewayNonces          = 50000
+	gatewayMaxSignedBodyBytes = 4 << 20
+	gatewayMaxUploadBodyBytes = 64 << 20
 )
+
+func gatewayMaxBodyBytesForPath(path string) int64 {
+	if path == "/api/mail/send" ||
+		path == "/api/mail/drafts" ||
+		strings.HasPrefix(path, "/api/mail/drafts/") ||
+		path == "/api/mail/schedule-send" {
+		return gatewayMaxUploadBodyBytes
+	}
+	if strings.HasPrefix(path, "/api/admin/backups/") {
+		return 1 << 20
+	}
+	return gatewayMaxSignedBodyBytes
+}
 
 func computeGatewaySignature(secret, method, path, rawQuery, bodySHA256, ts, nonce, actAs, actAsRole string) string {
 	canonical := strings.Join([]string{
@@ -47,6 +66,28 @@ func computeGatewaySignature(secret, method, path, rawQuery, bodySHA256, ts, non
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func computeGatewaySignatureV2(secret, method, path, rawQuery, bodySHA256, ts, nonce, actAs, actAsRole, actAsName, ensureUser, clientIP, sessionIat, version string) string {
+	canonical := strings.Join([]string{
+		"v2",
+		strings.ToUpper(strings.TrimSpace(method)),
+		path,
+		rawQuery,
+		bodySHA256,
+		ts,
+		nonce,
+		actAs,
+		actAsRole,
+		actAsName,
+		ensureUser,
+		clientIP,
+		sessionIat,
+		version,
+	}, "\n")
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(canonical))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func (a *App) recordGatewayNonce(nonce string, now time.Time) bool {
 	a.gatewayNoncesMu.Lock()
 	defer a.gatewayNoncesMu.Unlock()
@@ -54,7 +95,7 @@ func (a *App) recordGatewayNonce(nonce string, now time.Time) bool {
 		a.gatewayNonces = make(map[string]time.Time)
 	}
 	cutoff := now.Add(-gatewayNonceTTL)
-	if len(a.gatewayNonces) > 1024 {
+	if len(a.gatewayNonces) > 1024 || len(a.gatewayNonces) >= maxGatewayNonces {
 		for k, seen := range a.gatewayNonces {
 			if seen.Before(cutoff) {
 				delete(a.gatewayNonces, k)
@@ -62,6 +103,9 @@ func (a *App) recordGatewayNonce(nonce string, now time.Time) bool {
 		}
 	}
 	if seen, exists := a.gatewayNonces[nonce]; exists && !seen.Before(cutoff) {
+		return false
+	}
+	if len(a.gatewayNonces) >= maxGatewayNonces {
 		return false
 	}
 	a.gatewayNonces[nonce] = now
@@ -88,7 +132,7 @@ func isGatewayOnlyExemptPath(path string) bool {
 }
 
 func hasProxyForwardingHeaders(r *http.Request) bool {
-	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "EO-Client-IP", "CF-Connecting-IP"} {
+	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "EO-Client-IP", "EO-Connecting-IP", "CF-Connecting-IP", "True-Client-IP"} {
 		if strings.TrimSpace(r.Header.Get(h)) != "" {
 			return true
 		}
@@ -103,7 +147,7 @@ func gatewaySessionRevokedKey(userID string) string {
 }
 
 func (a *App) gatewaySessionRevokedAfter(ctx context.Context, userID string) (int64, error) {
-	col := keyColumnSQL(a.cfg.DBDriver)
+	col := keyColumnSQL(a.config().DBDriver)
 	var raw string
 	err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE `+col+`=?`, gatewaySessionRevokedKey(userID)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -118,7 +162,7 @@ func (a *App) gatewaySessionRevokedAfter(ctx context.Context, userID string) (in
 	}
 	ms, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || ms < 0 {
-		return 0, nil
+		return 0, errors.New("corrupt gateway session revocation state")
 	}
 	return ms, nil
 }
@@ -132,7 +176,8 @@ func (a *App) recordGatewaySessionRevokedAfter(ctx context.Context, q sqlExecQue
 	if revokedAfterMs <= 0 {
 		revokedAfterMs = a.now().UTC().UnixMilli()
 	}
-	col := keyColumnSQL(a.cfg.DBDriver)
+	driver := a.config().DBDriver
+	col := keyColumnSQL(driver)
 	key := gatewaySessionRevokedKey(userID)
 	var existingRaw string
 	if err := q.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE `+col+`=?`, key).Scan(&existingRaw); err == nil {
@@ -144,7 +189,7 @@ func (a *App) recordGatewaySessionRevokedAfter(ctx context.Context, q sqlExecQue
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	query := upsertSQL(
-		a.cfg.DBDriver,
+		driver,
 		`INSERT INTO system_settings(`+col+`,value,updated_at) VALUES(?,?,?)`,
 		`(`+col+`)`,
 		`value=excluded.value, updated_at=excluded.updated_at`,
@@ -157,12 +202,18 @@ func (a *App) recordGatewaySessionRevokedAfter(ctx context.Context, q sqlExecQue
 }
 
 func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, error) {
-	sig := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature"))
-	if sig == "" {
+	sigV2 := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature-V2"))
+	sigV1 := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature"))
+	if sigV2 == "" && sigV1 == "" {
 		return false, nil
 	}
+	useV2 := sigV2 != ""
 	version := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Version"))
-	if version != "1" {
+	if useV2 {
+		if version != "1" && version != "2" {
+			return false, errors.New("unsupported gateway version")
+		}
+	} else if version != "1" {
 		return false, errors.New("unsupported gateway version")
 	}
 	tsStr := strings.TrimSpace(r.Header.Get("X-Keaidang-Timestamp"))
@@ -179,15 +230,19 @@ func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, 
 	if diff < -gatewaySignatureWindow || diff > gatewaySignatureWindow {
 		return false, errors.New("gateway timestamp expired")
 	}
+	maxBody := gatewayMaxBodyBytesForPath(r.URL.Path)
+	if r.ContentLength > maxBody {
+		return false, errors.New("request body too large")
+	}
 
 	var bodyBytes []byte
 	if r.Body != nil {
-		limited := io.LimitReader(r.Body, gatewayMaxSignedBodyBytes+1)
+		limited := io.LimitReader(r.Body, maxBody+1)
 		bodyBytes, err = io.ReadAll(limited)
 		if err != nil {
 			return false, errors.New("failed to read request body")
 		}
-		if int64(len(bodyBytes)) > gatewayMaxSignedBodyBytes {
+		if int64(len(bodyBytes)) > maxBody {
 			return false, errors.New("request body too large")
 		}
 		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
@@ -195,16 +250,30 @@ func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, 
 	bodySum := sha256.Sum256(bodyBytes)
 	bodyHex := hex.EncodeToString(bodySum[:])
 
+	actAsRaw := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As")))
 	actAs := normalizeEmail(r.Header.Get("X-Keaidang-Act-As"))
 	actAsRole := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As-Role")))
+	actAsName := strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As-Name"))
+	ensureUser := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Keaidang-Ensure-User")))
+	clientIP := strings.TrimSpace(r.Header.Get("X-Keaidang-Client-IP"))
+	sessionIat := strings.TrimSpace(r.Header.Get("X-Keaidang-Session-Iat"))
 
+	providedSig := sigV1
+	if useV2 {
+		providedSig = sigV2
+	}
 	matched := false
 	for _, secret := range secrets {
 		if strings.TrimSpace(secret) == "" {
 			continue
 		}
-		expected := computeGatewaySignature(secret, r.Method, r.URL.Path, r.URL.RawQuery, bodyHex, tsStr, nonce, actAs, actAsRole)
-		if hmac.Equal([]byte(strings.ToLower(sig)), []byte(expected)) {
+		var expected string
+		if useV2 {
+			expected = computeGatewaySignatureV2(secret, r.Method, r.URL.Path, r.URL.RawQuery, bodyHex, tsStr, nonce, actAsRaw, actAsRole, actAsName, ensureUser, clientIP, sessionIat, version)
+		} else {
+			expected = computeGatewaySignature(secret, r.Method, r.URL.Path, r.URL.RawQuery, bodyHex, tsStr, nonce, actAs, actAsRole)
+		}
+		if hmac.Equal([]byte(strings.ToLower(providedSig)), []byte(expected)) {
 			matched = true
 			break
 		}
@@ -220,16 +289,22 @@ func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, 
 
 func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hasSigHeader := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature")) != ""
+		cfg := a.config()
+		hasSigV2 := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature-V2")) != ""
+		hasSigHeader := hasSigV2 || strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature")) != ""
 		if hasSigHeader {
-			verified, err := a.verifyGatewaySignature(r, a.cfg.GatewaySecret)
+			if cfg.GatewayRequireV2 && !hasSigV2 {
+				respondError(w, http.StatusUnauthorized, "gateway signature v2 required")
+				return
+			}
+			verified, err := a.verifyGatewaySignature(r, cfg.GatewaySecret)
 			if err != nil || !verified {
 				// RelaySyncSecret is strictly scoped to machine-only GET /api/internal/relay-map.
-				if strings.TrimSpace(a.cfg.RelaySyncSecret) != "" &&
+				if strings.TrimSpace(cfg.RelaySyncSecret) != "" &&
 					r.Method == http.MethodGet &&
 					r.URL.Path == "/api/internal/relay-map" &&
 					strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As")) == "" {
-					verified, err = a.verifyGatewaySignature(r, a.cfg.RelaySyncSecret)
+					verified, err = a.verifyGatewaySignature(r, cfg.RelaySyncSecret)
 				}
 			}
 			if err != nil || !verified {
@@ -238,7 +313,9 @@ func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 			}
 			ctx := context.WithValue(r.Context(), gatewayVerifiedContextKey, true)
 			if clientIP := strings.TrimSpace(r.Header.Get("X-Keaidang-Client-IP")); clientIP != "" {
-				r.RemoteAddr = clientIP
+				if parsedIP := net.ParseIP(clientIP); parsedIP != nil {
+					r.RemoteAddr = parsedIP.String()
+				}
 			}
 			if actAs := normalizeEmail(r.Header.Get("X-Keaidang-Act-As")); actAs != "" {
 				ensure := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Keaidang-Ensure-User")), "true")
@@ -269,7 +346,7 @@ func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 						respondError(w, http.StatusUnauthorized, "invalid gateway session timestamp")
 						return
 					}
-					if revokedAfter > 0 && iatMs < revokedAfter {
+					if revokedAfter > 0 && iatMs <= revokedAfter {
 						respondError(w, http.StatusUnauthorized, "session revoked")
 						return
 					}
@@ -283,8 +360,12 @@ func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		if a.cfg.GatewayOnlyMode && !isGatewayOnlyExemptPath(r.URL.Path) &&
-			(!isLoopbackRemoteAddr(r.RemoteAddr) || (a.cfg.TrustedProxyCount == 0 && hasProxyForwardingHeaders(r))) {
+		rawRemoteAddr, _ := r.Context().Value(rawRemoteAddrContextKey).(string)
+		if rawRemoteAddr == "" {
+			rawRemoteAddr = r.RemoteAddr
+		}
+		if cfg.GatewayOnlyMode && !isGatewayOnlyExemptPath(r.URL.Path) &&
+			(!isLoopbackRemoteAddr(rawRemoteAddr) || hasProxyForwardingHeaders(r)) {
 			respondError(w, http.StatusForbidden, "direct access disabled; use the Keaidang Mail gateway")
 			return
 		}
@@ -328,7 +409,7 @@ func (a *App) resolveGatewayUser(ctx context.Context, email, displayName, role s
 		if u.Disabled {
 			return nil, errors.New("account disabled")
 		}
-		if role != "" && role != "admin" && u.Role == "admin" {
+		if u.Role == "admin" && role != "admin" {
 			return nil, errGatewayRoleMismatch
 		}
 		return u, nil
@@ -353,6 +434,12 @@ func (a *App) ensureShadowUser(ctx context.Context, email, displayName, role str
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	existing, _, err := a.userByEmail(ctx, email)
 	if err == nil {
+		if a.isDefaultAdminUser(existing) && (role != "admin" || disabled) {
+			return nil, errProtectedDefaultAdminSync
+		}
+		if existing.Role != "admin" && role == "admin" {
+			return nil, errGatewayRoleMismatch
+		}
 		if _, err := a.db.ExecContext(ctx,
 			`UPDATE users SET display_name=?, role=?, disabled=?, updated_at=? WHERE id=?`,
 			displayName, role, boolInt(disabled), now, existing.ID); err != nil {
@@ -373,6 +460,12 @@ func (a *App) ensureShadowUser(ctx context.Context, email, displayName, role str
 		userID, email, displayName, role, string(lockedHash), boolInt(disabled), now, now); err != nil {
 		// Handle concurrent insert gracefully
 		if retryUser, _, retryErr := a.userByEmail(ctx, email); retryErr == nil {
+			if retryUser.Disabled {
+				return nil, errors.New("account disabled")
+			}
+			if retryUser.Role == "admin" && role != "admin" {
+				return nil, errGatewayRoleMismatch
+			}
 			return retryUser, nil
 		}
 		return nil, err

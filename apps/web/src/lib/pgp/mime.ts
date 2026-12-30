@@ -209,7 +209,7 @@ export function wrapPGPMIMESigned(
   detachedSignatureArmored: string
 ): { contentType: string; rawBody: string } {
   const boundary = makeBoundary("pgp_sig")
-  const innerStr = normalizeCRLF(decoder.decode(innerRawBytes)).replace(/\r\n$/, "")
+  const innerStr = normalizeCRLF(decoder.decode(innerRawBytes))
   const sigArmor = normalizeCRLF(detachedSignatureArmored.trim())
   const rawBody = [
     `--${boundary}`,

@@ -204,6 +204,7 @@ import { MailHtmlFrame } from "@/components/mail-html-frame"
 import { MailAttachment } from "@/components/mail-attachment"
 import { PGPComposeControls, PGPMessageReader } from "@/components/pgp-mail-widgets"
 import { encryptOutgoingMail, isFingerprintUnlocked } from "@/lib/pgp/client"
+import { bytesToBase64 } from "@/lib/pgp/mime"
 import type { PGPComposeMode, PGPLookupEntry, PGPUserKey } from "@/lib/pgp/types"
 import { useMe } from "@/hooks/use-me"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -552,6 +553,12 @@ export function MailPage() {
     refetchInterval: mailView === "scheduled" ? 30000 : false,
   })
   const canViewSendQueue = canReadMail && selectedMailboxOwned
+  const hasSendQueueFilters =
+    sendQueueStatus !== "all" ||
+    Boolean(sendQueueMessageId.trim()) ||
+    Boolean(sendQueueRecipient.trim()) ||
+    Boolean(sendQueueFrom) ||
+    Boolean(sendQueueTo)
   const sendQueue = useQuery({
     queryKey: [
       "send-queue",
@@ -572,6 +579,12 @@ export function MailPage() {
         to: datetimeLocalToISO(sendQueueTo),
       }),
     enabled: !!activeMailboxId && canViewSendQueue,
+    refetchInterval: mailView === "sendQueue" ? 15000 : false,
+  })
+  const sendQueueSummary = useQuery({
+    queryKey: ["send-queue-summary", activeMailboxId],
+    queryFn: () => api.sendQueue({ mailboxId: activeMailboxId }),
+    enabled: !!activeMailboxId && canViewSendQueue && hasSendQueueFilters,
     refetchInterval: mailView === "sendQueue" ? 15000 : false,
   })
   const sendQueueAudit = useQuery({
@@ -1064,6 +1077,7 @@ export function MailPage() {
     onMutate: (item) => setSendQueuePendingId(item.id),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["send-queue"] })
+      await qc.invalidateQueries({ queryKey: ["send-queue-summary"] })
       await qc.invalidateQueries({ queryKey: ["send-queue-audit"] })
       toast({ title: "已重新加入发送队列" })
     },
@@ -1079,6 +1093,7 @@ export function MailPage() {
     onMutate: (item) => setSendQueuePendingId(item.id),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["send-queue"] })
+      await qc.invalidateQueries({ queryKey: ["send-queue-summary"] })
       await qc.invalidateQueries({ queryKey: ["send-queue-audit"] })
       toast({ title: "已取消发送任务" })
     },
@@ -1467,7 +1482,10 @@ export function MailPage() {
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b))
   }, [ownedRealMailboxes, sendQueueItems, mailboxAddressById])
-  const sendQueueCount = sendQueueItems.filter(
+  const unfilteredSendQueueItems = hasSendQueueFilters
+    ? sendQueueSummary.data?.items || []
+    : sendQueueItems
+  const sendQueueCount = unfilteredSendQueueItems.filter(
     (item) => item.status === "failed" || item.status === "queued" || item.status === "sending"
   ).length
   const visibleSendQueueItems = React.useMemo(() => {
@@ -1580,6 +1598,7 @@ export function MailPage() {
       qc.invalidateQueries({ queryKey: ["labels"] }),
       qc.invalidateQueries({ queryKey: ["scheduled-sends"] }),
       qc.invalidateQueries({ queryKey: ["send-queue"] }),
+      qc.invalidateQueries({ queryKey: ["send-queue-summary"] }),
     ])
   }
   async function runBulkAction(action: BulkAction) {
@@ -1655,11 +1674,17 @@ export function MailPage() {
   }
   function openForward(message: MailMessage) {
     if (!canSendSelectedMailbox) return
+    const isEncrypted = message.pgpType === "encrypted" || message.pgpType === "inline_encrypted"
     openCompose({
       key: `forward-${message.id}-${Date.now()}`,
       mailboxId: message.mailboxId,
       subject: withPrefix(message.subject, "Fwd:"),
-      ...quoteMessage(message),
+      ...(isEncrypted
+        ? {
+            text: uiText("[此邮件为 PGP 加密邮件，请先解密后再复制内容转发]"),
+            html: "",
+          }
+        : quoteMessage(message)),
     })
   }
   async function openDraft(message: MailMessage) {
@@ -1700,13 +1725,24 @@ export function MailPage() {
     setSelectedLabelId("")
     setSelectedId(null)
     setMailFilter("all")
+    setSendQueueStatus("all")
+    setSendQueueSender("")
+    setSendQueueMessageId("")
+    setSendQueueRecipient("")
+    setSendQueueFrom("")
+    setSendQueueTo("")
+    setSendQueueAuditId("")
     setMobileSidebarOpen(false)
   }
   function togglePinMailbox(mailboxId: string, label?: string) {
     if (pinnedMailboxId === mailboxId) {
       setPinnedMailboxId("")
       writeDefaultMailboxId(null)
-      toast({ title: uiText("已取消默认置顶，下次将默认打开全部邮箱") })
+      toast({
+        title: canUseAllMailboxes
+          ? uiText("已取消默认置顶，下次将默认打开全部邮箱")
+          : uiText("已取消默认置顶"),
+      })
       return
     }
     setPinnedMailboxId(mailboxId)
@@ -1996,8 +2032,12 @@ export function MailPage() {
   }
   async function copyCurrentMailbox() {
     if (isAllMailboxes || !selectedMailbox?.address) return
-    await navigator.clipboard.writeText(selectedMailbox.address)
-    toast({ title: "邮箱地址已复制" })
+    try {
+      await navigator.clipboard.writeText(selectedMailbox.address)
+      toast({ title: "邮箱地址已复制" })
+    } catch {
+      toast({ title: uiText("复制邮箱地址失败") })
+    }
   }
   function openSettings() {
     navigate("/profile")
@@ -2031,6 +2071,8 @@ export function MailPage() {
               variant="outline"
               size="icon"
               className="h-9 w-9 shrink-0 rounded-md"
+              aria-label={uiText("复制邮箱地址")}
+              title={uiText("复制邮箱地址")}
               onClick={copyCurrentMailbox}
               disabled={!selectedMailbox}
             >
@@ -2060,7 +2102,9 @@ export function MailPage() {
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="h-5 w-5"
+                  className="h-7 w-7"
+                  aria-label={uiText("新建文件夹")}
+                  title={uiText("新建文件夹")}
                   onClick={() => setFolderDialogOpen(true)}
                   disabled={!activeMailboxId}
                 >
@@ -2723,7 +2767,11 @@ export function MailPage() {
               </div>
               <ScrollArea className="min-h-0 flex-1">
                 <div className="p-6">
-                  <TranslatableMailBody message={selected} language={language} />
+                  <TranslatableMailBody
+                    message={selected}
+                    language={language}
+                    canDownloadAttachments={canDownloadAttachments}
+                  />
                   {selected.attachments && selected.attachments.length > 0 && (
                     <div className="mt-8 rounded-lg border p-4">
                       <div className="mb-3 font-medium">{uiText("附件")}</div>
@@ -2964,6 +3012,7 @@ export function MailPage() {
           qc.invalidateQueries({ queryKey: ["labels"] })
           qc.invalidateQueries({ queryKey: ["scheduled-sends"] })
           qc.invalidateQueries({ queryKey: ["send-queue"] })
+          qc.invalidateQueries({ queryKey: ["send-queue-summary"] })
         }}
       />
       <SendQueueAuditDialog
@@ -3606,7 +3655,7 @@ function SendQueueView({
               "mt-3 grid gap-2",
               mobile
                 ? "grid-cols-1"
-                : "grid-cols-2 xl:grid-cols-[minmax(170px,0.9fr)_minmax(200px,1fr)_minmax(175px,0.9fr)_minmax(390px,1.4fr)_auto]"
+                : "grid-cols-2 2xl:grid-cols-[minmax(170px,0.9fr)_minmax(200px,1fr)_minmax(175px,0.9fr)_minmax(360px,1.4fr)_auto]"
             )}
           >
             <Select
@@ -3646,7 +3695,7 @@ function SendQueueView({
             <div
               className={cn(
                 "flex min-w-0 items-center rounded-md border bg-background px-2 shadow-sm focus-within:ring-1 focus-within:ring-ring",
-                mobile ? "flex-col items-stretch gap-1 p-2" : "col-span-2 xl:col-span-1"
+                mobile ? "flex-col items-stretch gap-1 p-2" : "col-span-2 2xl:col-span-1"
               )}
             >
               <div className="flex shrink-0 items-center gap-1.5 px-1 text-xs text-muted-foreground">
@@ -3708,7 +3757,7 @@ function SendQueueView({
           </div>
         )}
         {!loading && !mobile && items.length > 0 && (
-          <div className="sticky top-0 z-10 hidden grid-cols-[112px_minmax(220px,1.4fr)_minmax(170px,0.9fr)_minmax(145px,0.7fr)_165px_96px] items-center gap-4 border-b bg-background/95 px-5 py-2 text-[11px] font-medium text-muted-foreground backdrop-blur xl:grid">
+          <div className="sticky top-0 z-10 hidden grid-cols-[112px_minmax(220px,1.4fr)_minmax(170px,0.9fr)_minmax(145px,0.7fr)_165px_96px] items-center gap-4 border-b bg-background/95 px-5 py-2 text-[11px] font-medium text-muted-foreground backdrop-blur 2xl:grid">
             <div>{uiText("状态")}</div>
             <div>{uiText("邮件")}</div>
             <div>{uiText("发件邮箱")}</div>
@@ -3777,12 +3826,12 @@ function SendQueueRow({
     >
       <div
         className={cn(
-          "gap-4 space-y-3 xl:grid xl:grid-cols-[112px_minmax(220px,1.4fr)_minmax(170px,0.9fr)_minmax(145px,0.7fr)_165px_96px] xl:items-center xl:space-y-0"
+          "gap-4 space-y-3 2xl:grid 2xl:grid-cols-[112px_minmax(220px,1.4fr)_minmax(170px,0.9fr)_minmax(145px,0.7fr)_165px_96px] 2xl:items-center 2xl:space-y-0"
         )}
       >
         <div className="flex items-center justify-between gap-3">
           <SendQueueStatusBadge status={item.status} />
-          <span className="text-xs text-muted-foreground xl:hidden">
+          <span className="text-xs text-muted-foreground 2xl:hidden">
             {formatDateTime(item.updatedAt || item.createdAt)}
           </span>
         </div>
@@ -3793,7 +3842,7 @@ function SendQueueRow({
           >
             {item.subject || uiText("(无主题)")}
           </div>
-          <div className="mt-1 flex min-w-0 items-center gap-1.5 xl:hidden">
+          <div className="mt-1 flex min-w-0 items-center gap-1.5 2xl:hidden">
             <Badge
               variant="secondary"
               className="h-5 max-w-full truncate rounded px-1.5 text-[11px] font-normal"
@@ -3814,7 +3863,7 @@ function SendQueueRow({
             </div>
           )}
         </div>
-        <div className="hidden min-w-0 text-xs xl:block">
+        <div className="hidden min-w-0 text-xs 2xl:block">
           <div
             className="truncate font-medium text-foreground"
             title={sender || uiText("未知发件人")}
@@ -3843,7 +3892,7 @@ function SendQueueRow({
             </div>
           )}
         </div>
-        <div className="hidden min-w-0 text-xs xl:block">
+        <div className="hidden min-w-0 text-xs 2xl:block">
           <div className="font-medium text-foreground">
             {formatDateTime(item.updatedAt || item.createdAt)}
           </div>
@@ -5105,7 +5154,11 @@ function CompactMessageDetail({
                   </div>
                 </div>
               )}
-              <TranslatableMailBody message={selected} language={language} />
+              <TranslatableMailBody
+                message={selected}
+                language={language}
+                canDownloadAttachments={canDownloadAttachments}
+              />
               {selected.attachments && selected.attachments.length > 0 && (
                 <div className="mt-8 rounded-lg border p-4">
                   <div className="mb-3 font-medium">{uiText("附件")}</div>
@@ -5130,7 +5183,15 @@ function CompactMessageDetail({
   )
 }
 
-function TranslatableMailBody({ message, language }: { message: MailMessage; language: Language }) {
+function TranslatableMailBody({
+  message,
+  language,
+  canDownloadAttachments,
+}: {
+  message: MailMessage
+  language: Language
+  canDownloadAttachments: boolean
+}) {
   useUiLanguage()
   const me = useMe()
 
@@ -5238,6 +5299,7 @@ function TranslatableMailBody({ message, language }: { message: MailMessage; lan
       message={message}
       language={language}
       userId={me.data?.user?.id || ""}
+      canDownloadAttachments={canDownloadAttachments}
       fallback={bodyNode}
     />
   )
@@ -5605,7 +5667,7 @@ function MailboxSwitcher({
         aria-label={isPinned ? uiText("取消默认置顶") : uiText("设为默认邮箱")}
         title={isPinned ? uiText("取消默认置顶") : uiText("设为默认邮箱")}
         className={cn(
-          "ml-auto h-6 w-6 shrink-0 rounded text-muted-foreground hover:text-foreground",
+          "h-7 w-7 shrink-0 rounded text-muted-foreground hover:text-foreground [@media(hover:none)]:opacity-100",
           isPinned
             ? "text-primary opacity-100 hover:text-primary"
             : "opacity-60 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
@@ -5658,17 +5720,19 @@ function MailboxSwitcher({
         )}
         {showAllOption && (
           <>
-            <DropdownMenuItem onSelect={() => onSelect("all")} className="group gap-2 pr-1">
-              <Check
-                className={cn("h-4 w-4 shrink-0", isAllSelected ? "opacity-100" : "opacity-0")}
-              />
-              <Layers className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate font-medium">{uiText("全部邮箱")}</span>
-              <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[10px]">
-                {uiText("{0}", [realMailboxes.length])}
-              </Badge>
+            <div className="group flex items-center gap-1 pr-1">
+              <DropdownMenuItem onSelect={() => onSelect("all")} className="min-w-0 flex-1 gap-2">
+                <Check
+                  className={cn("h-4 w-4 shrink-0", isAllSelected ? "opacity-100" : "opacity-0")}
+                />
+                <Layers className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate font-medium">{uiText("全部邮箱")}</span>
+                <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[10px]">
+                  {uiText("{0}", [realMailboxes.length])}
+                </Badge>
+              </DropdownMenuItem>
               {renderPinButton("all")}
-            </DropdownMenuItem>
+            </div>
             {realMailboxes.length > 0 && <DropdownMenuSeparator />}
           </>
         )}
@@ -5678,20 +5742,21 @@ function MailboxSwitcher({
           </DropdownMenuLabel>
         )}
         {owned.map((mailbox) => (
-          <DropdownMenuItem
-            key={mailbox.id}
-            onSelect={() => onSelect(mailbox.id)}
-            className="group gap-2 pr-1"
-          >
-            <Check
-              className={cn(
-                "h-4 w-4 shrink-0",
-                selectedMailboxId === mailbox.id ? "opacity-100" : "opacity-0"
-              )}
-            />
-            <span className="min-w-0 flex-1 truncate font-medium">{mailbox.address}</span>
+          <div key={mailbox.id} className="group flex items-center gap-1 pr-1">
+            <DropdownMenuItem
+              onSelect={() => onSelect(mailbox.id)}
+              className="min-w-0 flex-1 gap-2"
+            >
+              <Check
+                className={cn(
+                  "h-4 w-4 shrink-0",
+                  selectedMailboxId === mailbox.id ? "opacity-100" : "opacity-0"
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate font-medium">{mailbox.address}</span>
+            </DropdownMenuItem>
             {renderPinButton(mailbox.id, mailbox.address)}
-          </DropdownMenuItem>
+          </div>
         ))}
         {owned.length > 0 && shared.length > 0 && <DropdownMenuSeparator />}
         {shared.length > 0 && (
@@ -5700,28 +5765,29 @@ function MailboxSwitcher({
           </DropdownMenuLabel>
         )}
         {shared.map((mailbox) => (
-          <DropdownMenuItem
-            key={mailbox.id}
-            onSelect={() => onSelect(mailbox.id)}
-            className="group gap-2 py-2 pr-1"
-          >
-            <Check
-              className={cn(
-                "h-4 w-4 shrink-0",
-                selectedMailboxId === mailbox.id ? "opacity-100" : "opacity-0"
-              )}
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{mailbox.address}</span>
-              <span className="block truncate text-xs text-muted-foreground">
-                {uiText("来自 {0}", [mailbox.sharedBy])}
+          <div key={mailbox.id} className="group flex items-center gap-1 pr-1">
+            <DropdownMenuItem
+              onSelect={() => onSelect(mailbox.id)}
+              className="min-w-0 flex-1 gap-2 py-2"
+            >
+              <Check
+                className={cn(
+                  "h-4 w-4 shrink-0",
+                  selectedMailboxId === mailbox.id ? "opacity-100" : "opacity-0"
+                )}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{mailbox.address}</span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {uiText("来自 {0}", [mailbox.sharedBy])}
+                </span>
               </span>
-            </span>
-            <Badge variant="outline" className="shrink-0 text-[10px]">
-              {uiText("只读")}
-            </Badge>
+              <Badge variant="outline" className="shrink-0 text-[10px]">
+                {uiText("只读")}
+              </Badge>
+            </DropdownMenuItem>
             {renderPinButton(mailbox.id, mailbox.address)}
-          </DropdownMenuItem>
+          </div>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -6286,13 +6352,19 @@ function ComposeDialog({
     onError: (e) => toast({ title: "定时发送失败", description: errorMessage(e) }),
   })
 
+  const initializedOpenKeyRef = React.useRef<string | null>(null)
   React.useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initializedOpenKeyRef.current = null
+      return
+    }
+    const openKey = draft?.key || "__new__"
+    if (initializedOpenKeyRef.current === openKey) {
+      setSelectedFromMailboxId((current) => current || initialMailboxId)
+      return
+    }
+    initializedOpenKeyRef.current = openKey
     setSelectedFromMailboxId(initialMailboxId)
-  }, [open, draft?.key, initialMailboxId])
-
-  React.useEffect(() => {
-    if (!open) return
     sendStartedRef.current = false
     signatureAppliedRef.current = false
     const nextShowCc = Boolean(draft?.cc)
@@ -6393,13 +6465,17 @@ function ComposeDialog({
 
   React.useEffect(() => {
     let cancelled = false
-    Promise.all(files.map(fileToAttachment)).then((attachments) => {
-      if (!cancelled) setDraftAttachments(attachments)
-    })
+    Promise.all(files.map(fileToAttachment))
+      .then((attachments) => {
+        if (!cancelled) setDraftAttachments(attachments)
+      })
+      .catch((err) => {
+        if (!cancelled) toast({ title: uiText("读取附件失败"), description: errorMessage(err) })
+      })
     return () => {
       cancelled = true
     }
-  }, [files])
+  }, [files, toast])
 
   React.useEffect(() => {
     if (
@@ -6563,7 +6639,7 @@ function ComposeDialog({
           protectSubject,
           sign: needsSign,
           attachPublicKey,
-          hideKeyIds,
+          hideKeyIds: hideKeyIds || (isEncrypted && targetBcc.length > 0),
           senderEmail: effectiveMailbox.address,
           senderPublicKeyArmored: senderKey.publicKeyArmored,
           senderFingerprint: needsSign ? senderKey.fingerprint : undefined,
@@ -6584,10 +6660,14 @@ function ComposeDialog({
           autocrypt: encrypted.autocrypt,
         } satisfies SendPayload
       }
+      const pgpWarnings = buildSendWarnings(decAttachments.length)
+      if (isEncrypted && !sendSeparately && bcc.length > 0 && !hideKeyIds) {
+        pgpWarnings.push("已自动启用「隐藏接收者 Key ID」以保护密送收件人")
+      }
       confirmOrRun({
         title: isEncrypted ? "确认发送端到端加密邮件？" : "确认发送 PGP 签名邮件？",
         confirmText: sendSeparately && separateRecipients.length > 1 ? "继续分别发送" : "继续发送",
-        warnings: buildSendWarnings(decAttachments.length),
+        warnings: pgpWarnings,
         onConfirm: () => {
           void (async () => {
             try {
@@ -8393,13 +8473,10 @@ function attachmentLimitBytes(limits?: PermissionLimits) {
 }
 async function fileToAttachment(file: File) {
   const buffer = await file.arrayBuffer()
-  let binary = ""
-  const bytes = new Uint8Array(buffer)
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
   return {
     filename: file.name,
     contentType: file.type || "application/octet-stream",
-    contentBase64: btoa(binary),
+    contentBase64: bytesToBase64(new Uint8Array(buffer)),
   }
 }
 async function attachmentFilesFromMessage(message: MailMessage) {

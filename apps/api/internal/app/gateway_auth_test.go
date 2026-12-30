@@ -32,6 +32,36 @@ func signGatewayTestReq(t *testing.T, req *http.Request, secret, actAs, actAsRol
 	req.Header.Set("X-Keaidang-Gateway-Signature", sig)
 }
 
+func signGatewayTestReqV2(t *testing.T, req *http.Request, secret, actAs, actAsRole, actAsName, ensureUser, clientIP, sessionIat, version string, body []byte) {
+	t.Helper()
+	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+	nonce := newID("nonce")
+	sum := sha256.Sum256(body)
+	sig := computeGatewaySignatureV2(secret, req.Method, req.URL.Path, req.URL.RawQuery, hex.EncodeToString(sum[:]), ts, nonce, actAs, actAsRole, actAsName, ensureUser, clientIP, sessionIat, version)
+	req.Header.Set("X-Keaidang-Gateway-Version", version)
+	req.Header.Set("X-Keaidang-Timestamp", ts)
+	req.Header.Set("X-Keaidang-Nonce", nonce)
+	if actAs != "" {
+		req.Header.Set("X-Keaidang-Act-As", actAs)
+	}
+	if actAsRole != "" {
+		req.Header.Set("X-Keaidang-Act-As-Role", actAsRole)
+	}
+	if actAsName != "" {
+		req.Header.Set("X-Keaidang-Act-As-Name", actAsName)
+	}
+	if ensureUser != "" {
+		req.Header.Set("X-Keaidang-Ensure-User", ensureUser)
+	}
+	if clientIP != "" {
+		req.Header.Set("X-Keaidang-Client-IP", clientIP)
+	}
+	if sessionIat != "" {
+		req.Header.Set("X-Keaidang-Session-Iat", sessionIat)
+	}
+	req.Header.Set("X-Keaidang-Gateway-Signature-V2", sig)
+}
+
 func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	const secret = "test-gateway-secret-32bytes-minimum!"
 	const relaySecret = "test-relay-sync-secret-32bytes-min!!"
@@ -123,13 +153,20 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 		t.Fatalf("expected 401 for disabled shadow user, got %d", recDisabled.Code)
 	}
 
-	// 6. Reserved SQLite snapshot hook works
+	// 6. Reserved SQLite snapshot hook works and does not leak server path
 	reqSnap := httptest.NewRequest(http.MethodPost, "/api/internal/backup/snapshot", nil)
 	signGatewayTestReq(t, reqSnap, secret, "", "", nil)
 	recSnap := httptest.NewRecorder()
 	router.ServeHTTP(recSnap, reqSnap)
 	if recSnap.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for /api/internal/backup/snapshot, got %d: %s", recSnap.Code, recSnap.Body.String())
+	}
+	var snapResp map[string]any
+	if err := json.Unmarshal(recSnap.Body.Bytes(), &snapResp); err != nil {
+		t.Fatalf("unmarshal snapshot response: %v", err)
+	}
+	if _, leaked := snapResp["path"]; leaked {
+		t.Fatalf("snapshot response leaked absolute path: %v", snapResp)
 	}
 
 	// 7. Presigned attachment link rejects expired/invalid sig
@@ -180,13 +217,20 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 		t.Fatalf("expected 403 for presigned mailbox mismatch, got %d: %s", recMismatch.Code, recMismatch.Body.String())
 	}
 
-	// 12. Non-admin gateway role header cannot impersonate an existing admin user
+	// 12. Non-admin or empty gateway role header cannot impersonate an existing admin user
 	reqRoleMismatch := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	signGatewayTestReq(t, reqRoleMismatch, secret, "admin@keaidang.local", "user", nil)
 	recRoleMismatch := httptest.NewRecorder()
 	router.ServeHTTP(recRoleMismatch, reqRoleMismatch)
 	if recRoleMismatch.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for non-admin role impersonating admin, got %d: %s", recRoleMismatch.Code, recRoleMismatch.Body.String())
+	}
+	reqEmptyRole := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReq(t, reqEmptyRole, secret, "admin@keaidang.local", "", nil)
+	recEmptyRole := httptest.NewRecorder()
+	router.ServeHTTP(recEmptyRole, reqEmptyRole)
+	if recEmptyRole.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for empty role impersonating admin, got %d: %s", recEmptyRole.Code, recEmptyRole.Body.String())
 	}
 
 	// 13. Presigned attachment enforces mail.attachments.download permission
@@ -323,12 +367,120 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	if recNoIat.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for missing gateway session iat after revocation, got %d", recNoIat.Code)
 	}
+	reqSameMs := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	reqSameMs.Header.Set("X-Keaidang-Session-Iat", strconv.FormatInt(revokedMs, 10))
+	signGatewayTestReq(t, reqSameMs, secret, "alice@example.com", "user", nil)
+	recSameMs := httptest.NewRecorder()
+	router.ServeHTTP(recSameMs, reqSameMs)
+	if recSameMs.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for same-millisecond gateway session iat, got %d: %s", recSameMs.Code, recSameMs.Body.String())
+	}
 	reqFresh := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	reqFresh.Header.Set("X-Keaidang-Session-Iat", strconv.FormatInt(revokedMs, 10))
+	reqFresh.Header.Set("X-Keaidang-Session-Iat", strconv.FormatInt(revokedMs+1, 10))
 	signGatewayTestReq(t, reqFresh, secret, "alice@example.com", "user", nil)
 	recFresh := httptest.NewRecorder()
 	router.ServeHTTP(recFresh, reqFresh)
 	if recFresh.Code != http.StatusOK {
 		t.Fatalf("expected 200 for fresh gateway session iat, got %d: %s", recFresh.Code, recFresh.Body.String())
+	}
+
+	// 19. Dual-version HMAC V2 verification (no downgrade when V2 header is present)
+	reqV2 := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReqV2(t, reqV2, secret, "alice@example.com", "user", "Alice Shadow", "", "198.51.100.7", strconv.FormatInt(revokedMs+5, 10), "2", nil)
+	recV2 := httptest.NewRecorder()
+	router.ServeHTTP(recV2, reqV2)
+	if recV2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid V2 signature, got %d: %s", recV2.Code, recV2.Body.String())
+	}
+	reqV2Tampered := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReq(t, reqV2Tampered, secret, "alice@example.com", "user", nil)
+	reqV2Tampered.Header.Set("X-Keaidang-Session-Iat", strconv.FormatInt(revokedMs+5, 10))
+	reqV2Tampered.Header.Set("X-Keaidang-Gateway-Signature-V2", "0000000000000000000000000000000000000000000000000000000000000000")
+	recV2Tampered := httptest.NewRecorder()
+	router.ServeHTTP(recV2Tampered, reqV2Tampered)
+	if recV2Tampered.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when V2 signature is invalid even if V1 is valid, got %d", recV2Tampered.Code)
+	}
+
+	// 20. Shadow sync blocks user->admin promotion and default admin demotion/disable
+	promoteBody := []byte(`{"email":"alice@example.com","displayName":"Alice Shadow","role":"admin","disabled":false}`)
+	reqPromote := httptest.NewRequest(http.MethodPost, "/api/internal/users/sync", bytes.NewReader(promoteBody))
+	reqPromote.Header.Set("Content-Type", "application/json")
+	signGatewayTestReqV2(t, reqPromote, secret, "", "", "", "", "", "", "2", promoteBody)
+	recPromote := httptest.NewRecorder()
+	router.ServeHTTP(recPromote, reqPromote)
+	if recPromote.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for shadow user promotion to admin, got %d: %s", recPromote.Code, recPromote.Body.String())
+	}
+	demoteAdminBody := []byte(`{"email":"admin@keaidang.local","displayName":"Admin","role":"user","disabled":true}`)
+	reqDemoteAdmin := httptest.NewRequest(http.MethodPost, "/api/internal/users/sync", bytes.NewReader(demoteAdminBody))
+	reqDemoteAdmin.Header.Set("Content-Type", "application/json")
+	signGatewayTestReqV2(t, reqDemoteAdmin, secret, "", "", "", "", "", "", "2", demoteAdminBody)
+	recDemoteAdmin := httptest.NewRecorder()
+	router.ServeHTTP(recDemoteAdmin, reqDemoteAdmin)
+	if recDemoteAdmin.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for default admin demote/disable sync, got %d: %s", recDemoteAdmin.Code, recDemoteAdmin.Body.String())
+	}
+
+	// 21. Sync-cursor rejects unscoped machine-only calls
+	reqCursorNoUser := httptest.NewRequest(http.MethodGet, "/api/internal/sync-cursor", nil)
+	signGatewayTestReqV2(t, reqCursorNoUser, secret, "", "", "", "", "", "", "2", nil)
+	recCursorNoUser := httptest.NewRecorder()
+	router.ServeHTTP(recCursorNoUser, reqCursorNoUser)
+	if recCursorNoUser.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for sync-cursor without gateway user, got %d: %s", recCursorNoUser.Code, recCursorNoUser.Body.String())
+	}
+	reqCursorUser := httptest.NewRequest(http.MethodGet, "/api/internal/sync-cursor", nil)
+	signGatewayTestReqV2(t, reqCursorUser, secret, "alice@example.com", "user", "Alice Shadow", "", "", strconv.FormatInt(revokedMs+5, 10), "2", nil)
+	recCursorUser := httptest.NewRecorder()
+	router.ServeHTTP(recCursorUser, reqCursorUser)
+	if recCursorUser.Code != http.StatusOK {
+		t.Fatalf("expected 200 for scoped sync-cursor, got %d: %s", recCursorUser.Code, recCursorUser.Body.String())
+	}
+
+	// 22. GatewayOnlyMode checks original TCP peer and rejects proxied loopback even when TrustedProxyCount > 0
+	prevCfg := a.config()
+	proxyCfg := prevCfg
+	proxyCfg.TrustedProxyCount = 1
+	proxyCfg.GatewayRequireV2 = true
+	a.setConfig(proxyCfg)
+	defer a.setConfig(prevCfg)
+	proxyRouter := a.Router()
+	reqSpoofedXFF := httptest.NewRequest(http.MethodGet, "/api/public/settings", nil)
+	reqSpoofedXFF.RemoteAddr = "203.0.113.50:43210"
+	reqSpoofedXFF.Header.Set("X-Forwarded-For", "127.0.0.1")
+	recSpoofedXFF := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recSpoofedXFF, reqSpoofedXFF)
+	if recSpoofedXFF.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for spoofed X-Forwarded-For loopback bypass, got %d", recSpoofedXFF.Code)
+	}
+	for _, hdr := range []string{"X-Forwarded-For", "True-Client-IP", "EO-Connecting-IP"} {
+		reqProxiedLoop := httptest.NewRequest(http.MethodGet, "/api/public/settings", nil)
+		reqProxiedLoop.RemoteAddr = "127.0.0.1:43210"
+		reqProxiedLoop.Header.Set(hdr, "203.0.113.99")
+		recProxiedLoop := httptest.NewRecorder()
+		proxyRouter.ServeHTTP(recProxiedLoop, reqProxiedLoop)
+		if recProxiedLoop.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for loopback with %s and TrustedProxyCount=1, got %d", hdr, recProxiedLoop.Code)
+		}
+	}
+	reqV1Blocked := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReq(t, reqV1Blocked, secret, "alice@example.com", "user", nil)
+	recV1Blocked := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recV1Blocked, reqV1Blocked)
+	if recV1Blocked.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for V1 signature when GatewayRequireV2=true, got %d", recV1Blocked.Code)
+	}
+	// 23. V2 HMAC uses raw lower-trimmed actAs (parity with signer.ts); DB lookup still uses normalizeEmail
+	reqV2RawActAs := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReqV2(t, reqV2RawActAs, secret, "alice@example.com.", "user", "Alice Shadow", "", "198.51.100.7", strconv.FormatInt(revokedMs+5, 10), "2", nil)
+	recV2RawActAs := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recV2RawActAs, reqV2RawActAs)
+	if recV2RawActAs.Code != http.StatusOK {
+		t.Fatalf("expected 200 for V2 signature using raw lower-trimmed actAs, got %d: %s", recV2RawActAs.Code, recV2RawActAs.Body.String())
+	}
+	// 24. Backup body cap lowered to 1 MiB
+	if got := gatewayMaxBodyBytesForPath("/api/admin/backups/snapshots"); got != 1<<20 {
+		t.Fatalf("expected 1 MiB backup body cap, got %d", got)
 	}
 }

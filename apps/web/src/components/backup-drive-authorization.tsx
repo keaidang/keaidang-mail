@@ -11,18 +11,22 @@ import { BackupDriveClientSettings } from "@/components/backup-drive-client-sett
 export function BackupDriveAuthorization({
   destination,
   userId,
+  nodeId,
   revision,
   editable,
 }: {
   destination: BackupDestination
   userId: string
+  nodeId?: string
   revision: string
   editable: boolean
 }) {
   useLanguage()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const capabilities = useQuery({
-    queryKey: ["admin", "backup-capabilities", userId],
-    queryFn: api.backupCapabilities,
+    queryKey: ["admin", "backup-capabilities", userId, nodeKey],
+    queryFn: () => api.backupCapabilities(targetNode),
     enabled: !!userId,
     retry: false,
   })
@@ -36,7 +40,7 @@ export function BackupDriveAuthorization({
     setPending(true)
     setError("")
     try {
-      const result = await api.authorizeBackupDrive(destination.id, revision)
+      const result = await api.authorizeBackupDrive(destination.id, revision, targetNode)
       const url = new URL(result.authorizationUrl)
       if (
         url.protocol !== "https:" ||
@@ -113,7 +117,7 @@ export function BackupDriveAuthorization({
           {uiText("Google Drive OAuth 客户端不可用，请先完成下方配置")}
         </div>
       )}
-      <BackupDriveClientSettings key={userId} userId={userId} />
+      <BackupDriveClientSettings key={`${userId}-${nodeKey}`} userId={userId} nodeId={nodeId} />
       <div role="status" className="text-sm text-muted-foreground">
         {uiText("每次授权会创建独立备份文件夹，不删除旧目录；仅申请应用文件权限")}
       </div>

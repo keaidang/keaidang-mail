@@ -16,11 +16,13 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 
 export function BackupRetentionPanel({
+  nodeId,
   destination,
   revision,
   editable,
   onSaved,
 }: {
+  nodeId?: string
   destination: BackupDestination
   revision: string
   editable: boolean
@@ -46,11 +48,15 @@ export function BackupRetentionPanel({
     setPending(true)
     setError("")
     try {
-      await api.updateBackupRetention(destination.id, {
-        revision: editor.revision,
-        keepLast: Number(value),
-        confirm: confirmed,
-      })
+      await api.updateBackupRetention(
+        destination.id,
+        {
+          revision: editor.revision,
+          keepLast: Number(value),
+          confirm: confirmed,
+        },
+        nodeId || undefined
+      )
       setEditor(null)
       await onSaved()
     } catch (e) {
