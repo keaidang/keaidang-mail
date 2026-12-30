@@ -149,7 +149,9 @@ export function ClusterNodesPanel({
                         </div>
                       </div>
                       <div className="rounded-md border bg-muted/15 p-2.5">
-                        <div className="text-xs text-muted-foreground">{uiText("Maildir 同步")}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {uiText("Maildir 同步")}
+                        </div>
                         <div className="mt-0.5 text-xs font-medium">
                           {!node.healthy
                             ? "-"

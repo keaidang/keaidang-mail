@@ -2849,7 +2849,9 @@ function SystemSettingsSection({
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
-                <div className="font-medium text-foreground">{uiText("当前默认：内置 Postfix")}</div>
+                <div className="font-medium text-foreground">
+                  {uiText("当前默认：内置 Postfix")}
+                </div>
                 <div>
                   {uiText(
                     "Host 填 127.0.0.1、端口 25、用户名/密码留空、强制 TLS 关闭。这里的“强制 TLS”仅用于外部 SMTP 中继（587 STARTTLS 或 465 TLS）。"
