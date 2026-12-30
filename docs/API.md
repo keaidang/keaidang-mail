@@ -117,6 +117,27 @@ These session-authenticated routes require an actual super administrator (`user.
 
 新建备份复用同一队列与资源限额，不另开无限并发 worker。任务 `kind` 为 `upload`、`snapshot`、`restore` 或 `discover`，`status` 沿用排队/运行/终态。`phase` 是阶段而非百分比：备份/上传使用 `queued/collecting/encrypting/uploading/retaining/completed` 中适用的阶段，隔离恢复使用 `downloading/decrypting/completed`，发现使用 `queued/discovering/completed`。snapshot 未生成归档时 `artifact.id` 为空，不应展示虚假的 SHA 或时间；生成后才附入经过认证发布的 artifact。`summary` 只包含日期、计数、字节及备份运行态清理标志，不含原始清单、来源路径、邮件 ID 或凭据。所有运行阶段可请求取消；配置变化后排队任务不会悄悄更改加密目标，而会失败要求重新确认。
 
+## OpenPGP End-to-End Encryption / 端到端 OpenPGP 加密
+
+These session-authenticated routes support zero-knowledge browser-side OpenPGP encryption/signing (PGP/MIME RFC 3156 and Inline PGP). They are not part of the bearer-token `/api/open/v1` API described by `openapi.json`. For the full security model, schema v13 details, and EdgeOne multi-node routing, see [PGP_E2EE.md](./PGP_E2EE.md) and [DISTRIBUTED_EDGEONE.md](./DISTRIBUTED_EDGEONE.md).
+
+以下接口需用户登录会话（`mail.access`；原始邮件读取需 `mail.read`），用于浏览器端零知识 OpenPGP 加解密与签名，不属于 Bearer Token 的 `/api/open/v1` 契约。
+
+| Endpoint | Semantics / 语义 |
+|------|---------|
+| `GET /api/me/pgp/keys` | 列出当前用户 PGP 密钥元数据、公钥及可选加密私钥备份 |
+| `POST /api/me/pgp/keys` | 上传/保存用户密钥对；服务端拒绝未加密明文私钥（`400`） |
+| `POST /api/me/pgp/keys/{id}` | 更新公钥、加密私钥备份、默认标志或吊销状态 |
+| `DELETE /api/me/pgp/keys/{id}` | 删除用户 PGP 密钥 |
+| `GET /api/me/pgp/contacts` | 列出联系人公钥簿 |
+| `POST /api/me/pgp/contacts` | 导入联系人公钥 |
+| `POST /api/me/pgp/contacts/{id}` | 更新联系人名称、信任状态或公钥内容 |
+| `DELETE /api/me/pgp/contacts/{id}` | 删除联系人公钥 |
+| `GET /api/me/pgp/lookup?emails=...` | 批量查询本人及联系人可用公钥 |
+| `GET /api/mail/messages/{id}/raw` | 下载原始 RFC 822 邮件字节（上限 `30 MB`，保留 `Content-Disposition`） |
+
+`POST /api/mail/send` accepts optional `pgpMode` (`mime_encrypted`, `mime_signed`, `inline_encrypted`, `inline_signed`), `pgpContentType`, `rawPgpBody`, and `autocrypt`. Encrypted sends clear plaintext HTML/attachments and skip plaintext FTS indexing.
+
 ## Health Endpoints / 健康检查
 
 Health endpoints do not require authentication and never include database DSNs, storage paths, or underlying errors in their responses.

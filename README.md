@@ -22,6 +22,8 @@ Community: [Telegram group](https://t.me/+EhII7MSyi3QwNDQ5)
 - **Mailbox enhancements**: contacts, signatures, inbox rules (including automatic forwarding after delivery), sender blacklist, mail statistics, archive read messages, empty Trash/Spam.
 - **Multi-domain / multi-mailbox**: domain management, DKIM key generation, DNS record display and checks, mailbox accounts, address aliases (delivery redirection, not inbox auto-forwarding), catch-all toggle.
 - **Accounts and permissions**: email/password login, Linux.do OAuth2 SSO, session management (changing the password revokes other sessions; an administrator password reset revokes every session and disables that user's API tokens), TOTP two-factor authentication (disabling it requires the current password), Cloudflare Turnstile, user self-service mailbox requests, permission groups/RBAC with per-group quotas for attachment size, send rate, and mailbox count.
+- **Zero-Knowledge OpenPGP E2EE**: browser-side Web Worker (`openpgp@6.4.0`) supporting ECC Curve25519 / RSA-4096 key generation, optional encrypted cloud sync or local IndexedDB vault, contact keybook and `Autocrypt` discovery, PGP/MIME (RFC 3156) and Inline PGP, encrypt-to-self, and in-memory Blob previews. The server rejects unencrypted private keys and skips plaintext FTS indexing; see [`docs/PGP_E2EE.md`](./docs/PGP_E2EE.md).
+- **Distributed EdgeOne Control Plane & Stealth Streaming Proxy**: unified EdgeOne Pages + Edge Functions control plane across multiple mail backends with direct CORS uploads for same-root-domain nodes and zero-CORS, zero-chunking streaming pass-through (`/api/gateway/stream-send` and streamed attachment previews/downloads) for cross-root-domain stealth nodes, plus 1 GB VPS tuning; see [`docs/DISTRIBUTED_EDGEONE.md`](./docs/DISTRIBUTED_EDGEONE.md).
 - **Admin panel**: overview checklist, user/permission group/domain/mailbox/alias/all-message management, system settings, mail templates, SMTP testing.
 - **Mail service stack**: Postfix delivery, Dovecot IMAP/POP3, Rspamd anti-spam and DKIM signing, Maildir-to-SQLite sync.
 - **Deployment friendly**: default all-in-one single container, plus a multi-container stack for debugging Postfix/Dovecot/Rspamd.
@@ -40,10 +42,12 @@ Community: [Telegram group](https://t.me/+EhII7MSyi3QwNDQ5)
 
 ```text
 .
-├── apps/api              # Go API, SQLite schema, mail sync, and business logic
+├── apps/api              # Go API, SQLite/MySQL/Postgres schema, mail sync, and business logic
+├── apps/edge-gateway     # EdgeOne Edge Functions multi-node gateway and streaming proxy
 ├── apps/web              # React/Vite Webmail and admin panel
+├── functions             # EdgeOne Pages catch-all route (functions/api/[[path]].ts)
 ├── deploy                # Docker Compose, image build, Postfix/Dovecot/Rspamd config
-└── .github/workflows     # Docker image release workflows
+└── .github/workflows     # CI and Docker image release workflows
 ```
 
 ## Requirements

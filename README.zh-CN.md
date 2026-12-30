@@ -22,6 +22,8 @@ Keaidang Mail 是一个自建邮箱 Webmail 全栈方案：前端使用 React + 
 - **邮箱增强**：联系人、签名、收件规则（包括收件后自动转发）、发件人黑名单、邮件统计、归档已读、清空回收站/垃圾邮件。
 - **多域名/多邮箱**：域名管理、DKIM 密钥生成、DNS 记录展示与检测、邮箱账号、地址别名投递（不是用户收件后的自动转发）、无人收件开关。
 - **账号与权限**：邮箱密码登录、Linux.do OAuth2 SSO、会话管理（改密码会撤销其他会话；管理员重置密码会撤销全部会话并停用该用户的 API Token）、TOTP 两步验证（关闭需验证当前密码）、Cloudflare Turnstile、用户自助申请邮箱、权限组/RBAC，并可按权限组限制附件大小、发信频率与邮箱数量。
+- **零知识 OpenPGP 端到端加密**：内置浏览器端 Web Worker（`openpgp@6.4.0`），支持 ECC Curve25519 / RSA-4096 密钥生成、加密私钥云同步或本地 IndexedDB 存储、联系人公钥簿与 `Autocrypt` 自动发现、PGP/MIME（RFC 3156）与 Inline PGP 收发、自动加密给自己与内存预览；服务端拒绝未加密私钥且不索引加密邮件明文，详见 [`docs/PGP_E2EE.md`](./docs/PGP_E2EE.md)。
+- **分布式 EdgeOne 控制面与跨域名隐蔽流式代理**：支持 EdgeOne Pages + Edge Functions 统一托管多节点邮箱后台，同根域节点直连 CORS 满速上传，跨根域隐蔽节点保持无 CORS 并通过 `/api/gateway/stream-send` 单请求流式透传大附件与预览（零分片、零源站暴露），附 1 GB 低内存 VPS 调优指南，详见 [`docs/DISTRIBUTED_EDGEONE.md`](./docs/DISTRIBUTED_EDGEONE.md)。
 - **管理员面板**：概览清单、用户/权限组/域名/邮箱/别名/全部邮件管理、系统设置、邮件模板、SMTP 测试。
 - **邮件服务栈**：Postfix 投递、Dovecot IMAP/POP3、Rspamd 反垃圾与 DKIM 签名、Maildir 到 SQLite 同步。
 - **部署友好**：默认 all-in-one 单容器，也提供多容器 stack 方便调试 Postfix/Dovecot/Rspamd。
@@ -40,10 +42,12 @@ Keaidang Mail 是一个自建邮箱 Webmail 全栈方案：前端使用 React + 
 
 ```text
 .
-├── apps/api              # Go API、SQLite schema、邮件同步与业务逻辑
+├── apps/api              # Go API、SQLite/MySQL/Postgres schema、邮件同步与业务逻辑
+├── apps/edge-gateway     # EdgeOne Edge Functions 多节点网关与流式透传代理
 ├── apps/web              # React/Vite Webmail 与管理后台
+├── functions             # EdgeOne Pages 路由入口（functions/api/[[path]].ts）
 ├── deploy                # Docker Compose、镜像构建、Postfix/Dovecot/Rspamd 配置
-└── .github/workflows     # Docker 镜像发布流水线
+└── .github/workflows     # CI 与 Docker 镜像发布流水线
 ```
 
 ## 环境要求

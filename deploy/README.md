@@ -261,6 +261,12 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/doc
 
 两种模式都保留单个 `keaidang-mail` 主容器，只额外增加一个数据库容器。数据库使用独立 Docker volume，端口默认不暴露到宿主机。首次启动必须使用空数据库，应用不会自动迁移 SQLite 数据；不要同时叠加 MySQL 和 PostgreSQL 两个 override。已有数据库 volume 的账号密码不会因修改 `.env` 自动轮换，应先在数据库内更新密码。
 
+## 分布式多节点与低内存（1 GB VPS）优化
+
+- **EdgeOne 分布式控制面、同根域直连 CORS 与跨根域隐蔽流式代理**：完整环境变量、安全收口与部署步骤见 [分布式 EdgeOne 指南](../docs/DISTRIBUTED_EDGEONE.md)。
+- **1 GB VPS 省内存实践**：关闭 Docker `userland-proxy`、为 `keaidang-api` 配置 `GOMEMLIMIT=48MiB` / `GOGC=50`、持久化挂载精简 `rspamd-override:/etc/rspamd/override.d:ro`（保留 DKIM/SPF/DMARC/ARC/RBL/SURBL；切勿在 `rspamd.conf.local.override` 中写 `worker "hs_helper"`，以免覆盖整个 `worker` 段导致 `11332` 关闭）、限制 `journald` 上限等详细步骤与回滚命令见 [低内存调优章节](../docs/DISTRIBUTED_EDGEONE.md#5-low-memory-vps-tuning-1-gb-ram-hosts)。
+- **零知识 OpenPGP 端到端加密（`v1.5.0`）**：密钥管理、API、数据库 schema `v13` 与已知边界见 [OpenPGP E2EE 文档](../docs/PGP_E2EE.md)。
+
 ## 生产注意
 
 - 建议在服务器或边缘网关配置 HTTPS。
