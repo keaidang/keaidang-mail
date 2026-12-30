@@ -24,6 +24,34 @@ function backupTypeLabel(type: string) {
   return type
 }
 
+function maildirStatusLabel(node: GatewayNode) {
+  if (!node.healthy) return "-"
+  if (node.maildirRunning) return uiText("同步中")
+  if (node.maildirSyncHealthy === false) return uiText("异常")
+  return uiText("正常")
+}
+
+type NodeMetricProps = {
+  label: string
+  value: string
+  mono?: boolean
+}
+
+function NodeMetric({ label, value, mono }: NodeMetricProps) {
+  return (
+    <div className="rounded-md border bg-muted/15 p-2.5">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div
+        className={
+          mono ? "mt-0.5 break-all font-mono text-xs font-medium" : "mt-0.5 text-xs font-medium"
+        }
+      >
+        {value}
+      </div>
+    </div>
+  )
+}
+
 export function ClusterNodesPanel({
   nodes,
   loading,
@@ -138,34 +166,16 @@ export function ClusterNodesPanel({
                 <CardContent className="flex flex-1 flex-col justify-between space-y-4">
                   <div className="space-y-3">
                     <div className="grid gap-2 text-sm sm:grid-cols-2">
-                      <div className="rounded-md border bg-muted/15 p-2.5">
-                        <div className="text-xs text-muted-foreground">{uiText("邮件主机名")}</div>
-                        <div className="mt-0.5 break-all font-mono text-xs font-medium">{host}</div>
-                      </div>
-                      <div className="rounded-md border bg-muted/15 p-2.5">
-                        <div className="text-xs text-muted-foreground">{uiText("域名 / 邮箱")}</div>
-                        <div className="mt-0.5 text-xs font-medium">
-                          {node.domainCount ?? 0} / {node.mailboxCount ?? 0}
-                        </div>
-                      </div>
-                      <div className="rounded-md border bg-muted/15 p-2.5">
-                        <div className="text-xs text-muted-foreground">
-                          {uiText("Maildir 同步")}
-                        </div>
-                        <div className="mt-0.5 text-xs font-medium">
-                          {!node.healthy
-                            ? "-"
-                            : node.maildirRunning
-                              ? uiText("同步中")
-                              : node.maildirSyncHealthy === false
-                                ? uiText("异常")
-                                : uiText("正常")}
-                        </div>
-                      </div>
-                      <div className="rounded-md border bg-muted/15 p-2.5">
-                        <div className="text-xs text-muted-foreground">{uiText("备份地点")}</div>
-                        <div className="mt-0.5 text-xs font-medium">{bkpSummary}</div>
-                      </div>
+                      <NodeMetric label={uiText("邮件主机名")} value={host} mono />
+                      <NodeMetric
+                        label={uiText("域名 / 邮箱")}
+                        value={`${node.domainCount ?? 0} / ${node.mailboxCount ?? 0}`}
+                      />
+                      <NodeMetric
+                        label={uiText("Maildir 同步")}
+                        value={maildirStatusLabel(node)}
+                      />
+                      <NodeMetric label={uiText("备份地点")} value={bkpSummary} />
                     </div>
 
                     {node.domains && node.domains.length > 0 && (
