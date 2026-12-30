@@ -128,7 +128,6 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
     mailboxAddress: string
   } | null>(null)
   const [importKeyOpen, setImportKeyOpen] = React.useState(false)
-  const [importContactOpen, setImportContactOpen] = React.useState(false)
   const [searchContactOpen, setSearchContactOpen] = React.useState(false)
   const [contactFilter, setContactFilter] = React.useState("")
   const [reencryptTarget, setReencryptTarget] = React.useState<PGPUserKey | null>(null)
@@ -732,26 +731,15 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
             <CheckCircle2 className="h-5 w-5" />
             {uiText("联系人公钥簿")}
           </CardTitle>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setSearchContactOpen(true)}
-            >
-              <Search className="h-4 w-4" />
-              {uiText("在线搜索公钥")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setImportContactOpen(true)}
-            >
-              <Plus className="h-4 w-4" />
-              {uiText("导入联系人公钥")}
-            </Button>
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setSearchContactOpen(true)}
+          >
+            <Plus className="h-4 w-4" />
+            {uiText("添加公钥")}
+          </Button>
         </CardHeader>
         <CardContent className="space-y-3">
           {contactItems.length > 0 && (
@@ -961,15 +949,6 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
           setImportKeyOpen(false)
           void refreshLocalKeys()
           qc.invalidateQueries({ queryKey: ["pgp-user-keys"] })
-        }}
-      />
-
-      <ImportContactKeyDialog
-        open={importContactOpen}
-        onOpenChange={setImportContactOpen}
-        onImported={() => {
-          setImportContactOpen(false)
-          qc.invalidateQueries({ queryKey: ["pgp-contact-keys"] })
         }}
       />
 
@@ -1436,141 +1415,6 @@ function ImportUserKeyDialog({
             </Button>
             <Button type="submit" disabled={pending}>
               {uiText("导入")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function ImportContactKeyDialog({
-  open,
-  onOpenChange,
-  onImported,
-}: {
-  open: boolean
-  onOpenChange: (v: boolean) => void
-  onImported: () => void
-}) {
-  useUiLanguage()
-  const { toast } = useToast()
-  const [email, setEmail] = React.useState("")
-  const [displayName, setDisplayName] = React.useState("")
-  const [armored, setArmored] = React.useState("")
-  const [mismatch, setMismatch] = React.useState<{
-    existingFp: string
-    newFp: string
-  } | null>(null)
-  const [confirmReplace, setConfirmReplace] = React.useState(false)
-  const [pending, setPending] = React.useState(false)
-
-  React.useEffect(() => {
-    if (open) {
-      setEmail("")
-      setDisplayName("")
-      setArmored("")
-      setMismatch(null)
-      setConfirmReplace(false)
-    }
-  }, [open])
-
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!armored.trim()) return
-    setPending(true)
-    try {
-      const meta = await inspectPGPKey(armored.trim())
-      if (meta.isPrivate) {
-        toast({ title: uiText("联系人公钥簿仅接受公钥，请勿粘贴私钥") })
-        return
-      }
-      const targetEmail = (email.trim() || meta.emails[0] || "").toLowerCase()
-      if (!targetEmail) {
-        toast({ title: uiText("请填写联系人邮箱") })
-        return
-      }
-      await api.createPGPContactKey({
-        email: targetEmail,
-        displayName: displayName.trim() || meta.name,
-        fingerprint: meta.fingerprint,
-        keyId: meta.keyId,
-        algorithm: meta.algorithm,
-        publicKeyArmored: armored.trim(),
-        source: "manual",
-        expiresAt: meta.expiresAt || undefined,
-        confirmDifferent: confirmReplace,
-      })
-      toast({ title: uiText("联系人公钥已导入") })
-      onImported()
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && err.message.includes("different")) {
-        const meta = await inspectPGPKey(armored.trim()).catch(() => null)
-        setMismatch({ existingFp: "existing", newFp: meta?.fingerprint || "" })
-        toast({ title: uiText("检测到该邮箱已存在不同指纹的公钥，请勾选确认后再添加") })
-        return
-      }
-      toast({ title: uiText("导入失败"), description: errorMessage(err) })
-    } finally {
-      setPending(false)
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <form className="space-y-4" onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>{uiText("导入联系人公钥")}</DialogTitle>
-          </DialogHeader>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label>{uiText("联系人邮箱")}</Label>
-              <Input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="alice@example.com"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label>{uiText("备注名")}</Label>
-              <Input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Alice"
-              />
-            </div>
-          </div>
-          <div className="space-y-2">
-            <Label>{uiText("联系人公钥 (.asc)")}</Label>
-            <Textarea
-              rows={7}
-              className="font-mono text-xs"
-              value={armored}
-              onChange={(e) => setArmored(e.target.value)}
-              placeholder={"-----BEGIN PGP PUBLIC KEY BLOCK-----"}
-              required
-            />
-          </div>
-          {mismatch && (
-            <div className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/5 p-3 text-xs">
-              <Checkbox
-                id="confirm-pgp-diff"
-                checked={confirmReplace}
-                onCheckedChange={(v) => setConfirmReplace(v === true)}
-              />
-              <Label htmlFor="confirm-pgp-diff" className="cursor-pointer font-normal">
-                {uiText("警告：该联系人已存在其他指纹的公钥，我已核实并确认添加新指纹。")}
-              </Label>
-            </div>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              {uiText("取消")}
-            </Button>
-            <Button type="submit" disabled={pending}>
-              {uiText("导入公钥")}
             </Button>
           </DialogFooter>
         </form>

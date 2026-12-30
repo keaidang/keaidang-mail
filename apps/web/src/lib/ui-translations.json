@@ -6574,5 +6574,65 @@
   "验证邮件已请求发送，请查收收件箱并点击确认链接。": {
     "zh-TW": "已請求寄送驗證信，請查收收件匣並點擊確認連結。",
     "en": "Verification email requested; check your inbox and click the confirmation link."
+  },
+  "添加公钥": {
+    "zh-TW": "新增公鑰",
+    "en": "Add key"
+  },
+  "添加联系人公钥": {
+    "zh-TW": "新增聯絡人公鑰",
+    "en": "Add contact public key"
+  },
+  "在线搜索": {
+    "zh-TW": "線上搜尋",
+    "en": "Search online"
+  },
+  "上传文件 / 粘贴公钥": {
+    "zh-TW": "上傳檔案 / 貼上公鑰",
+    "en": "Upload file / Paste key"
+  },
+  "未在公开公钥目录找到匹配公钥": {
+    "zh-TW": "未在公開公鑰目錄找到相符公鑰",
+    "en": "No matching public key found in public directories"
+  },
+  "对方可能尚未发布到 WKD 或 keys.openpgp.org，可切换「上传文件 / 粘贴公钥」手动导入。": {
+    "zh-TW": "對方可能尚未發佈至 WKD 或 keys.openpgp.org，可切換「上傳檔案 / 貼上公鑰」手動匯入。",
+    "en": "The recipient may not have published to WKD or keys.openpgp.org yet. Switch to Upload file / Paste key to import manually."
+  },
+  "去上传 / 粘贴公钥": {
+    "zh-TW": "前往上傳 / 貼上公鑰",
+    "en": "Upload or paste key"
+  },
+  "选择公钥文件": {
+    "zh-TW": "選擇公鑰檔案",
+    "en": "Select public key file"
+  },
+  "上传公钥文件": {
+    "zh-TW": "上傳公鑰檔案",
+    "en": "Upload key file"
+  },
+  "粘贴剪贴板": {
+    "zh-TW": "貼上剪貼簿",
+    "en": "Paste clipboard"
+  },
+  "公钥文件过大（上限 256 KB）": {
+    "zh-TW": "公鑰檔案過大（上限 256 KB）",
+    "en": "Public key file is too large (max 256 KB)"
+  },
+  "联系人公钥簿仅接受公钥，请勿上传私钥": {
+    "zh-TW": "聯絡人公鑰簿僅接受公鑰，請勿上傳私鑰",
+    "en": "Contact keybook accepts public keys only; do not upload a private key"
+  },
+  "已读取公钥文件：{0}": {
+    "zh-TW": "已讀取公鑰檔案：{0}",
+    "en": "Loaded public key file: {0}"
+  },
+  "未能从文件中解析出有效公钥": {
+    "zh-TW": "無法從檔案解析有效公鑰",
+    "en": "Could not parse a valid public key from file"
+  },
+  "无法读取剪贴板，请手动粘贴": {
+    "zh-TW": "無法讀取剪貼簿，請手動貼上",
+    "en": "Unable to read clipboard; please paste manually"
   }
 }

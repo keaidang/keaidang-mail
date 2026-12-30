@@ -85,7 +85,7 @@ import type {
 } from "./pgp/types"
 import { lockAllPGPKeys } from "./pgp/client"
 export * from "./api-types"
-export type { PGPContactKey, PGPLookupEntry, PGPUserKey }
+export type { PGPContactKey, PGPLookupEntry, PGPPublishApiResponse, PGPUserKey }
 
 const REQUEST_TIMEOUT_MS = 15_000
 const MAIL_DELIVERY_TIMEOUT_MS = 60_000
