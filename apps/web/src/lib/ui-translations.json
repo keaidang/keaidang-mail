@@ -6318,5 +6318,45 @@
   "切换深色模式": {
     "zh-TW": "切換深色模式",
     "en": "Switch to dark mode"
+  },
+  "设为默认邮箱": {
+    "zh-TW": "設為預設信箱",
+    "en": "Pin as default mailbox"
+  },
+  "取消默认置顶": {
+    "zh-TW": "取消預設釘選",
+    "en": "Unpin default mailbox"
+  },
+  "已将全部邮箱设为默认": {
+    "zh-TW": "已將全部信箱設為預設",
+    "en": "All mailboxes pinned as default"
+  },
+  "已将 {0} 设为默认邮箱": {
+    "zh-TW": "已將 {0} 設為預設信箱",
+    "en": "Pinned {0} as default mailbox"
+  },
+  "已取消默认置顶，下次将默认打开全部邮箱": {
+    "zh-TW": "已取消預設釘選，下次將預設開啟全部信箱",
+    "en": "Default unpinned; All mailboxes will open by default"
+  },
+  "发件邮箱": {
+    "zh-TW": "寄件信箱",
+    "en": "Sender mailbox"
+  },
+  "全部发件邮箱": {
+    "zh-TW": "全部寄件信箱",
+    "en": "All sender mailboxes"
+  },
+  "发自 {0}": {
+    "zh-TW": "寄自 {0}",
+    "en": "From {0}"
+  },
+  "信封 {0}": {
+    "zh-TW": "信封 {0}",
+    "en": "Envelope {0}"
+  },
+  "未知发件人": {
+    "zh-TW": "未知寄件者",
+    "en": "Unknown sender"
   }
 }

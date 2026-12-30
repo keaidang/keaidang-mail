@@ -64,6 +64,7 @@ import {
   IndentDecrease,
   IndentIncrease,
   Italic,
+  Layers,
   Link,
   List,
   ListOrdered,
@@ -76,6 +77,7 @@ import {
   Paperclip,
   Pencil,
   PencilLine,
+  Pin,
   Plus,
   Quote,
   Redo2,
@@ -332,6 +334,33 @@ type MailMenuItem =
 // Radix measures its content with a display: table wrapper. A long mail field can
 // make that wrapper wider than the viewport; only the mail lists need a vertical-only layout.
 const mailListScrollClassName = "min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block"
+const DEFAULT_MAILBOX_KEY = "keaidang:default-mailbox"
+
+function readDefaultMailboxId(): string {
+  try {
+    return localStorage.getItem(DEFAULT_MAILBOX_KEY) || ""
+  } catch {
+    return ""
+  }
+}
+
+function writeDefaultMailboxId(id: string | null) {
+  try {
+    if (id) localStorage.setItem(DEFAULT_MAILBOX_KEY, id)
+    else localStorage.removeItem(DEFAULT_MAILBOX_KEY)
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function sendQueueSenderAddress(item: SendQueueItem, mailboxAddressById: Map<string, string>) {
+  return (
+    extractAddress(item.headerFrom) ||
+    extractAddress(item.mailFrom) ||
+    mailboxAddressById.get(item.mailboxId) ||
+    ""
+  )
+}
 
 const filterLabels: Record<MailFilter, string> = {
   all: "全部邮件",
@@ -360,9 +389,8 @@ export function MailPage() {
   const [composeDraft, setComposeDraft] = React.useState<ComposeDraft | undefined>()
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const [mailFilter, setMailFilter] = React.useState<MailFilter>("all")
-  const [selectedMailboxId, setSelectedMailboxId] = React.useState(
-    () => localStorage.getItem("keaidang:selected-mailbox") || ""
-  )
+  const [selectedMailboxId, setSelectedMailboxId] = React.useState(() => readDefaultMailboxId())
+  const [pinnedMailboxId, setPinnedMailboxId] = React.useState(() => readDefaultMailboxId())
   const [selectedExternalAccountId, setSelectedExternalAccountId] = React.useState("")
   const [expandedExternalAccountIds, setExpandedExternalAccountIds] = React.useState<string[]>([])
   const [externalFolder, setExternalFolder] = React.useState("INBOX")
@@ -377,6 +405,7 @@ export function MailPage() {
   const [pendingConfirm, setPendingConfirm] = React.useState<PendingConfirm | null>(null)
   const [cancelingScheduledId, setCancelingScheduledId] = React.useState("")
   const [sendQueueStatus, setSendQueueStatus] = React.useState<SendQueueStatus | "all">("all")
+  const [sendQueueSender, setSendQueueSender] = React.useState("")
   const [sendQueueMessageId, setSendQueueMessageId] = React.useState("")
   const [sendQueueRecipient, setSendQueueRecipient] = React.useState("")
   const [sendQueueFrom, setSendQueueFrom] = React.useState("")
@@ -432,16 +461,56 @@ export function MailPage() {
     enabled: !!selectedExternalAccountId && canReadMail && externalImapEnabled,
   })
   const externalMessagesStoredLocally = selectedExternalAccount?.storageMode === "local"
+  const realMailboxes = React.useMemo(
+    () => (mailboxList.data?.items || []).filter((item) => item.id !== "all"),
+    [mailboxList.data?.items]
+  )
+  const canUseAllMailboxes = React.useMemo(
+    () =>
+      realMailboxes.length >= 2 ||
+      (mailboxList.data?.items || []).some((item) => item.id === "all"),
+    [mailboxList.data?.items, realMailboxes.length]
+  )
+  const allMailboxEntry = React.useMemo<Mailbox | undefined>(() => {
+    if (!canUseAllMailboxes) return undefined
+    const existing = (mailboxList.data?.items || []).find((item) => item.id === "all")
+    if (existing) {
+      return { ...existing, address: "", displayName: "全部邮箱" }
+    }
+    return {
+      id: "all",
+      userId: user?.id || "",
+      userEmail: user?.email || "",
+      domainId: "cluster",
+      localPart: "all",
+      address: "",
+      displayName: "全部邮箱",
+      quotaMb: 0,
+      status: "active",
+      createdAt: new Date(0).toISOString(),
+      access: "owner",
+    }
+  }, [canUseAllMailboxes, mailboxList.data?.items, user?.email, user?.id])
+  const mailboxAddressById = React.useMemo(
+    () => new Map(realMailboxes.map((item) => [item.id, item.address])),
+    [realMailboxes]
+  )
   const selectedMailbox = React.useMemo(() => {
-    const items = mailboxList.data?.items || []
-    return items.find((item) => item.id === selectedMailboxId) || items[0]
-  }, [mailboxList.data?.items, selectedMailboxId])
-  const ownedRealMailboxes = React.useMemo(() => {
-    const items = mailboxList.data?.items || []
-    return items.filter((item) => item.id !== "all" && item.access !== "read")
-  }, [mailboxList.data?.items])
+    if (selectedMailboxId === "all" && allMailboxEntry) return allMailboxEntry
+    return (
+      realMailboxes.find((item) => item.id === selectedMailboxId) ||
+      (canUseAllMailboxes ? allMailboxEntry : realMailboxes[0])
+    )
+  }, [allMailboxEntry, canUseAllMailboxes, realMailboxes, selectedMailboxId])
+  const ownedRealMailboxes = React.useMemo(
+    () => realMailboxes.filter((item) => item.access !== "read"),
+    [realMailboxes]
+  )
   const activeMailboxId = selectedMailbox?.id || ""
-  const selectedMailboxOwned = selectedMailbox?.access !== "read"
+  const isAllMailboxes = activeMailboxId === "all"
+  const selectedMailboxOwned = isAllMailboxes
+    ? ownedRealMailboxes.length > 0
+    : selectedMailbox?.access !== "read"
   const canDownloadAttachments =
     hasAttachmentPermission &&
     (selectedMailboxOwned || selectedMailbox?.shareAllowsAttachments !== false)
@@ -449,10 +518,12 @@ export function MailPage() {
   const canManageSelectedDrafts = canManageDrafts && selectedMailboxOwned
   const canScheduleSelectedMailbox = canScheduleMail && selectedMailboxOwned
   const canOrganizeSelectedMailbox = canOrganizeMail && selectedMailboxOwned
+  const canManageFoldersInView = canOrganizeSelectedMailbox && !isAllMailboxes
   const canManageSelectedLabels = canManageLabels && selectedMailboxOwned
+  const canManageLabelsInView = canManageSelectedLabels && !isAllMailboxes
   const restrictedSharedMailbox =
-    selectedMailbox?.access === "read" && selectedMailbox.shareScope === "custom"
-  const hasMailboxes = (mailboxList.data?.items.length || 0) > 0
+    !isAllMailboxes && selectedMailbox?.access === "read" && selectedMailbox.shareScope === "custom"
+  const hasMailboxes = realMailboxes.length > 0 || canUseAllMailboxes
   const folders = useQuery({
     queryKey: ["folders", activeMailboxId],
     queryFn: () => api.folders(activeMailboxId),
@@ -1038,24 +1109,33 @@ export function MailPage() {
 
   React.useEffect(() => {
     if (!mailboxList.isSuccess) return
-    const items = mailboxList.data?.items || []
-    if (items.length === 0) {
+    if (realMailboxes.length === 0 && !canUseAllMailboxes) {
       if (selectedMailboxId) {
         setSelectedMailboxId("")
         setSelectedId(null)
       }
-      localStorage.removeItem("keaidang:selected-mailbox")
+      if (pinnedMailboxId) {
+        setPinnedMailboxId("")
+        writeDefaultMailboxId(null)
+      }
       return
     }
-    if (!selectedMailboxId || !items.some((item) => item.id === selectedMailboxId)) {
-      setSelectedMailboxId(items[0].id)
+    const isValidId = (id: string) =>
+      (id === "all" && canUseAllMailboxes) || realMailboxes.some((item) => item.id === id)
+    if (pinnedMailboxId && !isValidId(pinnedMailboxId)) {
+      setPinnedMailboxId("")
+      writeDefaultMailboxId(null)
     }
-  }, [mailboxList.isSuccess, mailboxList.data?.items, selectedMailboxId])
-
-  React.useEffect(() => {
-    if (selectedMailboxId) localStorage.setItem("keaidang:selected-mailbox", selectedMailboxId)
-    else localStorage.removeItem("keaidang:selected-mailbox")
-  }, [selectedMailboxId])
+    if (!selectedMailboxId || !isValidId(selectedMailboxId)) {
+      const nextId =
+        pinnedMailboxId && isValidId(pinnedMailboxId)
+          ? pinnedMailboxId
+          : canUseAllMailboxes
+            ? "all"
+            : realMailboxes[0]?.id || ""
+      if (nextId !== selectedMailboxId) setSelectedMailboxId(nextId)
+    }
+  }, [mailboxList.isSuccess, realMailboxes, canUseAllMailboxes, selectedMailboxId, pinnedMailboxId])
 
   React.useEffect(() => {
     setSelectedId(null)
@@ -1375,11 +1455,35 @@ export function MailPage() {
           .includes(scheduledQuery)
       )
     : scheduledItems
-  const sendQueueItems = sendQueue.data?.items || []
+  const sendQueueItems = React.useMemo(() => sendQueue.data?.items || [], [sendQueue.data?.items])
+  const sendQueueSenderOptions = React.useMemo(() => {
+    const set = new Set<string>()
+    for (const mbx of ownedRealMailboxes) {
+      if (mbx.address) set.add(mbx.address)
+    }
+    for (const item of sendQueueItems) {
+      const sender = sendQueueSenderAddress(item, mailboxAddressById)
+      if (sender) set.add(sender)
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b))
+  }, [ownedRealMailboxes, sendQueueItems, mailboxAddressById])
   const sendQueueCount = sendQueueItems.filter(
     (item) => item.status === "failed" || item.status === "queued" || item.status === "sending"
   ).length
-  const visibleSendQueueItems = sendQueueItems
+  const visibleSendQueueItems = React.useMemo(() => {
+    const needle = sendQueueSender.trim().toLowerCase()
+    if (!needle) return sendQueueItems
+    return sendQueueItems.filter((item) => {
+      const sender = sendQueueSenderAddress(item, mailboxAddressById).toLowerCase()
+      const envFrom = extractAddress(item.mailFrom).toLowerCase()
+      return sender === needle || envFrom === needle
+    })
+  }, [mailboxAddressById, sendQueueItems, sendQueueSender])
+  const selectedSendQueueAuditItem = React.useMemo(
+    () =>
+      sendQueueAuditId ? sendQueueItems.find((item) => item.id === sendQueueAuditId) : undefined,
+    [sendQueueAuditId, sendQueueItems]
+  )
   const includeStarredView =
     selectedMailboxOwned ||
     selectedMailbox?.shareScope === "all" ||
@@ -1598,6 +1702,22 @@ export function MailPage() {
     setMailFilter("all")
     setMobileSidebarOpen(false)
   }
+  function togglePinMailbox(mailboxId: string, label?: string) {
+    if (pinnedMailboxId === mailboxId) {
+      setPinnedMailboxId("")
+      writeDefaultMailboxId(null)
+      toast({ title: uiText("已取消默认置顶，下次将默认打开全部邮箱") })
+      return
+    }
+    setPinnedMailboxId(mailboxId)
+    writeDefaultMailboxId(mailboxId)
+    toast({
+      title:
+        mailboxId === "all"
+          ? uiText("已将全部邮箱设为默认")
+          : uiMessage("已将 {0} 设为默认邮箱", [label || mailboxId]),
+    })
+  }
   function openFolder(nextFolder: string) {
     setSelectedExternalAccountId("")
     setFolder(nextFolder)
@@ -1673,7 +1793,7 @@ export function MailPage() {
     }
   }
   function reorderCustomFolder(draggedId: string, target: FolderDropTarget) {
-    if (!canOrganizeSelectedMailbox || reorderFolders.isPending) return
+    if (!canManageFoldersInView || reorderFolders.isPending) return
     const foldersByID = new Map((folders.data?.items || []).map((item) => [item.id, item]))
     const dragged = foldersByID.get(draggedId)
     if (!dragged || !isCustomMailFolder(dragged)) return
@@ -1735,7 +1855,7 @@ export function MailPage() {
     })
   }
   function handleFolderDragStart(event: React.DragEvent, item: MailMenuItem) {
-    if (item.type !== "folder" || !item.custom || sidebarCollapsed || !canOrganizeSelectedMailbox)
+    if (item.type !== "folder" || !item.custom || sidebarCollapsed || !canManageFoldersInView)
       return
     event.dataTransfer.effectAllowed = "move"
     event.dataTransfer.setData("text/plain", item.folderId)
@@ -1875,7 +1995,7 @@ export function MailPage() {
     }
   }
   async function copyCurrentMailbox() {
-    if (!selectedMailbox?.address) return
+    if (isAllMailboxes || !selectedMailbox?.address) return
     await navigator.clipboard.writeText(selectedMailbox.address)
     toast({ title: "邮箱地址已复制" })
   }
@@ -1897,11 +2017,15 @@ export function MailPage() {
         <div className={cn("mt-2 flex gap-2", sidebarCollapsed && "justify-center")}>
           <MailboxSwitcher
             collapsed={sidebarCollapsed}
-            mailboxes={mailboxList.data?.items || []}
+            realMailboxes={realMailboxes}
+            showAllOption={canUseAllMailboxes}
+            selectedMailboxId={activeMailboxId}
             selectedMailbox={selectedMailbox}
+            pinnedMailboxId={pinnedMailboxId}
             onSelect={switchMailbox}
+            onTogglePin={togglePinMailbox}
           />
-          {!sidebarCollapsed && (
+          {!sidebarCollapsed && !isAllMailboxes && (
             <Button
               type="button"
               variant="outline"
@@ -1931,7 +2055,7 @@ export function MailPage() {
           {!sidebarCollapsed && (
             <div className="flex items-center justify-between px-2 py-1.5">
               <SidebarGroupLabel className="m-0 p-0">{uiText("邮件夹")}</SidebarGroupLabel>
-              {canOrganizeSelectedMailbox && (
+              {canManageFoldersInView && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -1953,7 +2077,7 @@ export function MailPage() {
                   draggable={
                     item.type === "folder" &&
                     item.custom &&
-                    canOrganizeSelectedMailbox &&
+                    canManageFoldersInView &&
                     !sidebarCollapsed
                   }
                   onDragStart={(event) => handleFolderDragStart(event, item)}
@@ -1979,7 +2103,7 @@ export function MailPage() {
                       sidebarCollapsed && "justify-center px-0",
                       item.type === "folder" &&
                         item.custom &&
-                        canOrganizeSelectedMailbox &&
+                        canManageFoldersInView &&
                         !sidebarCollapsed &&
                         "cursor-grab active:cursor-grabbing",
                       item.type === "folder" &&
@@ -2010,7 +2134,7 @@ export function MailPage() {
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}
-              {!sidebarCollapsed && canOrganizeSelectedMailbox && (
+              {!sidebarCollapsed && canManageFoldersInView && (
                 <div
                   className={cn(
                     "mx-2 h-4 rounded-sm border border-dashed border-transparent",
@@ -2112,7 +2236,7 @@ export function MailPage() {
             {!sidebarCollapsed && (
               <div className="flex items-center justify-between px-2 py-1.5">
                 <SidebarGroupLabel className="m-0 p-0">{uiText("标签")}</SidebarGroupLabel>
-                {canManageSelectedLabels && (
+                {canManageLabelsInView && (
                   <div className="flex items-center gap-0.5">
                     <Button
                       type="button"
@@ -2180,7 +2304,7 @@ export function MailPage() {
                               {uiText("{0}", [label.messageCount])}
                             </span>
                           )}
-                          {!sidebarCollapsed && labelEditMode && canManageSelectedLabels && (
+                          {!sidebarCollapsed && labelEditMode && canManageLabelsInView && (
                             <button
                               type="button"
                               className="ml-auto flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
@@ -2206,7 +2330,7 @@ export function MailPage() {
                       {uiText("暂无标签")}
                     </div>
                   )}
-                {canManageSelectedLabels && labelEditMode && newLabelEditing && (
+                {canManageLabelsInView && labelEditMode && newLabelEditing && (
                   <SidebarMenuItem>
                     <NewLabelButton
                       collapsed={sidebarCollapsed}
@@ -2278,6 +2402,8 @@ export function MailPage() {
       loading={scheduledSends.isLoading}
       query={query}
       cancelingId={cancelingScheduledId}
+      showMailboxBadge={isAllMailboxes}
+      mailboxAddressById={mailboxAddressById}
       onCancel={(item) => cancelScheduledSend.mutate(item)}
     />
   ) : mailView === "scheduled" ? (
@@ -2294,12 +2420,16 @@ export function MailPage() {
       total={sendQueueItems.length}
       loading={sendQueue.isLoading}
       status={sendQueueStatus}
+      senderFilter={sendQueueSender}
+      senderOptions={sendQueueSenderOptions}
+      mailboxAddressById={mailboxAddressById}
       messageId={sendQueueMessageId}
       recipient={sendQueueRecipient}
       from={sendQueueFrom}
       to={sendQueueTo}
       pendingId={sendQueuePendingId}
       onStatusChange={setSendQueueStatus}
+      onSenderFilterChange={setSendQueueSender}
       onMessageIdChange={setSendQueueMessageId}
       onRecipientChange={setSendQueueRecipient}
       onFromChange={setSendQueueFrom}
@@ -2307,6 +2437,7 @@ export function MailPage() {
       onClearFilters={() => {
         setSendQueueMessageId("")
         setSendQueueRecipient("")
+        setSendQueueSender("")
         setSendQueueFrom("")
         setSendQueueTo("")
         setSendQueueStatus("all")
@@ -2394,6 +2525,8 @@ export function MailPage() {
       bulkPending={bulkPending}
       onBulkAction={runBulkAction}
       onContextMenu={openMessageContextMenu}
+      showMailboxBadge={isAllMailboxes && mailView !== "external"}
+      mailboxAddressById={mailboxAddressById}
       canSend={canSendSelectedMailbox}
       canOrganize={
         canOrganizeSelectedMailbox && (mailView !== "external" || externalMessagesStoredLocally)
@@ -2457,6 +2590,13 @@ export function MailPage() {
                 active={selectedId === m.id}
                 checked={compactSelectedIds.includes(m.id)}
                 scheduled={scheduledDraftIds.has(m.id)}
+                mailboxBadge={
+                  isAllMailboxes && mailView !== "external"
+                    ? m.mailboxAddress ||
+                      (m.mailboxId ? mailboxAddressById.get(m.mailboxId) : "") ||
+                      extractAddress(m.recipientAddress)
+                    : undefined
+                }
                 onCheckedChange={(checked) => toggleCompactSelect(m.id, checked)}
                 onClick={() => openMessage(m.id)}
                 onContextMenu={(event) => openMessageContextMenu(event, m)}
@@ -2830,6 +2970,8 @@ export function MailPage() {
         open={!!sendQueueAuditId}
         loading={sendQueueAudit.isLoading}
         events={sendQueueAudit.data?.items || []}
+        item={selectedSendQueueAuditItem}
+        mailboxAddressById={mailboxAddressById}
         onOpenChange={(open) => {
           if (!open) setSendQueueAuditId("")
         }}
@@ -2856,7 +2998,7 @@ export function MailPage() {
       />
       <SidebarContextMenu
         state={sidebarContextMenu}
-        canOrganize={canOrganizeSelectedMailbox}
+        canOrganize={canManageFoldersInView}
         pending={reorderFolders.isPending}
         onClose={closeSidebarContextMenu}
         onOpen={(item) => {
@@ -3158,6 +3300,8 @@ function ScheduledSendView({
   loading,
   query,
   cancelingId,
+  showMailboxBadge,
+  mailboxAddressById,
   onCancel,
 }: {
   compact: boolean
@@ -3166,6 +3310,8 @@ function ScheduledSendView({
   loading: boolean
   query: string
   cancelingId: string
+  showMailboxBadge?: boolean
+  mailboxAddressById: Map<string, string>
   onCancel: (item: ScheduledSend) => void
 }) {
   useUiLanguage()
@@ -3201,6 +3347,7 @@ function ScheduledSendView({
               item={item}
               compact={compact}
               pending={cancelingId === item.id}
+              mailboxAddress={showMailboxBadge ? mailboxAddressById.get(item.mailboxId) : undefined}
               onCancel={() => onCancel(item)}
             />
           ))}
@@ -3229,11 +3376,13 @@ function ScheduledSendRow({
   item,
   compact,
   pending,
+  mailboxAddress,
   onCancel,
 }: {
   item: ScheduledSend
   compact: boolean
   pending: boolean
+  mailboxAddress?: string
   onCancel: () => void
 }) {
   useUiLanguage()
@@ -3251,11 +3400,20 @@ function ScheduledSendRow({
         )}
       >
         <div className="min-w-0">
-          <div className="mb-1 flex min-w-0 items-center gap-2">
+          <div className="mb-1 flex min-w-0 flex-wrap items-center gap-2">
             <span className="truncate text-sm font-semibold">
               {item.subject || uiText("(无主题)")}
             </span>
             <ScheduledStatusBadge status={item.status} />
+            {mailboxAddress && (
+              <Badge
+                variant="outline"
+                className="h-5 max-w-[180px] truncate rounded-md px-1.5 text-[11px] font-normal text-muted-foreground"
+                title={mailboxAddress}
+              >
+                {mailboxAddress}
+              </Badge>
+            )}
           </div>
           <div className="truncate text-xs text-muted-foreground">
             {uiText("发给 {0}", [recipients])}
@@ -3333,12 +3491,16 @@ function SendQueueView({
   total,
   loading,
   status,
+  senderFilter,
+  senderOptions,
+  mailboxAddressById,
   messageId,
   recipient,
   from,
   to,
   pendingId,
   onStatusChange,
+  onSenderFilterChange,
   onMessageIdChange,
   onRecipientChange,
   onFromChange,
@@ -3355,12 +3517,16 @@ function SendQueueView({
   total: number
   loading: boolean
   status: SendQueueStatus | "all"
+  senderFilter: string
+  senderOptions: string[]
+  mailboxAddressById: Map<string, string>
   messageId: string
   recipient: string
   from: string
   to: string
   pendingId: string
   onStatusChange: (status: SendQueueStatus | "all") => void
+  onSenderFilterChange: (value: string) => void
   onMessageIdChange: (value: string) => void
   onRecipientChange: (value: string) => void
   onFromChange: (value: string) => void
@@ -3374,9 +3540,11 @@ function SendQueueView({
   useUiLanguage()
 
   const [filtersOpen, setFiltersOpen] = React.useState(false)
-  const hasFilters = status !== "all" || messageId.trim() || recipient.trim() || from || to
+  const hasFilters =
+    status !== "all" || senderFilter.trim() || messageId.trim() || recipient.trim() || from || to
   const activeFilterCount = [
     status !== "all",
+    !!senderFilter.trim(),
     !!messageId.trim(),
     !!recipient.trim(),
     !!from,
@@ -3438,9 +3606,25 @@ function SendQueueView({
               "mt-3 grid gap-2",
               mobile
                 ? "grid-cols-1"
-                : "grid-cols-2 xl:grid-cols-[minmax(220px,1.15fr)_minmax(190px,1fr)_minmax(420px,1.5fr)_auto]"
+                : "grid-cols-2 xl:grid-cols-[minmax(170px,0.9fr)_minmax(200px,1fr)_minmax(175px,0.9fr)_minmax(390px,1.4fr)_auto]"
             )}
           >
+            <Select
+              value={senderFilter || "all"}
+              onValueChange={(value) => onSenderFilterChange(value === "all" ? "" : value)}
+            >
+              <SelectTrigger className="h-9 bg-background" aria-label={uiText("发件邮箱")}>
+                <SelectValue placeholder={uiText("全部发件邮箱")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{uiText("全部发件邮箱")}</SelectItem>
+                {senderOptions.map((addr) => (
+                  <SelectItem key={addr} value={addr}>
+                    {addr}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <div className="relative min-w-0">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
@@ -3524,9 +3708,10 @@ function SendQueueView({
           </div>
         )}
         {!loading && !mobile && items.length > 0 && (
-          <div className="sticky top-0 z-10 hidden grid-cols-[120px_minmax(260px,1.5fr)_minmax(180px,0.75fr)_190px_104px] items-center gap-4 border-b bg-background/95 px-5 py-2 text-[11px] font-medium text-muted-foreground backdrop-blur xl:grid">
+          <div className="sticky top-0 z-10 hidden grid-cols-[112px_minmax(220px,1.4fr)_minmax(170px,0.9fr)_minmax(145px,0.7fr)_165px_96px] items-center gap-4 border-b bg-background/95 px-5 py-2 text-[11px] font-medium text-muted-foreground backdrop-blur xl:grid">
             <div>{uiText("状态")}</div>
             <div>{uiText("邮件")}</div>
+            <div>{uiText("发件邮箱")}</div>
             <div>{uiText("投递信息")}</div>
             <div>{uiText("更新时间")}</div>
             <div className="text-right">{uiText("操作")}</div>
@@ -3539,6 +3724,7 @@ function SendQueueView({
               item={item}
               mobile={mobile}
               dense={dense}
+              mailboxAddressById={mailboxAddressById}
               pending={pendingId === item.id}
               onRetry={() => onRetry(item)}
               onCancel={() => onCancel(item)}
@@ -3555,6 +3741,7 @@ function SendQueueRow({
   item,
   mobile,
   dense,
+  mailboxAddressById,
   pending,
   onRetry,
   onCancel,
@@ -3564,6 +3751,7 @@ function SendQueueRow({
   item: SendQueueItem
   mobile: boolean
   dense: boolean
+  mailboxAddressById: Map<string, string>
   pending: boolean
   onRetry: () => void
   onCancel: () => void
@@ -3572,6 +3760,10 @@ function SendQueueRow({
 }) {
   useUiLanguage()
 
+  const sender = sendQueueSenderAddress(item, mailboxAddressById)
+  const envelopeFrom = extractAddress(item.mailFrom)
+  const showEnvelopeFrom =
+    Boolean(envelopeFrom) && envelopeFrom.toLowerCase() !== sender.toLowerCase()
   const recipients = item.recipients?.length ? item.recipients.join(", ") : "未记录收件人"
   const failure = item.lastError || item.error || item.failureReason || ""
   const canRetry = item.status === "failed"
@@ -3585,7 +3777,7 @@ function SendQueueRow({
     >
       <div
         className={cn(
-          "gap-4 space-y-3 xl:grid xl:grid-cols-[120px_minmax(260px,1.5fr)_minmax(180px,0.75fr)_190px_104px] xl:items-center xl:space-y-0"
+          "gap-4 space-y-3 xl:grid xl:grid-cols-[112px_minmax(220px,1.4fr)_minmax(170px,0.9fr)_minmax(145px,0.7fr)_165px_96px] xl:items-center xl:space-y-0"
         )}
       >
         <div className="flex items-center justify-between gap-3">
@@ -3601,6 +3793,15 @@ function SendQueueRow({
           >
             {item.subject || uiText("(无主题)")}
           </div>
+          <div className="mt-1 flex min-w-0 items-center gap-1.5 xl:hidden">
+            <Badge
+              variant="secondary"
+              className="h-5 max-w-full truncate rounded px-1.5 text-[11px] font-normal"
+              title={sender || uiText("未知发件人")}
+            >
+              {uiText("发自 {0}", [sender || uiText("未知发件人")])}
+            </Badge>
+          </div>
           <div className="mt-1 truncate text-xs text-muted-foreground" title={recipients}>
             {uiText("发给 {0}", [recipients])}
           </div>
@@ -3610,6 +3811,19 @@ function SendQueueRow({
               title={uiText(errorMessage(failure))}
             >
               {uiText(errorMessage(failure))}
+            </div>
+          )}
+        </div>
+        <div className="hidden min-w-0 text-xs xl:block">
+          <div
+            className="truncate font-medium text-foreground"
+            title={sender || uiText("未知发件人")}
+          >
+            {sender || uiText("未知发件人")}
+          </div>
+          {showEnvelopeFrom && (
+            <div className="mt-0.5 truncate text-[11px] text-muted-foreground" title={envelopeFrom}>
+              {uiText("信封 {0}", [envelopeFrom])}
             </div>
           )}
         </div>
@@ -3735,20 +3949,36 @@ function SendQueueAuditDialog({
   open,
   loading,
   events,
+  item,
+  mailboxAddressById,
   onOpenChange,
 }: {
   open: boolean
   loading: boolean
   events: SendQueueAuditEvent[]
+  item?: SendQueueItem
+  mailboxAddressById: Map<string, string>
   onOpenChange: (open: boolean) => void
 }) {
   useUiLanguage()
 
+  const auditSender = item ? sendQueueSenderAddress(item, mailboxAddressById) : ""
+  const auditRecipients = item?.recipients?.length ? item.recipients.join(", ") : ""
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[min(92vw,42rem)] max-w-none">
         <DialogHeader>
           <DialogTitle>{uiText("投递时间线")}</DialogTitle>
+          {item && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted-foreground">
+              <Badge variant="secondary" className="h-5 rounded px-1.5 text-[11px] font-normal">
+                {uiText("发自 {0}", [auditSender || uiText("未知发件人")])}
+              </Badge>
+              {auditRecipients && (
+                <span className="truncate">{uiText("发给 {0}", [auditRecipients])}</span>
+              )}
+            </div>
+          )}
         </DialogHeader>
         <div className="max-h-[60vh] overflow-auto pr-1">
           {loading && (
@@ -4392,6 +4622,8 @@ function CompactMailView({
   bulkPending,
   onBulkAction,
   onContextMenu,
+  showMailboxBadge,
+  mailboxAddressById,
   canSend,
   canOrganize,
   canManageLabels,
@@ -4439,6 +4671,8 @@ function CompactMailView({
   bulkPending: boolean
   onBulkAction: (action: BulkAction) => void
   onContextMenu: (event: React.MouseEvent, message: MailMessage) => void
+  showMailboxBadge?: boolean
+  mailboxAddressById: Map<string, string>
   canSend: boolean
   canOrganize: boolean
   canManageLabels: boolean
@@ -4526,6 +4760,13 @@ function CompactMailView({
             active={selectedId === message.id}
             checked={selectedIds.includes(message.id)}
             scheduled={scheduledDraftIds.has(message.id)}
+            mailboxBadge={
+              showMailboxBadge
+                ? message.mailboxAddress ||
+                  (message.mailboxId ? mailboxAddressById.get(message.mailboxId) : "") ||
+                  extractAddress(message.recipientAddress)
+                : undefined
+            }
             onCheckedChange={(checked) => onToggleSelected(message.id, checked)}
             onClick={() => onSelect(message.id)}
             onContextMenu={(event) => onContextMenu(event, message)}
@@ -5030,6 +5271,7 @@ function CompactMessageRow({
   active,
   checked,
   scheduled,
+  mailboxBadge,
   onCheckedChange,
   onClick,
   onContextMenu,
@@ -5040,6 +5282,7 @@ function CompactMessageRow({
   active: boolean
   checked: boolean
   scheduled?: boolean
+  mailboxBadge?: string
   onCheckedChange: (checked: boolean) => void
   onClick: () => void
   onContextMenu: (event: React.MouseEvent) => void
@@ -5118,6 +5361,15 @@ function CompactMessageRow({
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             )}
             <span className="truncate font-medium">{message.subject}</span>
+            {mailboxBadge && (
+              <Badge
+                variant="secondary"
+                className="h-5 max-w-[160px] shrink-0 truncate rounded px-1.5 text-[10px] font-normal text-muted-foreground"
+                title={mailboxBadge}
+              >
+                {mailboxBadge}
+              </Badge>
+            )}
             {(message.threadCount || 0) > 1 && (
               <Badge
                 variant="outline"
@@ -5308,19 +5560,66 @@ function AccountHeader({
 
 function MailboxSwitcher({
   collapsed,
-  mailboxes,
+  realMailboxes,
+  showAllOption,
+  selectedMailboxId,
   selectedMailbox,
+  pinnedMailboxId,
   onSelect,
+  onTogglePin,
 }: {
   collapsed: boolean
-  mailboxes: Mailbox[]
+  realMailboxes: Mailbox[]
+  showAllOption: boolean
+  selectedMailboxId: string
   selectedMailbox?: Mailbox
+  pinnedMailboxId: string
   onSelect: (mailboxId: string) => void
+  onTogglePin: (mailboxId: string, label?: string) => void
 }) {
   useUiLanguage()
 
-  const owned = mailboxes.filter((mailbox) => mailbox.access !== "read")
-  const shared = mailboxes.filter((mailbox) => mailbox.access === "read")
+  const owned = React.useMemo(() => {
+    const list = realMailboxes.filter((mailbox) => mailbox.access !== "read")
+    const pinnedIdx = list.findIndex((mailbox) => mailbox.id === pinnedMailboxId)
+    if (pinnedIdx > 0) {
+      const copy = [...list]
+      const [pinned] = copy.splice(pinnedIdx, 1)
+      copy.unshift(pinned)
+      return copy
+    }
+    return list
+  }, [realMailboxes, pinnedMailboxId])
+  const shared = React.useMemo(
+    () => realMailboxes.filter((mailbox) => mailbox.access === "read"),
+    [realMailboxes]
+  )
+  const isAllSelected = selectedMailboxId === "all" && showAllOption
+  const renderPinButton = (id: string, label?: string) => {
+    const isPinned = pinnedMailboxId === id
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={isPinned ? uiText("取消默认置顶") : uiText("设为默认邮箱")}
+        title={isPinned ? uiText("取消默认置顶") : uiText("设为默认邮箱")}
+        className={cn(
+          "ml-auto h-6 w-6 shrink-0 rounded text-muted-foreground hover:text-foreground",
+          isPinned
+            ? "text-primary opacity-100 hover:text-primary"
+            : "opacity-60 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+        )}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          onTogglePin(id, label)
+        }}
+      >
+        <Pin className={cn("h-3.5 w-3.5", isPinned && "fill-current")} />
+      </Button>
+    )
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -5331,13 +5630,19 @@ function MailboxSwitcher({
             collapsed && "w-8 flex-none justify-center px-0"
           )}
         >
-          <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
+          {isAllSelected ? (
+            <Layers className="h-4 w-4 shrink-0 text-muted-foreground" />
+          ) : (
+            <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
+          )}
           {!collapsed && (
             <>
               <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                {selectedMailbox?.address || uiText("当前邮箱")}
+                {isAllSelected
+                  ? uiText("全部邮箱")
+                  : selectedMailbox?.address || uiText("当前邮箱")}
               </span>
-              {selectedMailbox?.access === "read" && (
+              {!isAllSelected && selectedMailbox?.access === "read" && (
                 <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
                   {uiText("共享")}
                 </Badge>
@@ -5347,9 +5652,25 @@ function MailboxSwitcher({
           )}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
-        {mailboxes.length === 0 && (
+      <DropdownMenuContent align="start" className="max-h-[70vh] w-72 overflow-y-auto">
+        {!showAllOption && realMailboxes.length === 0 && (
           <DropdownMenuItem disabled>{uiText("没有可用邮箱")}</DropdownMenuItem>
+        )}
+        {showAllOption && (
+          <>
+            <DropdownMenuItem onSelect={() => onSelect("all")} className="group gap-2 pr-1">
+              <Check
+                className={cn("h-4 w-4 shrink-0", isAllSelected ? "opacity-100" : "opacity-0")}
+              />
+              <Layers className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate font-medium">{uiText("全部邮箱")}</span>
+              <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[10px]">
+                {uiText("{0}", [realMailboxes.length])}
+              </Badge>
+              {renderPinButton("all")}
+            </DropdownMenuItem>
+            {realMailboxes.length > 0 && <DropdownMenuSeparator />}
+          </>
         )}
         {owned.length > 0 && (
           <DropdownMenuLabel className="text-xs text-muted-foreground">
@@ -5360,15 +5681,16 @@ function MailboxSwitcher({
           <DropdownMenuItem
             key={mailbox.id}
             onSelect={() => onSelect(mailbox.id)}
-            className="gap-2"
+            className="group gap-2 pr-1"
           >
             <Check
               className={cn(
-                "h-4 w-4",
-                selectedMailbox?.id === mailbox.id ? "opacity-100" : "opacity-0"
+                "h-4 w-4 shrink-0",
+                selectedMailboxId === mailbox.id ? "opacity-100" : "opacity-0"
               )}
             />
             <span className="min-w-0 flex-1 truncate font-medium">{mailbox.address}</span>
+            {renderPinButton(mailbox.id, mailbox.address)}
           </DropdownMenuItem>
         ))}
         {owned.length > 0 && shared.length > 0 && <DropdownMenuSeparator />}
@@ -5381,12 +5703,12 @@ function MailboxSwitcher({
           <DropdownMenuItem
             key={mailbox.id}
             onSelect={() => onSelect(mailbox.id)}
-            className="gap-2 py-2"
+            className="group gap-2 py-2 pr-1"
           >
             <Check
               className={cn(
-                "h-4 w-4",
-                selectedMailbox?.id === mailbox.id ? "opacity-100" : "opacity-0"
+                "h-4 w-4 shrink-0",
+                selectedMailboxId === mailbox.id ? "opacity-100" : "opacity-0"
               )}
             />
             <span className="min-w-0 flex-1">
@@ -5398,6 +5720,7 @@ function MailboxSwitcher({
             <Badge variant="outline" className="shrink-0 text-[10px]">
               {uiText("只读")}
             </Badge>
+            {renderPinButton(mailbox.id, mailbox.address)}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -5645,6 +5968,7 @@ function MessageRow({
   active,
   checked,
   scheduled,
+  mailboxBadge,
   onCheckedChange,
   onClick,
   onContextMenu,
@@ -5655,6 +5979,7 @@ function MessageRow({
   active: boolean
   checked: boolean
   scheduled?: boolean
+  mailboxBadge?: string
   onCheckedChange: (checked: boolean) => void
   onClick: () => void
   onContextMenu: (event: React.MouseEvent) => void
@@ -5723,6 +6048,15 @@ function MessageRow({
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             )}
             <span className="min-w-0 truncate text-sm">{message.subject}</span>
+            {mailboxBadge && (
+              <Badge
+                variant="secondary"
+                className="h-5 max-w-[160px] shrink-0 truncate rounded px-1.5 text-[10px] font-normal text-muted-foreground"
+                title={mailboxBadge}
+              >
+                {mailboxBadge}
+              </Badge>
+            )}
             {scheduled && (
               <Badge
                 variant="secondary"
@@ -5807,12 +6141,12 @@ function ComposeDialog({
   const initialMailboxId = React.useMemo(() => {
     if (draft?.mailboxId && draft.mailboxId !== "all") return draft.mailboxId
     if (mailbox?.id && mailbox.id !== "all") return mailbox.id
-    const preferredAddr = (mailbox?.address || "").trim().toLowerCase()
+    const preferredAddr = (mailbox?.address || me.data?.user.email || "").trim().toLowerCase()
     const preferred = selectableMailboxes.find(
       (item) => item.address.trim().toLowerCase() === preferredAddr
     )
     return preferred?.id || selectableMailboxes[0]?.id || mailbox?.id || ""
-  }, [draft?.mailboxId, mailbox?.id, mailbox?.address, selectableMailboxes])
+  }, [draft?.mailboxId, mailbox?.id, mailbox?.address, me.data?.user.email, selectableMailboxes])
   const [selectedFromMailboxId, setSelectedFromMailboxId] = React.useState(initialMailboxId)
   const effectiveMailbox = React.useMemo(() => {
     const matched = selectableMailboxes.find((item) => item.id === selectedFromMailboxId)
