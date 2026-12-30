@@ -514,7 +514,7 @@ func (a *App) handleCreatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 	_ = tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM pgp_user_keys WHERE user_id=? AND mailbox_address=? AND revoked_at IS NULL`, user.ID, mailboxAddress).Scan(&existingCount)
 	isDefault := req.IsDefault || existingCount == 0
 	if isDefault {
-		// Scope default reset strictly to this mailbox_address so cg.ax and 9o.pw remain completely independent.
+		// Scope default reset strictly to this mailbox_address so separate mailboxes remain completely independent.
 		if _, err := tx.ExecContext(r.Context(), `UPDATE pgp_user_keys SET is_default=0 WHERE user_id=? AND mailbox_address=?`, user.ID, mailboxAddress); err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to update default key")
 			return

@@ -43,6 +43,7 @@ export async function signGatewayHeaders(params: {
   actAsName?: string
   ensureUser?: boolean
   clientIP?: string
+  sessionIat?: number
   nowUnix?: number
 }): Promise<Record<string, string>> {
   const ts = String(params.nowUnix ?? Math.floor(Date.now() / 1000))
@@ -73,6 +74,9 @@ export async function signGatewayHeaders(params: {
   if (params.actAsName) headers["X-Keaidang-Act-As-Name"] = params.actAsName
   if (params.ensureUser) headers["X-Keaidang-Ensure-User"] = "true"
   if (params.clientIP) headers["X-Keaidang-Client-IP"] = params.clientIP
+  if (actAs && params.sessionIat !== undefined && Number.isFinite(params.sessionIat) && params.sessionIat > 0) {
+    headers["X-Keaidang-Session-Iat"] = String(Math.floor(params.sessionIat))
+  }
   return headers
 }
 

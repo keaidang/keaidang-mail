@@ -69,14 +69,14 @@ func TestBuildMIMEPassesRawPGPVerbatim(t *testing.T) {
 	rawBody := "--b1\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n--b1\r\nContent-Type: application/octet-stream; name=\"encrypted.asc\"\r\n\r\n-----BEGIN PGP MESSAGE-----\r\n\r\nZm9v\r\n-----END PGP MESSAGE-----\r\n--b1--\r\n"
 	ct := `multipart/encrypted; protocol="application/pgp-encrypted"; boundary="b1"`
 	out, err := BuildMIME(MIMEMessage{
-		From:           "k@9o.pw",
+		From:           "k@alpha.test",
 		To:             []string{"peer@example.com"},
 		Subject:        "...",
-		MessageID:      "<m1@9o.pw>",
+		MessageID:      "<m1@alpha.test>",
 		Date:           time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC),
 		PGPContentType: ct,
 		RawPGPBody:     rawBody,
-		Autocrypt:      "addr=k@9o.pw; prefer-encrypt=mutual; keydata=AAA",
+		Autocrypt:      "addr=k@alpha.test; prefer-encrypt=mutual; keydata=AAA",
 	})
 	if err != nil {
 		t.Fatalf("BuildMIME failed: %v", err)
@@ -85,7 +85,7 @@ func TestBuildMIMEPassesRawPGPVerbatim(t *testing.T) {
 	if !strings.Contains(s, "Content-Type: "+ct+"\r\n") {
 		t.Fatalf("missing PGP Content-Type header in:\n%s", s)
 	}
-	if !strings.Contains(s, "Autocrypt: addr=k@9o.pw") {
+	if !strings.Contains(s, "Autocrypt: addr=k@alpha.test") {
 		t.Fatalf("missing Autocrypt header in:\n%s", s)
 	}
 	if !strings.Contains(s, "\r\n\r\n"+rawBody) {
@@ -97,7 +97,7 @@ func TestParseMaildirPGPMIME(t *testing.T) {
 	a := newTestApp(t)
 	rawEnc := strings.Join([]string{
 		"From: alice@example.com",
-		"To: k@9o.pw",
+		"To: k@alpha.test",
 		"Subject: ...",
 		"Message-Id: <enc1@example.com>",
 		"Date: Tue, 29 Dec 2026 10:00:00 +0000",
@@ -117,7 +117,7 @@ func TestParseMaildirPGPMIME(t *testing.T) {
 		"-----END PGP MESSAGE-----",
 		"--enc--",
 	}, "\r\n")
-	msg, atts, err := a.parseMaildirMessage([]byte(rawEnc), "k@9o.pw")
+	msg, atts, err := a.parseMaildirMessage([]byte(rawEnc), "k@alpha.test")
 	if err != nil {
 		t.Fatalf("parseMaildirMessage encrypted failed: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestParseMaildirPGPMIME(t *testing.T) {
 
 	rawSig := strings.Join([]string{
 		"From: bob@example.com",
-		"To: k@9o.pw",
+		"To: k@alpha.test",
 		"Subject: Signed",
 		"Message-Id: <sig1@example.com>",
 		"Date: Tue, 29 Dec 2026 10:00:00 +0000",
@@ -153,7 +153,7 @@ func TestParseMaildirPGPMIME(t *testing.T) {
 		"-----END PGP SIGNATURE-----",
 		"--sig--",
 	}, "\r\n")
-	smsg, satts, err := a.parseMaildirMessage([]byte(rawSig), "k@9o.pw")
+	smsg, satts, err := a.parseMaildirMessage([]byte(rawSig), "k@alpha.test")
 	if err != nil {
 		t.Fatalf("parseMaildirMessage signed failed: %v", err)
 	}
@@ -216,8 +216,8 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	fp2 := strings.Repeat("B", 40)
 
 	// 1. Plaintext private key MUST be rejected with 400.
-	recPlain := call(http.MethodPost, "/api/me/pgp/keys", "alice@9o.pw", map[string]any{
-		"mailboxAddress":             "k@9o.pw",
+	recPlain := call(http.MethodPost, "/api/me/pgp/keys", "alice@alpha.test", map[string]any{
+		"mailboxAddress":             "k@alpha.test",
 		"fingerprint":                fp1,
 		"keyId":                      "0123456789ABCDEF",
 		"algorithm":                  "ecc_curve25519",
@@ -229,8 +229,8 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	}
 
 	// 2. Two mailboxes under the same user each keep their own independent default key.
-	for _, item := range []struct{ addr, fp string }{{"k@9o.pw", fp1}, {"k@cg.ax", fp2}} {
-		rec := call(http.MethodPost, "/api/me/pgp/keys", "alice@9o.pw", map[string]any{
+	for _, item := range []struct{ addr, fp string }{{"k@alpha.test", fp1}, {"k@beta.test", fp2}} {
+		rec := call(http.MethodPost, "/api/me/pgp/keys", "alice@alpha.test", map[string]any{
 			"mailboxAddress":             item.addr,
 			"fingerprint":                item.fp,
 			"keyId":                      "0123456789ABCDEF",
@@ -251,14 +251,14 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 		t.Fatalf("expected 2 independent mailbox defaults, got %d", defaultCount)
 	}
 
-	// 3. Another user looking up k@cg.ax MUST NOT see alice's key.
-	recLookup := call(http.MethodGet, "/api/me/pgp/lookup?emails=k@cg.ax", "bob@9o.pw", nil)
+	// 3. Another user looking up k@beta.test MUST NOT see alice's key.
+	recLookup := call(http.MethodGet, "/api/me/pgp/lookup?emails=k@beta.test", "bob@alpha.test", nil)
 	if recLookup.Code != http.StatusOK || strings.Contains(recLookup.Body.String(), fp2) {
 		t.Fatalf("privacy leak: bob saw alice's key: %d %s", recLookup.Code, recLookup.Body.String())
 	}
 
 	// 4. Anti-substitution check on contact keys.
-	recC1 := call(http.MethodPost, "/api/me/pgp/contacts", "alice@9o.pw", map[string]any{
+	recC1 := call(http.MethodPost, "/api/me/pgp/contacts", "alice@alpha.test", map[string]any{
 		"email":            "peer@example.com",
 		"fingerprint":      fp1,
 		"keyId":            "0123456789ABCDEF",
@@ -268,7 +268,7 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	if recC1.Code != http.StatusCreated {
 		t.Fatalf("create contact key failed: %d %s", recC1.Code, recC1.Body.String())
 	}
-	recC2 := call(http.MethodPost, "/api/me/pgp/contacts", "alice@9o.pw", map[string]any{
+	recC2 := call(http.MethodPost, "/api/me/pgp/contacts", "alice@alpha.test", map[string]any{
 		"email":            "peer@example.com",
 		"fingerprint":      fp2,
 		"keyId":            "FEDCBA9876543210",
@@ -281,17 +281,17 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 
 	// 5. Raw message endpoint returns exact Maildir bytes only to the owner.
 	var aliceID string
-	if err := a.db.QueryRowContext(ctx, `SELECT id FROM users WHERE email=?`, "alice@9o.pw").Scan(&aliceID); err != nil {
+	if err := a.db.QueryRowContext(ctx, `SELECT id FROM users WHERE email=?`, "alice@alpha.test").Scan(&aliceID); err != nil {
 		t.Fatal(err)
 	}
 	domID := newID("dom")
 	mbID := newID("mbx")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := a.db.ExecContext(ctx, `INSERT INTO domains(id,name,status,dkim_selector,dkim_public_key,dkim_private_key,dns_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, domID, "9o.pw", "active", "lanqin", "", "", "unchecked", now, now)
+	_, err := a.db.ExecContext(ctx, `INSERT INTO domains(id,name,status,dkim_selector,dkim_public_key,dkim_private_key,dns_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, domID, "alpha.test", "active", "lanqin", "", "", "unchecked", now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = a.db.ExecContext(ctx, `INSERT INTO mailboxes(id,user_id,domain_id,local_part,address,display_name,password_hash,quota_mb,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, mbID, aliceID, domID, "alice", "alice@9o.pw", "Alice", "", 1024, "active", now, now)
+	_, err = a.db.ExecContext(ctx, `INSERT INTO mailboxes(id,user_id,domain_id,local_part,address,display_name,password_hash,quota_mb,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, mbID, aliceID, domID, "alice", "alice@alpha.test", "Alice", "", 1024, "active", now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +299,7 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawContent := "From: peer@example.com\r\nTo: alice@9o.pw\r\nSubject: ...\r\n\r\nciphertext\r\n"
+	rawContent := "From: peer@example.com\r\nTo: alice@alpha.test\r\nSubject: ...\r\n\r\nciphertext\r\n"
 	rawFile := filepath.Join(maildir, "raw-test.eml")
 	if err := os.WriteFile(rawFile, []byte(rawContent), 0600); err != nil {
 		t.Fatal(err)
@@ -311,7 +311,7 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 		MessageID:  "<raw1@example.com>",
 		Subject:    "...",
 		From:       "peer@example.com",
-		To:         []string{"alice@9o.pw"},
+		To:         []string{"alice@alpha.test"},
 		SentAt:     time.Now().UTC(),
 		ReceivedAt: time.Now().UTC(),
 		Snippet:    "[Encrypted Message]",
@@ -321,11 +321,11 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recRaw := call(http.MethodGet, "/api/mail/messages/"+msgID+"/raw", "alice@9o.pw", nil)
+	recRaw := call(http.MethodGet, "/api/mail/messages/"+msgID+"/raw", "alice@alpha.test", nil)
 	if recRaw.Code != http.StatusOK || recRaw.Body.String() != rawContent {
 		t.Fatalf("raw endpoint mismatch: %d %q", recRaw.Code, recRaw.Body.String())
 	}
-	recRawBob := call(http.MethodGet, "/api/mail/messages/"+msgID+"/raw", "bob@9o.pw", nil)
+	recRawBob := call(http.MethodGet, "/api/mail/messages/"+msgID+"/raw", "bob@alpha.test", nil)
 	if recRawBob.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for non-owner raw fetch, got %d", recRawBob.Code)
 	}

@@ -70,6 +70,7 @@ async function unsealStatelessSession(
   try {
     const iv = fromBase64Url(parts[1])
     const ciphertext = fromBase64Url(parts[2])
+    if (iv.length !== 12 || ciphertext.length < 16) return null
     const key = await deriveAesKey(secret)
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext)
     const session = JSON.parse(decoder.decode(plain)) as EdgeSession
@@ -82,7 +83,7 @@ async function unsealStatelessSession(
 }
 
 function sessionSecret(env: EdgeEnv): string {
-  const secret = String(env.EDGE_SESSION_SECRET || env.NODE_SG_GATEWAY_SECRET || env.NODE_US_GATEWAY_SECRET || "").trim()
+  const secret = String(env.EDGE_SESSION_SECRET || "").trim()
   if (!secret) {
     throw new Error("EDGE_SESSION_SECRET is required")
   }
@@ -97,10 +98,21 @@ export function sessionTTLSeconds(env: EdgeEnv): number {
 export async function createEdgeSession(
   request: Request,
   env: EdgeEnv,
-  user: { id: string; email: string; displayName?: string; role?: string; twoFactorEnabled?: boolean }
+  user: {
+    id: string
+    email: string
+    displayName?: string
+    role?: string
+    twoFactorEnabled?: boolean
+    issuedAt?: number
+  }
 ): Promise<{ session: EdgeSession; setCookieHeader: string }> {
   const ttl = sessionTTLSeconds(env)
   const sid = randomHex(24)
+  const issuedAt =
+    typeof user.issuedAt === "number" && Number.isFinite(user.issuedAt) && user.issuedAt > 0
+      ? Math.floor(user.issuedAt)
+      : Date.now()
   const session: EdgeSession = {
     sid,
     userId: user.id,
@@ -108,6 +120,7 @@ export async function createEdgeSession(
     displayName: user.displayName || user.email.split("@")[0],
     role: user.role === "admin" ? "admin" : "user",
     twoFactorEnabled: Boolean(user.twoFactorEnabled),
+    issuedAt,
     expiresAt: Date.now() + ttl * 1000,
   }
 
@@ -144,7 +157,7 @@ export async function readEdgeSession(
   env: EdgeEnv
 ): Promise<EdgeSession | null> {
   const cookies = parseCookies(request.headers.get("Cookie"))
-  const raw = cookies[EDGE_COOKIE_SECURE] || cookies[EDGE_COOKIE_PLAIN]
+  const raw = cookies[cookieNameFor(request, env)]
   if (!raw) return null
 
   if (raw.startsWith("kv.")) {
@@ -171,14 +184,14 @@ export async function destroyEdgeSession(
   env: EdgeEnv
 ): Promise<string> {
   const cookies = parseCookies(request.headers.get("Cookie"))
-  const raw = cookies[EDGE_COOKIE_SECURE] || cookies[EDGE_COOKIE_PLAIN]
+  const name = cookieNameFor(request, env)
+  const raw = cookies[name]
   const kv = getKV(env)
   if (kv && raw && raw.startsWith("kv.")) {
     const sidHash = await sha256Hex(raw.slice(3))
     await kv.delete(`session:${sidHash}`)
   }
   const secure = isSecureRequest(request, env)
-  const name = cookieNameFor(request, env)
   const attrs = [`${name}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"]
   if (secure) attrs.push("Secure")
   return attrs.join("; ")

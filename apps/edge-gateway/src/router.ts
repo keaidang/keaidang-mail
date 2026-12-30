@@ -1,4 +1,5 @@
 import {
+  collectCompositeNodeIdsDeep,
   encodeCompositeId,
   parseCompositeId,
   prefixIdsDeep,
@@ -371,6 +372,55 @@ interface PrimaryUserMeta {
   disabled: boolean
 }
 
+async function parseJsonObject(
+  request: Request
+): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
+  try {
+    const parsed = await request.json()
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, response: jsonResponse({ error: "invalid JSON body" }, 400) }
+    }
+    return { ok: true, value: parsed as Record<string, unknown> }
+  } catch {
+    return { ok: false, response: jsonResponse({ error: "invalid JSON body" }, 400) }
+  }
+}
+
+async function requireFreshAdminSession(params: {
+  primaryNode: NodeConfig
+  session: EdgeSession
+  identityMap: UserIdentityMap
+  clientIP?: string
+}): Promise<Response | null> {
+  if (params.session.role !== "admin") {
+    return jsonResponse({ error: "admin access required" }, 403)
+  }
+  try {
+    const res = await fetchNode({
+      node: params.primaryNode,
+      method: "GET",
+      path: "/api/me",
+      session: params.session,
+      identityMap: params.identityMap,
+      clientIP: params.clientIP,
+      timeoutMs: 4500,
+    })
+    if (res.status === 401 || res.status === 403) {
+      return jsonResponse({ error: "admin access required" }, res.status)
+    }
+    if (!res.ok) {
+      return jsonResponse({ error: "unable to verify administrator role" }, 502)
+    }
+    const data = (await res.json()) as { user?: { role?: string; disabled?: boolean } }
+    if (!data.user || data.user.disabled || data.user.role !== "admin") {
+      return jsonResponse({ error: "admin access required" }, 403)
+    }
+    return null
+  } catch {
+    return jsonResponse({ error: "unable to verify administrator role" }, 502)
+  }
+}
+
 async function lookupPrimaryUserById(params: {
   primaryNode: NodeConfig
   primaryUserId: string
@@ -381,7 +431,6 @@ async function lookupPrimaryUserById(params: {
     node: params.primaryNode,
     method: "GET",
     path: "/api/admin/users",
-    rawQuery: "limit=200",
     session: params.session,
     identityMap: params.identityMap,
   })
@@ -487,6 +536,7 @@ async function fetchNode(params: {
       actAsName: params.session?.displayName,
       ensureUser: params.ensureUser,
       clientIP: params.clientIP,
+      sessionIat: params.session?.issuedAt,
     })
     const headers = new Headers(sigHeaders)
     if (params.contentType) {
@@ -537,15 +587,15 @@ async function updateDomainIndexKV(env: EdgeEnv, map: Record<string, string>): P
   }
 }
 
-async function loadDomainIndex(
+async function loadDomainIndexWithStatus(
   env: EdgeEnv,
   nodes: NodeConfig[],
   session: EdgeSession,
   identityMap: UserIdentityMap,
   forceRefresh = false
-): Promise<Record<string, string>> {
+): Promise<{ map: Record<string, string>; failedNodes: string[] }> {
   if (!forceRefresh && Date.now() < cachedDomainMap.expiresAt && Object.keys(cachedDomainMap.map).length > 0) {
-    return cachedDomainMap.map
+    return { map: cachedDomainMap.map, failedNodes: [] }
   }
   const kv = getKV(env)
   if (!forceRefresh && kv) {
@@ -554,21 +604,25 @@ async function loadDomainIndex(
       try {
         const parsed = JSON.parse(raw) as Record<string, string>
         cachedDomainMap = { expiresAt: Date.now() + 30_000, map: parsed }
-        return parsed
+        return { map: parsed, failedNodes: [] }
       } catch {
         // Rebuild below.
       }
     }
   }
 
-  if (inFlightDomainIndex && !forceRefresh) return inFlightDomainIndex
+  if (inFlightDomainIndex && !forceRefresh) {
+    const map = await inFlightDomainIndex
+    return { map, failedNodes: [] }
+  }
 
+  const failedNodes: string[] = []
   const promise = (async () => {
     const map: Record<string, string> = {}
-    await Promise.allSettled(
-      nodes
-        .filter((n) => n.enabled)
-        .map(async (node) => {
+    const enabledNodes = nodes.filter((n) => n.enabled)
+    await Promise.all(
+      enabledNodes.map(async (node) => {
+        try {
           const res = await fetchNode({
             node,
             method: "GET",
@@ -576,19 +630,28 @@ async function loadDomainIndex(
             session,
             identityMap,
           })
-          if (!res.ok) return
+          if (!res.ok) {
+            failedNodes.push(node.id)
+            return
+          }
           const data = (await res.json()) as { items?: Array<{ name?: string }> }
           for (const d of data.items || []) {
             if (d.name) map[d.name.toLowerCase()] = node.id
           }
-        })
+        } catch {
+          failedNodes.push(node.id)
+        }
+      })
     )
-    await updateDomainIndexKV(env, map)
+    if (failedNodes.length === 0) {
+      await updateDomainIndexKV(env, map)
+    }
     return map
   })()
-  inFlightDomainIndex = promise
+  if (!forceRefresh) inFlightDomainIndex = promise
   try {
-    return await promise
+    const map = await promise
+    return { map, failedNodes }
   } finally {
     if (inFlightDomainIndex === promise) inFlightDomainIndex = null
   }
@@ -847,7 +910,15 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         requiresTwoFactor?: boolean
       }
       if (parsed.user && !parsed.twoFactorRequired && !parsed.requiresTwoFactor) {
-        const { setCookieHeader } = await createEdgeSession(request, env, parsed.user)
+        const issuedAtHeader = Number(res.headers.get("X-Keaidang-Session-Issued-At") || 0)
+        const issuedAt =
+          Number.isFinite(issuedAtHeader) && issuedAtHeader > 0
+            ? Math.floor(issuedAtHeader)
+            : Date.now()
+        const { setCookieHeader } = await createEdgeSession(request, env, {
+          ...parsed.user,
+          issuedAt,
+        })
         return jsonResponse(parsed, res.status, { "Set-Cookie": setCookieHeader })
       }
       return jsonResponse(parsed, res.status)
@@ -869,9 +940,8 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
   // 4. Gateway-native endpoints
   if (pathname === "/api/gateway/nodes" && method === "GET") {
-    if (session.role !== "admin") {
-      return jsonResponse({ error: "admin access required" }, 403)
-    }
+    const denied = await requireFreshAdminSession({ primaryNode, session, identityMap, clientIP })
+    if (denied) return denied
     const settled = await Promise.all(
       activeNodes.map(async (node) => {
         try {
@@ -916,22 +986,35 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   }
 
   if (pathname === "/api/gateway/export-topology" && method === "GET") {
-    if (session.role !== "admin") {
-      return jsonResponse({ error: "admin access required" }, 403)
+    const denied = await requireFreshAdminSession({ primaryNode, session, identityMap, clientIP })
+    if (denied) return denied
+    const { map: domains, failedNodes } = await loadDomainIndexWithStatus(
+      env,
+      activeNodes,
+      session,
+      identityMap,
+      true
+    )
+    const headers: Record<string, string> = {}
+    if (failedNodes.length > 0) {
+      headers["X-Keaidang-Degraded-Nodes"] = failedNodes.join(",")
     }
-    const domains = await loadDomainIndex(env, activeNodes, session, identityMap, true)
-    return jsonResponse({
-      primaryAuthNode: primaryNode.id,
-      nodes: activeNodes.map((n) => ({
-        id: n.id,
-        name: n.name,
-        region: n.region,
-        mxHost: n.mxHost,
-        enabled: n.enabled,
-      })),
-      domains,
-      exportedAt: new Date().toISOString(),
-    })
+    return jsonResponse(
+      {
+        primaryAuthNode: primaryNode.id,
+        nodes: activeNodes.map((n) => ({
+          id: n.id,
+          name: n.name,
+          region: n.region,
+          mxHost: n.mxHost,
+          enabled: n.enabled,
+        })),
+        domains,
+        exportedAt: new Date().toISOString(),
+      },
+      200,
+      headers
+    )
   }
 
   if (pathname === "/api/events/poll" && method === "GET") {
@@ -957,7 +1040,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   }
 
   if (pathname === "/api/gateway/presign-send" && method === "POST") {
-    const reqBody = (await request.json()) as {
+    const parsedReq = await parseJsonObject(request)
+    if (!parsedReq.ok) return parsedReq.response
+    const reqBody = parsedReq.value as {
       mailboxId?: string
       kind?: string
       draftId?: string
@@ -1279,27 +1364,26 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     const parsedSigMbx = parseCompositeId(sigMbx, knownNodeIds)
     if (parsedSigMbx && parsedSigMbx.nodeId !== primaryNode.id) {
       const targetNode = nodeById.get(parsedSigMbx.nodeId)
-      if (targetNode) {
-        const targetRes = await fetchNode({
-          node: targetNode,
-          method: "GET",
-          path: "/api/me/signatures/default",
-          rawQuery: `mailboxId=${encodeURIComponent(parsedSigMbx.rawId)}`,
-          session,
-          identityMap,
-          clientIP,
-        })
-        if (targetRes.ok) {
-          const data = (await targetRes.json()) as { signature?: Record<string, unknown> | null }
-          if (data.signature) {
-            return jsonResponse(prefixIdsDeep(data, targetNode.id, targetNode.name, false), 200)
-          }
-        }
+      if (!targetNode) {
+        return jsonResponse({ error: "target node unavailable" }, 502)
       }
-      q.delete("mailboxId")
-    } else if (sigMbx === "all") {
-      q.delete("mailboxId")
-    } else if (parsedSigMbx) {
+      const targetRes = await fetchNode({
+        node: targetNode,
+        method: "GET",
+        path: "/api/me/signatures/default",
+        rawQuery: `mailboxId=${encodeURIComponent(parsedSigMbx.rawId)}`,
+        session,
+        identityMap,
+        clientIP,
+      })
+      // Never fall back to primaryNode default signature for a secondary-node mailbox,
+      // to prevent cross-domain identity leakage in outgoing mail.
+      return passthroughNodeJson(targetRes, targetNode, false)
+    }
+    if (sigMbx === "all") {
+      return jsonResponse({ signature: null }, 200)
+    }
+    if (parsedSigMbx) {
       q.set("mailboxId", parsedSigMbx.rawId)
     }
     const res = await fetchNode({
@@ -1427,28 +1511,54 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
     if (res.ok && pathname === "/api/me/password" && method === "POST") {
       await revokeAllUserSessions(env, session.email)
-      if (getKV(env)) {
-        const { setCookieHeader } = await createEdgeSession(request, env, {
-          id: session.userId,
-          email: session.email,
-          displayName: session.displayName,
-          role: session.role,
-          twoFactorEnabled: session.twoFactorEnabled,
-        })
-        return new Response(res.body, {
-          status: res.status,
-          headers: {
-            "Content-Type": res.headers.get("Content-Type") || "application/json; charset=utf-8",
-            "Cache-Control": "no-store",
-            "Set-Cookie": setCookieHeader,
-            ...SECURITY_HEADERS,
-          },
-        })
-      }
+      const issuedAtHeader = Number(res.headers.get("X-Keaidang-Session-Issued-At") || 0)
+      const nextIssuedAt =
+        Number.isFinite(issuedAtHeader) && issuedAtHeader > 0
+          ? Math.floor(issuedAtHeader)
+          : Date.now()
+      await Promise.allSettled(
+        activeNodes
+          .filter((n) => n.id !== primaryNode.id)
+          .map((sec) => {
+            const secEmail = resolveAuthorizedActAsEmail(session.email, sec.id, identityMap)
+            if (!secEmail) return Promise.resolve()
+            return fetchNode({
+              node: sec,
+              method: "POST",
+              path: "/api/internal/users/revoke-sessions",
+              bodyBytes: encoder.encode(
+                JSON.stringify({ email: secEmail, revokedAfterMs: nextIssuedAt })
+              ),
+              identityMap,
+            })
+          })
+      )
+      const { setCookieHeader } = await createEdgeSession(request, env, {
+        id: session.userId,
+        email: session.email,
+        displayName: session.displayName,
+        role: session.role,
+        twoFactorEnabled: session.twoFactorEnabled,
+        issuedAt: nextIssuedAt,
+      })
+      return new Response(res.body, {
+        status: res.status,
+        headers: {
+          "Content-Type": res.headers.get("Content-Type") || "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Set-Cookie": setCookieHeader,
+          ...SECURITY_HEADERS,
+        },
+      })
     }
 
-    // On user disable/update/delete/password-reset, revoke KV sessions and sync shadow status to secondary nodes
+    // On user disable/update/delete/password-reset, revoke sessions and sync shadow status to secondary nodes
     if (res.ok && isAdminUserMutation) {
+      const revokedAtHeader = Number(res.headers.get("X-Keaidang-Session-Issued-At") || 0)
+      const revokedAfterMs =
+        Number.isFinite(revokedAtHeader) && revokedAtHeader > 0
+          ? Math.floor(revokedAtHeader)
+          : Date.now()
       const text = await res.text()
       try {
         const parsed = JSON.parse(text) as {
@@ -1470,12 +1580,31 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             await revokeAllUserSessions(env, targetEmail)
           }
           clearMailboxCaches()
-          if (!isPasswordReset && !isTwoFactorReset) {
+          if (isPasswordReset) {
             await Promise.allSettled(
               activeNodes
                 .filter((n) => n.id !== primaryNode.id)
                 .map((sec) => {
-                  const secEmail = resolveActAsEmail(targetEmail, sec.id, identityMap)
+                  const secEmail = resolveAuthorizedActAsEmail(targetEmail, sec.id, identityMap)
+                  if (!secEmail) return Promise.resolve()
+                  return fetchNode({
+                    node: sec,
+                    method: "POST",
+                    path: "/api/internal/users/revoke-sessions",
+                    bodyBytes: encoder.encode(
+                      JSON.stringify({ email: secEmail, revokedAfterMs })
+                    ),
+                    identityMap,
+                  })
+                })
+            )
+          } else if (!isTwoFactorReset) {
+            await Promise.allSettled(
+              activeNodes
+                .filter((n) => n.id !== primaryNode.id)
+                .map((sec) => {
+                  const secEmail = resolveAuthorizedActAsEmail(targetEmail, sec.id, identityMap)
+                  if (!secEmail) return Promise.resolve()
                   const syncPayload = encoder.encode(
                     JSON.stringify({
                       email: secEmail,
@@ -1520,10 +1649,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
   // 7. Admin Domain Creation with target Node selection + cross-node duplicate prevention
   if (pathname === "/api/admin/domains" && method === "POST") {
-    if (session.role !== "admin") {
-      return jsonResponse({ error: "admin permission required" }, 403)
-    }
-    const rawPayload = (await request.json()) as { name?: string; nodeId?: string }
+    const denied = await requireFreshAdminSession({ primaryNode, session, identityMap, clientIP })
+    if (denied) return denied
+    const parsedReq = await parseJsonObject(request)
+    if (!parsedReq.ok) return parsedReq.response
+    const rawPayload = parsedReq.value as { name?: string; nodeId?: string }
     const domainName = String(rawPayload.name || "").trim().toLowerCase()
     const requestedNodeId = String(rawPayload.nodeId || primaryNode.id).trim()
     const targetNode = nodeById.get(requestedNodeId)
@@ -1531,8 +1661,20 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       return jsonResponse({ error: `unknown target node: ${requestedNodeId}` }, 400)
     }
 
-    // Live cross-node duplicate check
-    const existingDomains = await loadDomainIndex(env, activeNodes, session, identityMap, true)
+    // Live cross-node duplicate check (fail closed when any node is unreachable)
+    const { map: existingDomains, failedNodes } = await loadDomainIndexWithStatus(
+      env,
+      activeNodes,
+      session,
+      identityMap,
+      true
+    )
+    if (failedNodes.length > 0) {
+      return jsonResponse(
+        { error: "unable to verify domain uniqueness across all nodes; please retry" },
+        503
+      )
+    }
     if (existingDomains[domainName]) {
       return jsonResponse(
         { error: `domain ${domainName} already exists on node ${existingDomains[domainName]}` },
@@ -1563,7 +1705,13 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     if (session.role !== "admin") {
       return jsonResponse({ error: "admin permission required" }, 403)
     }
-    const rawPayload = (await request.json()) as Record<string, unknown>
+    const parsedReq = await parseJsonObject(request)
+    if (!parsedReq.ok) return parsedReq.response
+    const rawPayload = parsedReq.value
+    const bodyNodeIds = collectCompositeNodeIdsDeep(rawPayload, knownNodeIds)
+    if (bodyNodeIds.size > 1) {
+      return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
+    }
     const domainIdRaw = String(rawPayload.domainId || "")
     const parsedDom = parseCompositeId(domainIdRaw, knownNodeIds)
     const targetNode = parsedDom ? nodeById.get(parsedDom.nodeId) || primaryNode : primaryNode
@@ -1578,7 +1726,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         session,
         identityMap,
       })
-      if (syncedId) cleaned.userId = syncedId
+      if (!syncedId) {
+        return jsonResponse({ error: "failed to sync target user on node" }, 502)
+      }
+      cleaned.userId = syncedId
     }
 
     const res = await fetchNode({
@@ -1667,9 +1818,14 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     // If filtered by a composite mailboxId / domainId, strip it and route directly to that single node
     const directedQuery = new URLSearchParams(url.searchParams)
     let directedNode: NodeConfig | null = null
+    let directedNodeId = ""
     for (const [k, v] of Array.from(directedQuery.entries())) {
       const parsed = parseCompositeId(v, knownNodeIds)
       if (parsed) {
+        if (directedNodeId && parsed.nodeId !== directedNodeId) {
+          return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
+        }
+        directedNodeId = parsed.nodeId
         directedNode = nodeById.get(parsed.nodeId) || null
         directedQuery.set(k, parsed.rawId)
       }
@@ -1841,7 +1997,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             identityMap,
             ensureUser: false,
           })
-          if (res.status === 401 || res.status === 404) return
+          if (res.status === 401 || res.status === 403 || res.status === 404) return
           if (!res.ok) {
             degraded.push(node.id)
             return
@@ -2274,12 +2430,17 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     forwardPath = pathMatch.strippedPath
   }
 
+  let queryNodeId = ""
   for (const [k, v] of Array.from(forwardQuery.entries())) {
     const parsed = parseCompositeId(v, knownNodeIds)
     if (parsed) {
-      if (pathMatch && parsed.nodeId !== pathMatch.nodeId) {
+      if (
+        (pathMatch && parsed.nodeId !== pathMatch.nodeId) ||
+        (queryNodeId && parsed.nodeId !== queryNodeId)
+      ) {
         return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
       }
+      queryNodeId = parsed.nodeId
       if (!pathMatch) targetNode = nodeById.get(parsed.nodeId) || primaryNode
       forwardQuery.set(k, parsed.rawId)
     } else if (k === "mailboxId" && v === "all") {
@@ -2302,16 +2463,18 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   if (bodyBytes.length > 0 && contentType.includes("application/json")) {
     try {
       const parsedBody = JSON.parse(new TextDecoder().decode(bodyBytes)) as Record<string, unknown>
-      if (!pathMatch) {
-        for (const candidateKey of ["mailboxId", "domainId", "folderId", "messageId", "id"]) {
-          const val = parsedBody[candidateKey]
-          if (typeof val === "string") {
-            const parsed = parseCompositeId(val, knownNodeIds)
-            if (parsed) {
-              targetNode = nodeById.get(parsed.nodeId) || primaryNode
-              break
-            }
-          }
+      const bodyNodeIds = collectCompositeNodeIdsDeep(parsedBody, knownNodeIds)
+      if (bodyNodeIds.size > 1) {
+        return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
+      }
+      const hasDirectedNode = Boolean(pathMatch || queryNodeId)
+      if (bodyNodeIds.size === 1) {
+        const onlyBodyNodeId = bodyNodeIds.values().next().value as string
+        if (hasDirectedNode && onlyBodyNodeId !== targetNode.id) {
+          return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
+        }
+        if (!hasDirectedNode) {
+          targetNode = nodeById.get(onlyBodyNodeId) || primaryNode
         }
       }
       if (parsedBody.mailboxId === "all") {
@@ -2339,7 +2502,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           session,
           identityMap,
         })
-        if (syncedId) strippedBody.userId = syncedId
+        if (!syncedId) {
+          return jsonResponse({ error: "failed to sync target user on node" }, 502)
+        }
+        strippedBody.userId = syncedId
       }
       if (
         method === "POST" &&
@@ -2356,7 +2522,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           session,
           identityMap,
         })
-        if (syncedId) strippedBody.toUserId = syncedId
+        if (!syncedId) {
+          return jsonResponse({ error: "failed to sync target user on node" }, 502)
+        }
+        strippedBody.toUserId = syncedId
       }
 
       bodyBytes = encoder.encode(JSON.stringify(strippedBody))

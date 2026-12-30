@@ -79,6 +79,37 @@ func (a *App) handleInternalUserSync(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"user": user})
 }
 
+func (a *App) handleInternalRevokeUserSessions(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email          string `json:"email"`
+		RevokedAfterMs int64  `json:"revokedAfterMs"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		badRequest(w, err)
+		return
+	}
+	email := normalizeEmail(req.Email)
+	if email == "" || !strings.Contains(email, "@") {
+		badRequest(w, fmt.Errorf("invalid email"))
+		return
+	}
+	user, _, err := a.userByEmail(r.Context(), email)
+	if err != nil {
+		respondJSON(w, http.StatusOK, map[string]any{"ok": true, "found": false})
+		return
+	}
+	revokedAfterMs, err := a.recordGatewaySessionRevokedAfter(r.Context(), a.db, user.ID, req.RevokedAfterMs)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"found":          true,
+		"revokedAfterMs": revokedAfterMs,
+	})
+}
+
 func (a *App) handleInternalRelayMap(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.db.QueryContext(r.Context(), `SELECT name FROM domains WHERE status='active' ORDER BY name ASC`)
 	if err != nil {

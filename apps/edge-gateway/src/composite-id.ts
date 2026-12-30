@@ -114,3 +114,36 @@ export function stripIdsDeep<T>(value: T, knownNodeIds: ReadonlySet<string>): T 
   }
   return walk(value) as T
 }
+
+export function collectCompositeNodeIdsDeep(
+  value: unknown,
+  knownNodeIds: ReadonlySet<string>
+): Set<string> {
+  const found = new Set<string>()
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) {
+      for (const item of v) walk(item)
+      return
+    }
+    if (!v || typeof v !== "object") return
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (ID_FIELDS.has(k) && typeof val === "string") {
+        const parsed = parseCompositeId(val, knownNodeIds)
+        if (parsed) found.add(parsed.nodeId)
+      } else if (ID_ARRAY_FIELDS.has(k) && Array.isArray(val)) {
+        for (const item of val) {
+          if (typeof item === "string") {
+            const parsed = parseCompositeId(item, knownNodeIds)
+            if (parsed) found.add(parsed.nodeId)
+          } else {
+            walk(item)
+          }
+        }
+      } else if (val && typeof val === "object") {
+        walk(val)
+      }
+    }
+  }
+  walk(value)
+  return found
+}

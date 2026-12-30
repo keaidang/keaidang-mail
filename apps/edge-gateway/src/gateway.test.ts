@@ -24,15 +24,15 @@ function makeEnv(withKV = true): EdgeEnv {
     KEAIDANG_ROUTING_KV: withKV ? createMemoryKV() : undefined,
     NODE_SG_ORIGIN_URL: "https://sg.example.test",
     NODE_SG_GATEWAY_SECRET: "sg-secret-1234567890",
-    NODE_SG_NAME: "新加坡节点",
+    NODE_SG_NAME: "Node A",
     NODE_US_ORIGIN_URL: "https://us.example.test",
     NODE_US_GATEWAY_SECRET: "us-secret-1234567890",
-    NODE_US_NAME: "布法罗节点",
+    NODE_US_NAME: "Node B",
     PRIMARY_AUTH_NODE: "sg",
     EDGE_SESSION_SECRET: "edge-session-master-secret-32bytes!",
     PRESIGN_HMAC_KEY: "presign-secret-32bytes-minimum!",
     USER_IDENTITY_MAP: JSON.stringify({
-      "k@9o.pw": { sg: "k@9o.pw", us: "k@cg.ax" },
+      "k@alpha.test": { sg: "k@alpha.test", us: "k@beta.test" },
     }),
   }
 }
@@ -46,7 +46,7 @@ test("composite-id encode, parse, prefix, and strip roundtrip", () => {
   const prefixed = prefixIdsDeep(
     { items: [{ id: "mbx_1", domainId: "dom_1", localPart: "a!#$%" }] },
     "us",
-    "布法罗节点",
+    "Node B",
     false
   )
   assert.equal(prefixed.items[0].id, "us~mbx_1")
@@ -115,21 +115,27 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
       }
       return new Response(
         JSON.stringify({
-          user: { id: "usr_k", email: "k@9o.pw", displayName: "K", role: "admin", twoFactorEnabled: true },
+          user: { id: "usr_k", email: "k@alpha.test", displayName: "K", role: "admin", twoFactorEnabled: true },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
 
+    if (url === "https://sg.example.test/api/me" && method === "GET") {
+      return new Response(
+        JSON.stringify({ user: { id: "usr_k", email: "k@alpha.test", role: "admin", disabled: false } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
     if (url === "https://sg.example.test/api/admin/domains" && method === "GET") {
       return new Response(
-        JSON.stringify({ items: [{ id: "dom_sg1", name: "9o.pw", status: "active" }] }),
+        JSON.stringify({ items: [{ id: "dom_sg1", name: "alpha.test", status: "active" }] }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
     if (url === "https://us.example.test/api/admin/domains" && method === "GET") {
       return new Response(
-        JSON.stringify({ items: [{ id: "dom_us1", name: "cg.ax", status: "active" }] }),
+        JSON.stringify({ items: [{ id: "dom_us1", name: "beta.test", status: "active" }] }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
@@ -146,8 +152,8 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
       return new Response(
         JSON.stringify({
           items: [
-            { id: "mbx_sg1", address: "k@9o.pw", status: "active" },
-            { id: "mbx_sg2", address: "k@ntzt.cn", status: "active" },
+            { id: "mbx_sg1", address: "k@alpha.test", status: "active" },
+            { id: "mbx_sg2", address: "k@gamma.test", status: "active" },
           ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -157,8 +163,8 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
       return new Response(
         JSON.stringify({
           items: [
-            { id: "mbx_us_empty", address: "k@keaidang.top", status: "active" },
-            { id: "mbx_us1", address: "k@cg.ax", status: "active" },
+            { id: "mbx_us_empty", address: "k@delta.test", status: "active" },
+            { id: "mbx_us1", address: "k@beta.test", status: "active" },
           ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -219,10 +225,10 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
   try {
     // Step 1: Login step 1 triggers optional OTP challenge
     const step1 = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/login", {
+      request: new Request("https://work.alpha.test/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "k@9o.pw", password: "secret" }),
+        body: JSON.stringify({ email: "k@alpha.test", password: "secret" }),
       }),
       env,
     })
@@ -232,7 +238,7 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
 
     // Step 2: Submit OTP code -> mints encrypted Edge Session Cookie
     const step2 = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/login", {
+      request: new Request("https://work.alpha.test/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ challengeToken: "chl_otp_1", twoFactorCode: "123456" }),
@@ -246,7 +252,7 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
 
     // Step 3: Create domain on US node -> strips nodeId, returns us~dom_newus
     const createDom = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/domains", {
+      request: new Request("https://work.alpha.test/api/admin/domains", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookieHeader },
         body: JSON.stringify({ name: "new-us.example", nodeId: "us" }),
@@ -259,9 +265,9 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     assert.equal(createdDom.nodeId, "us")
 
     // Step 4: Unified Inbox merges ALL active mailboxes across US + SG ordered by receivedAt DESC
-    // (including secondary mailboxes when the oldest mailbox on a node is empty) and maps k@9o.pw -> k@cg.ax on US
+    // (including secondary mailboxes when the oldest mailbox on a node is empty) and maps k@alpha.test -> k@beta.test on US
     const inbox = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/messages?mailboxId=all&limit=30", {
+      request: new Request("https://work.alpha.test/api/mail/messages?mailboxId=all&limit=30", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -274,11 +280,11 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
     assert.equal(inboxData.items[1].id, "sg~msg_sg1")
     assert.equal(inboxData.items[2].id, "sg~msg_sg2")
     const usCall = calls.find((c) => c.url.includes("us.example.test/api/mail/messages") && c.url.includes("mailboxId=mbx_us1"))
-    assert.equal(usCall?.actAs, "k@cg.ax")
+    assert.equal(usCall?.actAs, "k@beta.test")
 
     // Step 5: Cross-root-domain attachment streams 200 with zero Location/origin leak
     const att = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/attachments/us~att_999", {
+      request: new Request("https://work.alpha.test/api/mail/attachments/us~att_999", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -315,7 +321,7 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
 
     // Step 6: Cross-root-domain presign-send returns same-origin stream-send URL (no origin leak)
     const schedTicket = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/gateway/presign-send", {
+      request: new Request("https://work.alpha.test/api/gateway/presign-send", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookieHeader },
         body: JSON.stringify({
@@ -344,7 +350,7 @@ test("multi-user optional OTP login, node-selected domain creation, unified inbo
 
     // Step 6b: POST /api/gateway/stream-send streams body to US presigned endpoint and prefixes IDs
     const streamedRes = await handleGatewayRequest({
-      request: new Request(`https://work.9o.pw${schedJson.url}`, {
+      request: new Request(`https://work.alpha.test${schedJson.url}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookieHeader },
         body: JSON.stringify({
@@ -415,7 +421,7 @@ test("idempotent GET retries once with a fresh HMAC nonce on transient 504; POST
 
   try {
     const getRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/public/settings", { method: "GET" }),
+      request: new Request("https://work.alpha.test/api/public/settings", { method: "GET" }),
       env,
     })
     assert.equal(getRes.status, 200)
@@ -424,10 +430,10 @@ test("idempotent GET retries once with a fresh HMAC nonce on transient 504; POST
     assert.notEqual(nonces[0], nonces[1], "retry must mint a brand-new nonce")
 
     const postRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/login", {
+      request: new Request("https://work.alpha.test/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "k@9o.pw", password: "pw" }),
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
       }),
       env,
     })
@@ -448,7 +454,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
     if (url === "https://sg.example.test/api/auth/login" && method === "POST") {
       return new Response(
         JSON.stringify({
-          user: { id: "usr_e", email: "e@9o.pw", displayName: "Regular", role: "user" },
+          user: { id: "usr_e", email: "e@alpha.test", displayName: "Regular", role: "user" },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
@@ -468,10 +474,10 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
 
   try {
     const login = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/login", {
+      request: new Request("https://work.alpha.test/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "e@9o.pw", password: "pw" }),
+        body: JSON.stringify({ email: "e@alpha.test", password: "pw" }),
       }),
       env,
     })
@@ -482,17 +488,17 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
 
     // 1. /api/internal/* and /api/open/* must NEVER be proxied (404)
     const internalSync = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/internal/users/sync", {
+      request: new Request("https://work.alpha.test/api/internal/users/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookieHeader },
-        body: JSON.stringify({ email: "e@9o.pw", role: "admin" }),
+        body: JSON.stringify({ email: "e@alpha.test", role: "admin" }),
       }),
       env,
     })
     assert.equal(internalSync.status, 404)
 
     const internalRelay = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/internal/relay-map", {
+      request: new Request("https://work.alpha.test/api/internal/relay-map", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -501,7 +507,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
     assert.equal(internalRelay.status, 404)
 
     const openApi = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/open/v1/domains", {
+      request: new Request("https://work.alpha.test/api/open/v1/domains", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -512,7 +518,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
     // 2. Path traversal must be blocked (WHATWG URL normalizes /%2e%2e/ -> /api/internal/* -> 404;
     //    encoded backslash / non-normalized traversal sequences -> 400)
     const traversalNormalized = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/%2e%2e/internal/node-info", {
+      request: new Request("https://work.alpha.test/api/mail/%2e%2e/internal/node-info", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -521,7 +527,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
     assert.equal(traversalNormalized.status, 404)
 
     const traversalRaw = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/foo%2e%2e%2fbar", {
+      request: new Request("https://work.alpha.test/api/mail/foo%2e%2e%2fbar", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -531,7 +537,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
 
     // 3. Regular user must get 403 on admin gateway endpoints
     const nodesRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/gateway/nodes", {
+      request: new Request("https://work.alpha.test/api/gateway/nodes", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -540,7 +546,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
     assert.equal(nodesRes.status, 403)
 
     const adminAtt = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/attachments/sg~att_1", {
+      request: new Request("https://work.alpha.test/api/admin/attachments/sg~att_1", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -549,7 +555,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
     assert.equal(adminAtt.status, 403)
 
     const adminDomCreate = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/domains", {
+      request: new Request("https://work.alpha.test/api/admin/domains", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookieHeader },
         body: JSON.stringify({ name: "evil.test", nodeId: "sg" }),
@@ -561,7 +567,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
 
     // 4. Non-admin hitting fan-out admin lists must receive 403, not degraded 200
     const adminOverview = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/overview", {
+      request: new Request("https://work.alpha.test/api/admin/overview", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -570,7 +576,7 @@ test("security boundaries block /api/internal, /api/open, path traversal, and no
     assert.equal(adminOverview.status, 403)
 
     const adminDomList = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/domains", {
+      request: new Request("https://work.alpha.test/api/admin/domains", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -595,7 +601,7 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
     if (url === "https://sg.example.test/api/auth/login") {
       return new Response(
         JSON.stringify({
-          user: { id: "usr_k", email: "k@9o.pw", displayName: "K", role: "admin" },
+          user: { id: "usr_k", email: "k@alpha.test", displayName: "K", role: "admin" },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
@@ -604,8 +610,8 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
       return new Response(
         JSON.stringify({
           items: [
-            { id: "mbx_bang", address: "!@9o.pw", status: "active" },
-            { id: "mbx_k9o", address: "k@9o.pw", status: "active" },
+            { id: "mbx_bang", address: "!@alpha.test", status: "active" },
+            { id: "mbx_ka", address: "k@alpha.test", status: "active" },
           ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -614,13 +620,19 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
     if (url.startsWith("https://us.example.test/api/mail/mailboxes")) {
       return new Response(
         JSON.stringify({
-          items: [{ id: "mbx_kcg", address: "k@cg.ax", status: "active" }],
+          items: [{ id: "mbx_kb", address: "k@beta.test", status: "active" }],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
-    if (url === "https://us.example.test/api/me/stats?mailboxId=mbx_kcg") {
+    if (url === "https://us.example.test/api/me/stats?mailboxId=mbx_kb") {
       return new Response(JSON.stringify({ totalMessages: 42, unreadMessages: 3 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/me/signatures/default?mailboxId=mbx_kb") {
+      return new Response(JSON.stringify({ signature: null }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       })
@@ -631,16 +643,16 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
         headers: { "Content-Type": "application/json" },
       })
     }
-    if (url === "https://us.example.test/api/admin/messages?mailboxId=mbx_kcg") {
+    if (url === "https://us.example.test/api/admin/messages?mailboxId=mbx_kb") {
       return new Response(
-        JSON.stringify({ items: [{ id: "msg_u1", mailboxId: "mbx_kcg", subject: "US Admin Hit" }] }),
+        JSON.stringify({ items: [{ id: "msg_u1", mailboxId: "mbx_kb", subject: "US Admin Hit" }] }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
-    if (url === "https://sg.example.test/api/admin/users?limit=200") {
+    if (url === "https://sg.example.test/api/admin/users") {
       return new Response(
         JSON.stringify({
-          items: [{ id: "usr_k", email: "k@9o.pw", displayName: "K", role: "admin", disabled: false }],
+          items: [{ id: "usr_k", email: "k@alpha.test", displayName: "K", role: "admin", disabled: false }],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
@@ -652,7 +664,7 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
       })
     }
     if (url === "https://us.example.test/api/admin/mailboxes" && method === "POST") {
-      return new Response(JSON.stringify({ id: "mbx_new_us", address: "ops@cg.ax" }), {
+      return new Response(JSON.stringify({ id: "mbx_new_us", address: "ops@beta.test" }), {
         status: 201,
         headers: { "Content-Type": "application/json" },
       })
@@ -665,10 +677,10 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
 
   try {
     const login = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/login", {
+      request: new Request("https://work.alpha.test/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "k@9o.pw", password: "pw" }),
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
       }),
       env,
     })
@@ -676,7 +688,7 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
 
     // 1. Multi-segment composite path strips BOTH messageId and labelId
     const rmLabel = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/messages/us~msg_1/labels/us~lbl_2", {
+      request: new Request("https://work.alpha.test/api/mail/messages/us~msg_1/labels/us~lbl_2", {
         method: "DELETE",
         headers: { Cookie: cookieHeader },
       }),
@@ -691,7 +703,7 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
 
     // 2. Conflicting node prefixes in path return 400
     const conflict = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/messages/us~msg_1/labels/sg~lbl_2", {
+      request: new Request("https://work.alpha.test/api/mail/messages/us~msg_1/labels/sg~lbl_2", {
         method: "DELETE",
         headers: { Cookie: cookieHeader },
       }),
@@ -701,7 +713,7 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
 
     // 3. GET /api/mail/mailboxes?owned=1 omits virtual "all" and forwards owned=1
     const ownedRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/mailboxes?owned=1", {
+      request: new Request("https://work.alpha.test/api/mail/mailboxes?owned=1", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -711,9 +723,9 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
     assert.equal(ownedData.items.some((m) => m.id === "all"), false)
     assert.ok(calls.some((c) => c.url === "https://sg.example.test/api/mail/mailboxes?owned=1"))
 
-    // 4. presign-send with mailboxId="all" resolves to k@9o.pw (not alphabetical !@9o.pw)
+    // 4. presign-send with mailboxId="all" resolves to k@alpha.test (not alphabetical !@alpha.test)
     const presignAll = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/gateway/presign-send", {
+      request: new Request("https://work.alpha.test/api/gateway/presign-send", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookieHeader },
         body: JSON.stringify({ mailboxId: "all", kind: "send" }),
@@ -721,11 +733,11 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
       env,
     })
     const presignData = (await presignAll.json()) as { payloadMailboxId: string }
-    assert.equal(presignData.payloadMailboxId, "mbx_k9o")
+    assert.equal(presignData.payloadMailboxId, "mbx_ka")
 
-    // 5. /api/me/stats?mailboxId=us~mbx_kcg routes stripped to US
+    // 5. /api/me/stats?mailboxId=us~mbx_kb routes stripped to US
     const statsRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/me/stats?mailboxId=us~mbx_kcg", {
+      request: new Request("https://work.alpha.test/api/me/stats?mailboxId=us~mbx_kb", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -735,9 +747,9 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
     const statsData = (await statsRes.json()) as { totalMessages: number }
     assert.equal(statsData.totalMessages, 42)
 
-    // 6. /api/me/signatures/default?mailboxId=us~mbx_kcg drops US mailboxId when querying SG
+    // 6. /api/me/signatures/default?mailboxId=us~mbx_kb never falls back to SG primary signature
     const sigRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/me/signatures/default?mailboxId=us~mbx_kcg", {
+      request: new Request("https://work.alpha.test/api/me/signatures/default?mailboxId=us~mbx_kb", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -745,11 +757,11 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
     })
     assert.equal(sigRes.status, 200)
     const sigData = (await sigRes.json()) as { signature?: { content?: string } }
-    assert.equal(sigData.signature?.content, "Best, K")
+    assert.equal(sigData.signature ?? null, null)
 
-    // 7. /api/admin/messages?mailboxId=us~mbx_kcg routes directly to US with stripped mailboxId
+    // 7. /api/admin/messages?mailboxId=us~mbx_kb routes directly to US with stripped mailboxId
     const adminMsgs = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/messages?mailboxId=us~mbx_kcg", {
+      request: new Request("https://work.alpha.test/api/admin/messages?mailboxId=us~mbx_kb", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -760,9 +772,9 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
     assert.equal(adminMsgData.items.length, 1)
     assert.equal(adminMsgData.items[0].id, "us~msg_u1")
 
-    // 8. POST /api/admin/mailboxes on US resolves mapped email k@cg.ax when syncing shadow user
+    // 8. POST /api/admin/mailboxes on US resolves mapped email k@beta.test when syncing shadow user
     const createMbx = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/mailboxes", {
+      request: new Request("https://work.alpha.test/api/admin/mailboxes", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookieHeader },
         body: JSON.stringify({ domainId: "us~dom_us1", userId: "usr_k", localPart: "ops" }),
@@ -772,7 +784,7 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
     assert.equal(createMbx.status, 201)
     const syncCall = calls.find((c) => c.url === "https://us.example.test/api/internal/users/sync")
     assert.ok(syncCall, "must sync shadow user on secondary node")
-    assert.equal((JSON.parse(syncCall.body) as { email: string }).email, "k@cg.ax")
+    assert.equal((JSON.parse(syncCall.body) as { email: string }).email, "k@beta.test")
   } finally {
     globalThis.fetch = origFetch
   }
@@ -812,14 +824,14 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     if (url === "https://sg.example.test/api/auth/login") {
       const req = JSON.parse(body) as { email?: string }
-      const email = req.email || "k@9o.pw"
+      const email = req.email || "k@alpha.test"
       return new Response(
         JSON.stringify({
           user: {
-            id: email === "k@9o.pw" ? "usr_k" : "usr_coll",
+            id: email === "k@alpha.test" ? "usr_k" : "usr_coll",
             email,
             displayName: email,
-            role: email === "k@9o.pw" ? "admin" : "user",
+            role: email === "k@alpha.test" ? "admin" : "user",
           },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -828,7 +840,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
     if (url === "https://sg.example.test/api/admin/users/usr_bob" && method === "POST") {
       // Flat User object (matches real Go handleUpdateUser)
       return new Response(
-        JSON.stringify({ id: "usr_bob", email: "bob@9o.pw", displayName: "Bob", role: "user", disabled: true }),
+        JSON.stringify({ id: "usr_bob", email: "bob@alpha.test", displayName: "Bob", role: "user", disabled: true }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
@@ -838,13 +850,13 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
         headers: { "Content-Type": "application/json" },
       })
     }
-    if (url === "https://sg.example.test/api/admin/users?limit=200") {
+    if (url === "https://sg.example.test/api/admin/users") {
       return new Response(
         JSON.stringify({
           items: [
-            { id: "usr_k", email: "k@9o.pw", displayName: "K", role: "admin", disabled: false },
-            { id: "usr_del", email: "del@9o.pw", displayName: "Del", role: "user", disabled: false },
-            { id: "usr_bob", email: "bob@9o.pw", displayName: "Bob", role: "user", disabled: false },
+            { id: "usr_k", email: "k@alpha.test", displayName: "K", role: "admin", disabled: false },
+            { id: "usr_del", email: "del@alpha.test", displayName: "Del", role: "user", disabled: false },
+            { id: "usr_bob", email: "bob@alpha.test", displayName: "Bob", role: "user", disabled: false },
           ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -977,29 +989,29 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
   }) as typeof fetch
 
   try {
-    // 2. Registering mapped target email k@cg.ax on primary node is blocked (403)
+    // 2. Registering mapped target email k@beta.test on primary node is blocked (403)
     const regCollision = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/register", {
+      request: new Request("https://work.alpha.test/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "k@cg.ax", password: "Password123!" }),
+        body: JSON.stringify({ email: "k@beta.test", password: "Password123!" }),
       }),
       env,
     })
     assert.equal(regCollision.status, 403)
 
-    // 3. Even if an account k@cg.ax existed on SG, it cannot act as k@cg.ax on US (403)
+    // 3. Even if an account k@beta.test existed on SG, it cannot act as k@beta.test on US (403)
     const collLogin = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/login", {
+      request: new Request("https://work.alpha.test/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "k@cg.ax", password: "pw" }),
+        body: JSON.stringify({ email: "k@beta.test", password: "pw" }),
       }),
       env,
     })
     const collCookie = (collLogin.headers.get("Set-Cookie") || "").split(";")[0]
     const collHit = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/me/cleanup", {
+      request: new Request("https://work.alpha.test/api/me/cleanup", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: collCookie },
         body: JSON.stringify({ mailboxId: "us~mbx_u1", target: "empty-trash" }),
@@ -1010,10 +1022,10 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     // Admin login
     const adminLogin = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/login", {
+      request: new Request("https://work.alpha.test/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "k@9o.pw", password: "pw" }),
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
       }),
       env,
     })
@@ -1021,7 +1033,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     // 4. Flat user update and DELETE pre-lookup both sync to US
     const updUser = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/users/usr_bob", {
+      request: new Request("https://work.alpha.test/api/admin/users/usr_bob", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: adminCookie },
         body: JSON.stringify({ displayName: "Bob", role: "user", disabled: true }),
@@ -1033,13 +1045,13 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
       calls.some(
         (c) =>
           c.url === "https://us.example.test/api/internal/users/sync" &&
-          c.body.includes('"email":"bob@9o.pw"') &&
+          c.body.includes('"email":"bob@alpha.test"') &&
           c.body.includes('"disabled":true')
       )
     )
 
     const delUser = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/users/usr_del", {
+      request: new Request("https://work.alpha.test/api/admin/users/usr_del", {
         method: "DELETE",
         headers: { Cookie: adminCookie },
       }),
@@ -1050,14 +1062,14 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
       calls.some(
         (c) =>
           c.url === "https://us.example.test/api/internal/users/sync" &&
-          c.body.includes('"email":"del@9o.pw"') &&
+          c.body.includes('"email":"del@alpha.test"') &&
           c.body.includes('"disabled":true')
       )
     )
 
     // 5. Edit US mailbox & push-request map SG userId/toUserId
     const editMbx = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/mailboxes/us~mbx_u1", {
+      request: new Request("https://work.alpha.test/api/admin/mailboxes/us~mbx_u1", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: adminCookie },
         body: JSON.stringify({ userId: "usr_bob", displayName: "Ops", quotaMb: 1024, status: "active" }),
@@ -1067,7 +1079,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
     assert.equal(editMbx.status, 200)
 
     const pushReq = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/me/mailboxes/us~mbx_u1/push-requests", {
+      request: new Request("https://work.alpha.test/api/me/mailboxes/us~mbx_u1/push-requests", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: adminCookie },
         body: JSON.stringify({ mailboxId: "us~mbx_u1", toUserId: "usr_bob" }),
@@ -1078,7 +1090,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     // 6. Personal cleanup & US default signature route directly to US
     const cleanupRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/me/cleanup", {
+      request: new Request("https://work.alpha.test/api/me/cleanup", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: adminCookie },
         body: JSON.stringify({ mailboxId: "us~mbx_u1", target: "empty-trash" }),
@@ -1088,7 +1100,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
     assert.equal(cleanupRes.status, 200)
 
     const usSig = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/me/signatures/default?mailboxId=us~mbx_u1", {
+      request: new Request("https://work.alpha.test/api/me/signatures/default?mailboxId=us~mbx_u1", {
         method: "GET",
         headers: { Cookie: adminCookie },
       }),
@@ -1100,7 +1112,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     // 7. Presign-send rejects cross-node draftId mismatch; Step 13 rejects path-vs-query conflict
     const badPresign = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/gateway/presign-send", {
+      request: new Request("https://work.alpha.test/api/gateway/presign-send", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: adminCookie },
         body: JSON.stringify({ mailboxId: "us~mbx_u1", kind: "draft_update", draftId: "sg~drf_1" }),
@@ -1110,7 +1122,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
     assert.equal(badPresign.status, 400)
 
     const pqConflict = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/messages/us~msg_1?mailboxId=sg~mbx_1", {
+      request: new Request("https://work.alpha.test/api/mail/messages/us~msg_1?mailboxId=sg~mbx_1", {
         method: "GET",
         headers: { Cookie: adminCookie },
       }),
@@ -1120,7 +1132,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     // 8. Unified stats computes exact quotaUsedPct (150/1500 = 10%, NOT 20%) without fake fields
     const statsAll = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/me/stats?mailboxId=all", {
+      request: new Request("https://work.alpha.test/api/me/stats?mailboxId=all", {
         method: "GET",
         headers: { Cookie: adminCookie },
       }),
@@ -1133,7 +1145,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     // 9. Unified folders prefixes custom US folder ID
     const flds = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/folders?mailboxId=all", {
+      request: new Request("https://work.alpha.test/api/mail/folders?mailboxId=all", {
         method: "GET",
         headers: { Cookie: adminCookie },
       }),
@@ -1147,7 +1159,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     // 10. Admin messages returns merged nextCursor; native mailboxId=all returns totalCount in 2 calls
     const adm = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/admin/messages", {
+      request: new Request("https://work.alpha.test/api/admin/messages", {
         method: "GET",
         headers: { Cookie: adminCookie },
       }),
@@ -1159,7 +1171,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 
     const beforeMsgs = calls.length
     const fastAll = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/messages?mailboxId=all&limit=20", {
+      request: new Request("https://work.alpha.test/api/mail/messages?mailboxId=all&limit=20", {
         method: "GET",
         headers: { Cookie: adminCookie },
       }),
@@ -1176,7 +1188,7 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
 test("PGP endpoints route to primary node and raw message endpoint preserves RFC 822 bytes", async () => {
   const env = makeEnv(false)
   const calls: Array<{ url: string; method: string }> = []
-  const rawEml = "From: a@example.com\r\nTo: k@cg.ax\r\nSubject: ...\r\n\r\nciphertext\r\n"
+  const rawEml = "From: a@example.com\r\nTo: k@beta.test\r\nSubject: ...\r\n\r\nciphertext\r\n"
   const origFetch = globalThis.fetch
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
@@ -1185,13 +1197,13 @@ test("PGP endpoints route to primary node and raw message endpoint preserves RFC
     if (url === "https://sg.example.test/api/auth/login") {
       return new Response(
         JSON.stringify({
-          user: { id: "usr_k", email: "k@9o.pw", displayName: "K", role: "admin" },
+          user: { id: "usr_k", email: "k@alpha.test", displayName: "K", role: "admin" },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
     if (url === "https://sg.example.test/api/me/pgp/keys") {
-      return new Response(JSON.stringify({ items: [{ id: "pgpk_1", mailboxAddress: "k@9o.pw" }] }), {
+      return new Response(JSON.stringify({ items: [{ id: "pgpk_1", mailboxAddress: "k@alpha.test" }] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       })
@@ -1213,17 +1225,17 @@ test("PGP endpoints route to primary node and raw message endpoint preserves RFC
 
   try {
     const login = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/auth/login", {
+      request: new Request("https://work.alpha.test/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "k@9o.pw", password: "pw" }),
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
       }),
       env,
     })
     const cookieHeader = (login.headers.get("Set-Cookie") || "").split(";")[0]
 
     const pgpRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/me/pgp/keys", {
+      request: new Request("https://work.alpha.test/api/me/pgp/keys", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -1233,7 +1245,7 @@ test("PGP endpoints route to primary node and raw message endpoint preserves RFC
     assert.ok(calls.some((c) => c.url === "https://sg.example.test/api/me/pgp/keys"))
 
     const rawRes = await handleGatewayRequest({
-      request: new Request("https://work.9o.pw/api/mail/messages/us~mail_raw1/raw", {
+      request: new Request("https://work.alpha.test/api/mail/messages/us~mail_raw1/raw", {
         method: "GET",
         headers: { Cookie: cookieHeader },
       }),
@@ -1244,6 +1256,237 @@ test("PGP endpoints route to primary node and raw message endpoint preserves RFC
     assert.equal(rawRes.headers.get("Content-Disposition"), 'attachment; filename="message.eml"')
     assert.equal(await rawRes.text(), rawEml)
     assert.ok(calls.some((c) => c.url === "https://us.example.test/api/mail/messages/mail_raw1/raw"))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test("security hardening: session cookie/secret guards, fresh admin recheck, domain index fail-closed, body/query conflict, invalid JSON, sync failure, and 403 mailbox skip", async () => {
+  resetGatewayCachesForTest()
+  const env = makeEnv(false)
+  const calls: Array<{ url: string; method: string; body: string; iat: string | null }> = []
+  let roleOnPrimary: "admin" | "user" = "admin"
+  let usDomainsFail = false
+  let usSyncFail = false
+  let usMailboxes403 = false
+  const issuedMs = Date.now() - 5000
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const method = init?.method || "GET"
+    const headers = new Headers(init?.headers)
+    const body = init?.body ? new TextDecoder().decode(init.body as Uint8Array) : ""
+    calls.push({ url, method, body, iat: headers.get("X-Keaidang-Session-Iat") })
+
+    if (url === "https://sg.example.test/api/auth/login") {
+      return new Response(
+        JSON.stringify({ user: { id: "usr_k", email: "k@alpha.test", displayName: "K", role: "admin" } }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Keaidang-Session-Issued-At": String(issuedMs),
+          },
+        }
+      )
+    }
+    if (url === "https://sg.example.test/api/me") {
+      return new Response(
+        JSON.stringify({ user: { id: "usr_k", email: "k@alpha.test", role: roleOnPrimary, disabled: false } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://sg.example.test/api/me/password" && method === "POST") {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Keaidang-Session-Issued-At": String(issuedMs + 6000),
+        },
+      })
+    }
+    if (url === "https://sg.example.test/api/admin/domains" && method === "GET") {
+      return new Response(JSON.stringify({ items: [{ id: "dom_s1", name: "alpha.test" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/admin/domains" && method === "GET") {
+      if (usDomainsFail) return new Response("down", { status: 503 })
+      return new Response(JSON.stringify({ items: [{ id: "dom_u1", name: "beta.test" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://sg.example.test/api/admin/users") {
+      return new Response(
+        JSON.stringify({ items: [{ id: "usr_bob", email: "bob@alpha.test", displayName: "Bob", role: "user", disabled: false }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://us.example.test/api/internal/users/sync") {
+      if (usSyncFail) return new Response("err", { status: 500 })
+      return new Response(JSON.stringify({ user: { id: "usr_bob_us" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://sg.example.test/api/mail/mailboxes") {
+      return new Response(JSON.stringify({ items: [{ id: "mbx_s1", address: "k@alpha.test", status: "active" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/mail/mailboxes") {
+      if (usMailboxes403) return new Response(JSON.stringify({ error: "forbidden" }), { status: 403, headers: { "Content-Type": "application/json" } })
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } })
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })
+  }) as typeof fetch
+
+  try {
+    const login = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
+      }),
+      env,
+    })
+    const hostCookie = (login.headers.get("Set-Cookie") || "").split(";")[0]
+    const plainCookie = hostCookie.replace(/^__Host-/, "")
+
+    // HTTPS must ignore non-__Host- cookie
+    const tossed = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me", { headers: { Cookie: plainCookie } }),
+      env,
+    })
+    assert.equal(tossed.status, 401)
+
+    // Missing EDGE_SESSION_SECRET must throw rather than falling back to node HMAC secret
+    const noSecretEnv: EdgeEnv = { ...env, EDGE_SESSION_SECRET: "" }
+    await assert.rejects(() =>
+      handleGatewayRequest({
+        request: new Request("https://work.alpha.test/api/me", { headers: { Cookie: hostCookie } }),
+        env: noSecretEnv,
+      })
+    )
+
+    // Session iat propagates to primary node
+    const meOk = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me", { headers: { Cookie: hostCookie } }),
+      env,
+    })
+    assert.equal(meOk.status, 200)
+    assert.equal(calls.at(-1)?.iat, String(issuedMs))
+
+    // Malformed JSON returns 400
+    for (const ep of ["/api/gateway/presign-send", "/api/admin/domains", "/api/admin/mailboxes"]) {
+      const bad = await handleGatewayRequest({
+        request: new Request("https://work.alpha.test" + ep, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: hostCookie },
+          body: "{not-json",
+        }),
+        env,
+      })
+      assert.equal(bad.status, 400, ep + " must return 400 on malformed JSON")
+    }
+
+    // Multi-query conflict on admin list and deep JSON body conflict return 400
+    const admConflict = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/messages?domainId=us~dom_u1&mailboxId=sg~mbx_s1", {
+        method: "GET",
+        headers: { Cookie: hostCookie },
+      }),
+      env,
+    })
+    assert.equal(admConflict.status, 400)
+    const bodyConflict = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/mail/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: hostCookie },
+        body: JSON.stringify({ mailboxId: "us~mbx_1", labelIds: ["sg~lbl_2"] }),
+      }),
+      env,
+    })
+    assert.equal(bodyConflict.status, 400)
+
+    // Fail-closed on domain creation when secondary node fails
+    usDomainsFail = true
+    const dom503 = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/domains", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: hostCookie },
+        body: JSON.stringify({ name: "gamma-new.test", nodeId: "sg" }),
+      }),
+      env,
+    })
+    assert.equal(dom503.status, 503)
+    usDomainsFail = false
+
+    // Secondary user sync failure returns 502 instead of forwarding primary userId
+    usSyncFail = true
+    const mbx502 = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/mailboxes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: hostCookie },
+        body: JSON.stringify({ domainId: "us~dom_u1", userId: "usr_bob", localPart: "ops" }),
+      }),
+      env,
+    })
+    assert.equal(mbx502.status, 502)
+    usSyncFail = false
+
+    // 403 on secondary mailbox list must not flag degraded node header
+    usMailboxes403 = true
+    const mbxList = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/mail/mailboxes", {
+        method: "GET",
+        headers: { Cookie: hostCookie },
+      }),
+      env,
+    })
+    assert.equal(mbxList.status, 200)
+    assert.equal(mbxList.headers.get("X-Keaidang-Degraded-Nodes"), null)
+    usMailboxes403 = false
+
+    // Password change calls /api/internal/users/revoke-sessions on secondary node and refreshes cookie iat
+    const pwdRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: hostCookie },
+        body: JSON.stringify({ currentPassword: "old", newPassword: "new" }),
+      }),
+      env,
+    })
+    assert.equal(pwdRes.status, 200)
+    assert.ok(pwdRes.headers.get("Set-Cookie")?.startsWith("__Host-keaidang_edge_session="))
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.url === "https://us.example.test/api/internal/users/revoke-sessions" &&
+          c.body.includes('"email":"k@beta.test"')
+      )
+    )
+
+    // Demoted admin with stale cookie gets 403 on /api/gateway/nodes, export-topology, and POST /api/admin/domains
+    roleOnPrimary = "user"
+    for (const [m, ep, b] of [
+      ["GET", "/api/gateway/nodes", undefined],
+      ["GET", "/api/gateway/export-topology", undefined],
+      ["POST", "/api/admin/domains", JSON.stringify({ name: "evil.test", nodeId: "sg" })],
+    ] as const) {
+      const denied = await handleGatewayRequest({
+        request: new Request("https://work.alpha.test" + ep, {
+          method: m,
+          headers: { Cookie: hostCookie, ...(b ? { "Content-Type": "application/json" } : {}) },
+          body: b,
+        }),
+        env,
+      })
+      assert.equal(denied.status, 403, m + " " + ep + " must reject demoted admin")
+    }
   } finally {
     globalThis.fetch = origFetch
   }
