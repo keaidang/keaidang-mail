@@ -88,6 +88,7 @@ export * from "./api-types"
 export type { PGPContactKey, PGPLookupEntry, PGPPublishApiResponse, PGPUserKey }
 
 const REQUEST_TIMEOUT_MS = 15_000
+const RAW_MESSAGE_TIMEOUT_MS = 30_000
 const MAIL_DELIVERY_TIMEOUT_MS = 60_000
 const EDGE_DIRECT_UPLOAD_THRESHOLD_BYTES = 700_000
 const IS_EDGE_GATEWAY = import.meta.env.VITE_GATEWAY_MODE === "edge"
@@ -176,17 +177,6 @@ async function sendViaGatewayOrPresigned<T>(
   })
 }
 
-let backupTargetNodeId = ""
-let settingsTargetNodeId = ""
-
-export function setBackupTargetNode(nodeId: string) {
-  backupTargetNodeId = nodeId.trim()
-}
-
-export function setSettingsTargetNode(nodeId: string) {
-  settingsTargetNodeId = nodeId.trim()
-}
-
 async function request<T>(
   path: string,
   init: RequestInit & { timeoutMs?: number; targetNode?: string } = {}
@@ -201,15 +191,7 @@ async function request<T>(
   }
   try {
     const headers = new Headers(initHeaders)
-    const effectiveNode =
-      targetNode?.trim() ||
-      (path.startsWith("/api/admin/backups/")
-        ? backupTargetNodeId
-        : path === "/api/admin/settings" ||
-            path === "/api/admin/settings/test-smtp" ||
-            path === "/api/admin/maildir-sync/health"
-          ? settingsTargetNodeId
-          : "")
+    const effectiveNode = targetNode?.trim() || ""
     if (effectiveNode && !headers.has("X-Keaidang-Target-Node")) {
       headers.set("X-Keaidang-Target-Node", effectiveNode)
     }
@@ -268,6 +250,12 @@ export const api = {
     }),
   logout: () => {
     void lockAllPGPKeys()
+    try {
+      window.localStorage.removeItem("keaidang:default-mailbox")
+      window.localStorage.removeItem("keaidang:selected-mailbox")
+    } catch {
+      // Storage may be unavailable.
+    }
     return request<{ ok: boolean }>("/api/auth/logout", { method: "POST" })
   },
   me: () => request<{ user: User }>("/api/me"),
@@ -651,7 +639,8 @@ export const api = {
       method: "DELETE",
     }),
   systemSettings: () => request<SystemSettings>("/api/admin/settings"),
-  backupDestinations: () => request<BackupDestinationList>("/api/admin/backups/destinations"),
+  backupDestinations: (nodeId?: string) =>
+    request<BackupDestinationList>("/api/admin/backups/destinations", { targetNode: nodeId }),
   backupDestinationsForNode: (nodeId?: string) =>
     request<BackupDestinationList>("/api/admin/backups/destinations", { targetNode: nodeId }),
   backupCapabilitiesForNode: (nodeId?: string) =>
@@ -696,47 +685,60 @@ export const api = {
     request<MaildirSyncHealth>("/api/admin/maildir-sync/health", { targetNode: nodeId }),
   updateBackupRetention: (
     id: string,
-    payload: { revision: string; keepLast: number; confirm: boolean }
+    payload: { revision: string; keepLast: number; confirm: boolean },
+    nodeId?: string
   ) =>
     request<{ ok: boolean }>(
       `/api/admin/backups/destinations/${encodeURIComponent(id)}/retention`,
       {
         method: "POST",
         body: JSON.stringify(payload),
+        targetNode: nodeId,
       }
     ),
-  authorizeBackupDrive: (id: string, revision: string) =>
+  authorizeBackupDrive: (id: string, revision: string, nodeId?: string) =>
     request<{ authorizationUrl: string }>(
       `/api/admin/backups/destinations/${encodeURIComponent(id)}/drive/authorize`,
-      { method: "POST", body: JSON.stringify({ revision }) }
+      { method: "POST", body: JSON.stringify({ revision }), targetNode: nodeId }
     ),
-  backupDriveClientConfiguration: () =>
-    request<BackupDriveClientConfiguration>("/api/admin/backups/drive/client"),
-  saveBackupDriveClientConfiguration: (payload: BackupDriveClientPayload) =>
+  backupDriveClientConfiguration: (nodeId?: string) =>
+    request<BackupDriveClientConfiguration>("/api/admin/backups/drive/client", {
+      targetNode: nodeId,
+    }),
+  saveBackupDriveClientConfiguration: (payload: BackupDriveClientPayload, nodeId?: string) =>
     request<{ ok: boolean }>("/api/admin/backups/drive/client", {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  backupSchedules: () => request<BackupScheduleList>("/api/admin/backups/schedules"),
-  backupEncryptionConfiguration: () =>
-    request<import("./api-types").BackupEncryptionConfiguration>("/api/admin/backups/encryption"),
-  saveBackupEncryptionConfiguration: (payload: {
-    revision: string
-    mode: "password"
-    password?: string
-    confirmPassword?: string
-    currentPassword?: string
-  }) =>
+  backupSchedules: (nodeId?: string) =>
+    request<BackupScheduleList>("/api/admin/backups/schedules", { targetNode: nodeId }),
+  backupEncryptionConfiguration: (nodeId?: string) =>
+    request<import("./api-types").BackupEncryptionConfiguration>("/api/admin/backups/encryption", {
+      targetNode: nodeId,
+    }),
+  saveBackupEncryptionConfiguration: (
+    payload: {
+      revision: string
+      mode: "password"
+      password?: string
+      confirmPassword?: string
+      currentPassword?: string
+    },
+    nodeId?: string
+  ) =>
     request<{ ok: boolean }>("/api/admin/backups/encryption", {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  updateBackupSchedule: (id: string, payload: BackupSchedulePayload) =>
+  updateBackupSchedule: (id: string, payload: BackupSchedulePayload, nodeId?: string) =>
     request<{ ok: boolean }>(`/api/admin/backups/destinations/${encodeURIComponent(id)}/schedule`, {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  backupCapabilities: () =>
+  backupCapabilities: (nodeId?: string) =>
     request<{
       onlineBackupAvailable: boolean
       restoreAvailable: boolean
@@ -745,112 +747,176 @@ export const api = {
       driveOAuthAvailable: boolean
       recipient?: string
       reason?: string
-    }>("/api/admin/backups/capabilities"),
-  createBackupRestore: (payload: {
-    sourceJobId: string
-    discoveryEntryId?: string
-    destinationId: string
-    expectedSHA256: string
-    destinationsRevision: string
-    requestId: string
-    identity?: string
-    encryptionMode?: "password" | "key"
-    backupPassword?: string
-    password: string
-    twoFactorCode: string
-    confirm: boolean
-  }) =>
+    }>("/api/admin/backups/capabilities", { targetNode: nodeId }),
+  createBackupRestore: (
+    payload: {
+      sourceJobId: string
+      discoveryEntryId?: string
+      destinationId: string
+      expectedSHA256: string
+      destinationsRevision: string
+      requestId: string
+      identity?: string
+      encryptionMode?: "password" | "key"
+      backupPassword?: string
+      password: string
+      twoFactorCode: string
+      confirm: boolean
+    },
+    nodeId?: string
+  ) =>
     request<BackupUploadJob>("/api/admin/backups/restores", {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  backupMaintenancePlans: () =>
-    request<BackupMaintenancePlans>("/api/admin/backups/maintenance/plans"),
-  createBackupMaintenance: (payload: {
-    sourceJobId: string
-    planId: string
-    templateSHA256: string
-    requestId: string
-    password: string
-    twoFactorCode?: string
-    confirm: boolean
-  }) =>
+  backupMaintenancePlans: (nodeId?: string) =>
+    request<BackupMaintenancePlans>("/api/admin/backups/maintenance/plans", { targetNode: nodeId }),
+  createBackupMaintenance: (
+    payload: {
+      sourceJobId: string
+      planId: string
+      templateSHA256: string
+      requestId: string
+      password: string
+      twoFactorCode?: string
+      confirm: boolean
+    },
+    nodeId?: string
+  ) =>
     request<BackupMaintenanceStatus>("/api/admin/backups/maintenance/requests", {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  backupMaintenanceStatus: (requestId: string) =>
+  backupMaintenanceStatus: (requestId: string, nodeId?: string) =>
     request<BackupMaintenanceStatus>(
-      `/api/admin/backups/maintenance/requests/${encodeURIComponent(requestId)}`
+      `/api/admin/backups/maintenance/requests/${encodeURIComponent(requestId)}`,
+      { targetNode: nodeId }
     ),
-  createBackupDiscovery: (payload: {
-    destinationId: string
-    destinationsRevision: string
-    requestId: string
-    sourceFolderId?: string
-  }) =>
+  createBackupDiscovery: (
+    payload: {
+      destinationId: string
+      destinationsRevision: string
+      requestId: string
+      sourceFolderId?: string
+    },
+    nodeId?: string
+  ) =>
     request<BackupUploadJob>("/api/admin/backups/discoveries", {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  backupDiscoveryEntries: (id: string, cursor = "", signal?: AbortSignal) =>
+  backupDiscoveryEntries: (id: string, cursor = "", signal?: AbortSignal, nodeId?: string) =>
     request<BackupDiscoveryPage>(
       `/api/admin/backups/jobs/${encodeURIComponent(id)}/discovery${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
-      { signal }
+      { signal, targetNode: nodeId }
     ),
-  createBackupSnapshot: (payload: {
-    destinationIds: string[]
-    requestId: string
-    destinationsRevision: string
-    expectedRecipient: string
-  }) =>
+  createBackupSnapshot: (
+    payload: {
+      destinationIds: string[]
+      requestId: string
+      destinationsRevision: string
+      expectedRecipient: string
+    },
+    nodeId?: string
+  ) =>
     request<BackupUploadJob>("/api/admin/backups/snapshots", {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  backupArtifacts: () =>
+  backupArtifacts: (nodeId?: string) =>
     request<{ available: boolean; items: BackupArtifact[]; maxBytes: number }>(
-      "/api/admin/backups/artifacts"
+      "/api/admin/backups/artifacts",
+      { targetNode: nodeId }
     ),
-  backupUploadJobs: (cursor = "") =>
+  backupUploadJobs: (cursor = "", nodeId?: string) =>
     request<{ items: BackupUploadJob[]; nextCursor: string }>(
-      `/api/admin/backups/jobs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`
+      `/api/admin/backups/jobs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+      { targetNode: nodeId }
     ),
-  backupUploadJob: (id: string) =>
-    request<BackupUploadJob>(`/api/admin/backups/jobs/${encodeURIComponent(id)}`),
-  createBackupUpload: (payload: {
-    artifactId: string
-    destinationIds: string[]
-    requestId: string
-    destinationsRevision: string
-  }) =>
+  backupUploadJob: (id: string, nodeId?: string) =>
+    request<BackupUploadJob>(`/api/admin/backups/jobs/${encodeURIComponent(id)}`, {
+      targetNode: nodeId,
+    }),
+  downloadBackupJobReport: async (id: string, nodeId?: string): Promise<Blob> => {
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), RAW_MESSAGE_TIMEOUT_MS)
+    try {
+      const headers = new Headers()
+      const effectiveNode = nodeId?.trim() || ""
+      if (effectiveNode) headers.set("X-Keaidang-Target-Node", effectiveNode)
+      const res = await fetch(`/api/admin/backups/jobs/${encodeURIComponent(id)}?download=1`, {
+        credentials: "include",
+        headers,
+        signal: controller.signal,
+      })
+      if (!res.ok) {
+        let message = `${res.status} ${res.statusText}`
+        try {
+          const body = await res.json()
+          message = body.error || message
+        } catch {
+          // Keep the HTTP status when the error response is not JSON.
+        }
+        throw new ApiError(res.status, message)
+      }
+      return await res.blob()
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw new Error("请求超时，请检查后端服务是否正常")
+      }
+      throw error instanceof ApiError
+        ? error
+        : new Error(error instanceof TypeError ? "网络请求失败" : errorMessage(error))
+    } finally {
+      window.clearTimeout(timeout)
+    }
+  },
+  createBackupUpload: (
+    payload: {
+      artifactId: string
+      destinationIds: string[]
+      requestId: string
+      destinationsRevision: string
+    },
+    nodeId?: string
+  ) =>
     request<BackupUploadJob>("/api/admin/backups/jobs", {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  cancelBackupUpload: (id: string) =>
+  cancelBackupUpload: (id: string, nodeId?: string) =>
     request<{ ok: boolean }>(`/api/admin/backups/jobs/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
+      targetNode: nodeId,
     }),
-  resumeBackupUpload: (id: string, destinationsRevision: string) =>
+  resumeBackupUpload: (id: string, destinationsRevision: string, nodeId?: string) =>
     request<BackupUploadJob>(`/api/admin/backups/jobs/${encodeURIComponent(id)}/resume`, {
       method: "POST",
       body: JSON.stringify({ destinationsRevision }),
+      targetNode: nodeId,
     }),
-  createBackupDestination: (payload: BackupDestinationPayload) =>
+  createBackupDestination: (payload: BackupDestinationPayload, nodeId?: string) =>
     request<{ ok: boolean }>("/api/admin/backups/destinations", {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  updateBackupDestination: (id: string, payload: BackupDestinationPayload) =>
+  updateBackupDestination: (id: string, payload: BackupDestinationPayload, nodeId?: string) =>
     request<{ ok: boolean }>(`/api/admin/backups/destinations/${encodeURIComponent(id)}`, {
       method: "POST",
       body: JSON.stringify(payload),
+      targetNode: nodeId,
     }),
-  deleteBackupDestination: (id: string, revision: string) =>
+  deleteBackupDestination: (id: string, revision: string, nodeId?: string) =>
     request<{ ok: boolean }>(`/api/admin/backups/destinations/${encodeURIComponent(id)}`, {
       method: "DELETE",
       body: JSON.stringify({ revision }),
+      targetNode: nodeId,
     }),
   uploadFavicon: (file: File) => {
     const form = new FormData()
@@ -1096,21 +1162,35 @@ export const api = {
   delete: (id: string) =>
     request<{ ok: boolean }>(`/api/mail/messages/${id}`, { method: "DELETE" }),
   messageRaw: async (id: string): Promise<Uint8Array> => {
-    const res = await fetch(`/api/mail/messages/${id}/raw`, {
-      credentials: "same-origin",
-      cache: "no-store",
-    })
-    if (!res.ok) {
-      let msg = res.statusText || "failed to load raw message"
-      try {
-        const data = (await res.json()) as { error?: string }
-        if (data.error) msg = data.error
-      } catch {
-        // ignore non-json error body
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), RAW_MESSAGE_TIMEOUT_MS)
+    try {
+      const res = await fetch(`/api/mail/messages/${id}/raw`, {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+      })
+      if (!res.ok) {
+        let msg = res.statusText || "failed to load raw message"
+        try {
+          const data = (await res.json()) as { error?: string }
+          if (data.error) msg = data.error
+        } catch {
+          // ignore non-json error body
+        }
+        throw new ApiError(res.status, msg)
       }
-      throw new ApiError(res.status, msg)
+      return new Uint8Array(await res.arrayBuffer())
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw new Error("请求超时，请检查后端服务是否正常")
+      }
+      throw error instanceof ApiError
+        ? error
+        : new Error(error instanceof TypeError ? "网络请求失败" : errorMessage(error))
+    } finally {
+      window.clearTimeout(timeout)
     }
-    return new Uint8Array(await res.arrayBuffer())
   },
   pgpUserKeys: (mailboxAddress?: string) => {
     const q = mailboxAddress ? `?mailboxAddress=${encodeURIComponent(mailboxAddress)}` : ""

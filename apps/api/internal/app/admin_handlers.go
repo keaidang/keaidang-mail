@@ -254,6 +254,8 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	nowTime := a.now().UTC()
+	now := nowTime.Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to start transaction")
@@ -261,7 +263,7 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(r.Context(), `UPDATE users SET display_name=?, role=?, disabled=?, updated_at=? WHERE id=?`,
-		displayName, role, boolInt(disabled), a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
+		displayName, role, boolInt(disabled), now, id); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update user")
 		return
 	}
@@ -271,9 +273,30 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var revokedAtMs int64
+	if disabled || role != existing.Role {
+		if err := revokeUserSessionsTx(r.Context(), tx, id, ""); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
+			return
+		}
+		if disabled {
+			if _, err := tx.ExecContext(r.Context(), `UPDATE api_tokens SET disabled=1, updated_at=? WHERE user_id=? AND disabled=0`, now, id); err != nil {
+				respondError(w, http.StatusInternalServerError, "failed to disable api tokens")
+				return
+			}
+		}
+		revokedAtMs, err = a.recordGatewaySessionRevokedAfter(r.Context(), tx, id, nowTime.UnixMilli())
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to revoke gateway sessions")
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update user")
 		return
+	}
+	if revokedAtMs > 0 {
+		w.Header().Set("X-Keaidang-Session-Issued-At", strconv.FormatInt(revokedAtMs, 10))
 	}
 	user, err := a.adminUserByID(r.Context(), id)
 	if err != nil {
@@ -377,7 +400,24 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	res, err := a.db.ExecContext(r.Context(), `DELETE FROM users WHERE id=?`, id)
+	nowTime := a.now().UTC()
+	now := nowTime.Format(time.RFC3339Nano)
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to start transaction")
+		return
+	}
+	defer tx.Rollback()
+	if err := a.containUserAfterAdminResetTx(r.Context(), tx, id, now); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
+		return
+	}
+	revokedAtMs, err := a.recordGatewaySessionRevokedAfter(r.Context(), tx, id, nowTime.UnixMilli())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke gateway sessions")
+		return
+	}
+	res, err := tx.ExecContext(r.Context(), `DELETE FROM users WHERE id=?`, id)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to delete user")
 		return
@@ -387,6 +427,11 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "user not found")
 		return
 	}
+	if err := tx.Commit(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to delete user")
+		return
+	}
+	w.Header().Set("X-Keaidang-Session-Issued-At", strconv.FormatInt(revokedAtMs, 10))
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

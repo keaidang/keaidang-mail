@@ -6866,5 +6866,69 @@
   "SMTP 测试发送（{0}）": {
     "zh-TW": "SMTP 測試寄送（{0}）",
     "en": "SMTP test send ({0})"
+  },
+  "{0} ms": {
+    "zh-TW": "{0} ms",
+    "en": "{0} ms"
+  },
+  "加载节点设置失败": {
+    "zh-TW": "載入節點設定失敗",
+    "en": "Failed to load node settings"
+  },
+  "无效的重定向地址": {
+    "zh-TW": "無效的重導向位址",
+    "en": "Invalid redirect URL"
+  },
+  "服务端未返回加密私钥且本地无副本，无法转为仅本地存储": {
+    "zh-TW": "伺服器未傳回加密私鑰且本機無副本，無法轉為僅本機儲存",
+    "en": "No encrypted private key returned from server or found locally; cannot switch to local-only"
+  },
+  "PGP 后台解密进程异常，已自动锁定所有私钥": {
+    "zh-TW": "PGP 背景解密程序異常，已自動鎖定所有私鑰",
+    "en": "PGP worker encountered an error; all private keys have been locked"
+  },
+  "导入失败，无法从私钥提取公钥": {
+    "zh-TW": "匯入失敗，無法從私鑰提取公鑰",
+    "en": "Import failed: could not extract public key from private key"
+  },
+  "ASCII Armored 公钥或加密私钥": {
+    "zh-TW": "ASCII Armored 公鑰或加密私鑰",
+    "en": "ASCII Armored public key or encrypted private key"
+  },
+  "已自动启用「隐藏接收者 Key ID」以保护密送收件人": {
+    "zh-TW": "已自動啟用「隱藏接收者 Key ID」以保護密件副本收件人",
+    "en": "Hide recipient Key IDs was enabled automatically to protect BCC recipients"
+  },
+  "已取消默认置顶": {
+    "zh-TW": "已取消預設置頂",
+    "en": "Default pin removed"
+  },
+  "[此邮件为 PGP 加密邮件，请先解密后再复制内容转发]": {
+    "zh-TW": "[此郵件為 PGP 加密郵件，請先解密後再複製內容轉寄]",
+    "en": "[This email is PGP-encrypted; decrypt it first and copy the content to forward]"
+  },
+  "读取附件失败": {
+    "zh-TW": "讀取附件失敗",
+    "en": "Failed to read attachment"
+  },
+  "复制邮箱地址失败": {
+    "zh-TW": "複製信箱位址失敗",
+    "en": "Failed to copy mailbox address"
+  },
+  "复制邮箱地址": {
+    "zh-TW": "複製信箱位址",
+    "en": "Copy mailbox address"
+  },
+  "当前权限不允许下载或预览解密附件": {
+    "zh-TW": "目前權限不允許下載或預覽解密附件",
+    "en": "Current permissions do not allow downloading or previewing decrypted attachments"
+  },
+  "此文件不是有效的 PDF，无法预览": {
+    "zh-TW": "此檔案不是有效的 PDF，無法預覽",
+    "en": "This file is not a valid PDF and cannot be previewed"
+  },
+  "多节点邮箱请使用对应节点的邮件服务器主机名": {
+    "zh-TW": "多節點信箱請使用對應節點的郵件伺服器主機名稱",
+    "en": "For multi-node mailboxes, use the mail server hostname for the corresponding node"
   }
 }

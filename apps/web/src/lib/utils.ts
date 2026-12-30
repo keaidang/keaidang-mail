@@ -6,6 +6,40 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+export function createRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-")
+}
+
+export function safeRedirectUrl(raw?: string): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.startsWith("//")) return null
+  if (trimmed.startsWith("/")) return trimmed
+  try {
+    const origin = typeof window !== "undefined" ? window.location.origin : ""
+    const parsed = origin ? new URL(trimmed, origin) : new URL(trimmed)
+    if (parsed.username || parsed.password) return null
+    if (parsed.protocol === "https:") return parsed.href
+    if (origin && parsed.protocol === "http:" && parsed.origin === origin) return parsed.href
+    return null
+  } catch {
+    return null
+  }
+}
+
 export function formatDate(value: string, language: Language = getInitialLanguage()) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ""

@@ -17,6 +17,7 @@ import {
 
 export function BackupDiscoveryPanel({
   userId,
+  nodeId,
   destinations,
   revision,
   preferredId,
@@ -24,6 +25,7 @@ export function BackupDiscoveryPanel({
   onCreated,
 }: {
   userId: string
+  nodeId?: string
   destinations: BackupDestination[]
   revision: string
   preferredId?: string
@@ -32,9 +34,11 @@ export function BackupDiscoveryPanel({
 }) {
   useLanguage()
   const id = React.useId()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const capabilities = useQuery({
-    queryKey: ["admin", "backup-capabilities", userId],
-    queryFn: api.backupCapabilities,
+    queryKey: ["admin", "backup-capabilities", userId, nodeKey],
+    queryFn: () => api.backupCapabilities(targetNode),
     enabled: !!userId,
     retry: false,
   })
@@ -68,12 +72,15 @@ export function BackupDiscoveryPanel({
     setPending(true)
     setError("")
     try {
-      const job = await api.createBackupDiscovery({
-        destinationId: selected.id,
-        destinationsRevision: revision,
-        requestId: request.current.id,
-        ...(folder && { sourceFolderId: folder }),
-      })
+      const job = await api.createBackupDiscovery(
+        {
+          destinationId: selected.id,
+          destinationsRevision: revision,
+          requestId: request.current.id,
+          ...(folder && { sourceFolderId: folder }),
+        },
+        targetNode
+      )
       request.current = null
       onCreated(job)
     } catch (e) {

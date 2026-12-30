@@ -170,6 +170,7 @@ function resultError(code?: string) {
 
 export function BackupUploadPanel({
   userId,
+  nodeId,
   destinations,
   revision,
   preferredId,
@@ -177,6 +178,7 @@ export function BackupUploadPanel({
   inspectedJob,
 }: {
   userId: string
+  nodeId?: string
   destinations: BackupDestination[]
   revision: string
   preferredId?: string
@@ -185,22 +187,24 @@ export function BackupUploadPanel({
 }) {
   useLanguage()
   const client = useQueryClient()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const capabilities = useQuery({
-    queryKey: ["admin", "backup-capabilities", userId],
-    queryFn: api.backupCapabilities,
+    queryKey: ["admin", "backup-capabilities", userId, nodeKey],
+    queryFn: () => api.backupCapabilities(targetNode),
     enabled: !!userId,
     retry: false,
   })
   const [cursor, setCursor] = React.useState("")
   const artifacts = useQuery({
-    queryKey: ["admin", "backup-artifacts", userId],
-    queryFn: api.backupArtifacts,
+    queryKey: ["admin", "backup-artifacts", userId, nodeKey],
+    queryFn: () => api.backupArtifacts(targetNode),
     enabled: !!userId,
     retry: false,
   })
   const jobs = useQuery({
-    queryKey: ["admin", "backup-jobs", userId, cursor],
-    queryFn: () => api.backupUploadJobs(cursor),
+    queryKey: ["admin", "backup-jobs", userId, nodeKey, cursor],
+    queryFn: () => api.backupUploadJobs(cursor, targetNode),
     enabled: !!userId,
     retry: false,
     refetchInterval: (q) => (q.state.data?.items.some(active) ? 2000 : false),
@@ -208,20 +212,20 @@ export function BackupUploadPanel({
   const [detailId, setDetailId] = React.useState("")
   const showJob = React.useCallback(
     (job: BackupUploadJob) => {
-      client.setQueryData(["admin", "backup-job", userId, job.id], job)
+      client.setQueryData(["admin", "backup-job", userId, nodeKey, job.id], job)
       setDetailId(job.id)
       setCursor("")
-      void client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId] })
-      void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId] })
+      void client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId, nodeKey] })
+      void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId, nodeKey] })
     },
-    [client, userId]
+    [client, userId, nodeKey]
   )
   React.useEffect(() => {
     if (inspectedJob) showJob(inspectedJob)
   }, [inspectedJob, showJob])
   const detail = useQuery({
-    queryKey: ["admin", "backup-job", userId, detailId],
-    queryFn: () => api.backupUploadJob(detailId),
+    queryKey: ["admin", "backup-job", userId, nodeKey, detailId],
+    queryFn: () => api.backupUploadJob(detailId, targetNode),
     enabled: !!userId && !!detailId,
     retry: false,
     refetchInterval: (q) => (active(q.state.data) ? 2000 : false),
@@ -244,8 +248,8 @@ export function BackupUploadPanel({
     const completion = `${job.id}:${job.status}:${job.completedAt || ""}`
     if (refreshedDiscovery.current === completion) return
     refreshedDiscovery.current = completion
-    void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId] })
-  }, [client, detail.data, userId])
+    void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId, nodeKey] })
+  }, [client, detail.data, userId, nodeKey])
   const [upload, setUpload] = React.useState<{
     requestId: string
     revision: string
@@ -255,16 +259,27 @@ export function BackupUploadPanel({
   const [artifactId, setArtifactId] = React.useState("")
   const [targetIds, setTargetIds] = React.useState<string[]>([])
   const [pending, setPending] = React.useState(false)
+  const [downloadingReport, setDownloadingReport] = React.useState(false)
   const [error, setError] = React.useState("")
   const busy = React.useRef(false)
-  const completion = `${detail.data?.id}:${detail.data?.status}|${jobs.data?.items
-    .filter((j) => !active(j))
-    .map((j) => `${j.id}:${j.status}`)
-    .join(",")}`
+  const finishedKeys = [
+    detail.data && !active(detail.data) ? `${detail.data.id}:${detail.data.status}` : "",
+    ...(jobs.data?.items || []).filter((j) => !active(j)).map((j) => `${j.id}:${j.status}`),
+  ]
+    .filter(Boolean)
+    .join(",")
+  const refreshedCompletion = React.useRef<string | null>(null)
   React.useEffect(() => {
-    void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId] })
-    void client.invalidateQueries({ queryKey: ["admin", "backup-artifacts", userId] })
-  }, [client, userId, completion])
+    if (!jobs.data && !detail.data) return
+    if (refreshedCompletion.current === null) {
+      refreshedCompletion.current = finishedKeys
+      return
+    }
+    if (!finishedKeys || refreshedCompletion.current === finishedKeys) return
+    refreshedCompletion.current = finishedKeys
+    void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId, nodeKey] })
+    void client.invalidateQueries({ queryKey: ["admin", "backup-artifacts", userId, nodeKey] })
+  }, [client, userId, nodeKey, finishedKeys, jobs.data, detail.data])
 
   function openUpload(kind: "upload" | "snapshot" = "upload") {
     const nonce = crypto.getRandomValues(new Uint8Array(16))
@@ -306,13 +321,16 @@ export function BackupUploadPanel({
       }
       const job =
         upload.kind === "snapshot"
-          ? await api.createBackupSnapshot({ ...payload, expectedRecipient: upload.recipient })
-          : await api.createBackupUpload({ ...payload, artifactId })
+          ? await api.createBackupSnapshot(
+              { ...payload, expectedRecipient: upload.recipient },
+              targetNode
+            )
+          : await api.createBackupUpload({ ...payload, artifactId }, targetNode)
       setUpload(null)
       setCursor("")
       setDetailId(job.id)
-      client.setQueryData(["admin", "backup-job", userId, job.id], job)
-      await client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId] })
+      client.setQueryData(["admin", "backup-job", userId, nodeKey, job.id], job)
+      await client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId, nodeKey] })
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -327,7 +345,7 @@ export function BackupUploadPanel({
     setPending(true)
     setError("")
     try {
-      await api.cancelBackupUpload(job.id)
+      await api.cancelBackupUpload(job.id, targetNode)
       await Promise.all([detail.refetch(), jobs.refetch()])
     } catch (e) {
       setError(errorMessage(e))
@@ -343,19 +361,40 @@ export function BackupUploadPanel({
     setPending(true)
     setError("")
     try {
-      const updated = await api.resumeBackupUpload(job.id, revision)
-      client.setQueryData(["admin", "backup-job", userId, job.id], updated)
+      const updated = await api.resumeBackupUpload(job.id, revision, targetNode)
+      client.setQueryData(["admin", "backup-job", userId, nodeKey, job.id], updated)
       await Promise.all([
         jobs.refetch(),
-        client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId] }),
+        client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId, nodeKey] }),
       ])
     } catch (e) {
       setError(errorMessage(e))
       void detail.refetch()
-      void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId] })
+      void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId, nodeKey] })
     } finally {
       busy.current = false
       setPending(false)
+    }
+  }
+
+  async function downloadReport(job: BackupUploadJob) {
+    if (downloadingReport) return
+    setDownloadingReport(true)
+    setError("")
+    try {
+      const blob = await api.downloadBackupJobReport(job.id, targetNode)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `backup-report-${job.id}.json`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setDownloadingReport(false)
     }
   }
 
@@ -471,7 +510,7 @@ export function BackupUploadPanel({
           <Button
             key={job.id}
             variant="ghost"
-            className="h-auto w-full justify-between gap-4 whitespace-normal border p-3 text-left shadow-none"
+            className="h-auto w-full flex-wrap justify-between gap-2 whitespace-normal border p-3 text-left shadow-none sm:flex-nowrap sm:gap-4"
             aria-label={uiText(
               job.kind === "discover"
                 ? "查看发现任务 {0}"
@@ -508,7 +547,7 @@ export function BackupUploadPanel({
                   ? "destructive"
                   : "secondary"
               }
-              className="max-w-48 shrink-0 whitespace-normal"
+              className="max-w-full whitespace-normal sm:max-w-48 sm:shrink-0"
             >
               {jobStatusText(job)}
             </Badge>
@@ -532,7 +571,12 @@ export function BackupUploadPanel({
             </Button>
           </div>
         )}
-        <BackupMaintenancePanel key={userId} userId={userId} source={maintenanceSource} />
+        <BackupMaintenancePanel
+          key={`${userId}-${nodeKey}`}
+          userId={userId}
+          nodeId={nodeId}
+          source={maintenanceSource}
+        />
       </div>
       <Dialog
         open={!!upload}
@@ -879,6 +923,7 @@ export function BackupUploadPanel({
                 )}
               <BackupRestoreDialog
                 key={`restore-${detail.data.id}`}
+                nodeId={nodeId}
                 source={detail.data}
                 destinations={destinations}
                 revision={revision}
@@ -888,6 +933,7 @@ export function BackupUploadPanel({
               <BackupDiscoveryResults
                 key={`discovery-${detail.data.id}`}
                 userId={userId}
+                nodeId={nodeId}
                 source={detail.data}
                 destinations={destinations}
                 revision={revision}
@@ -922,20 +968,22 @@ export function BackupUploadPanel({
               {uiText("关闭")}
             </Button>
             {detail.data && (
-              <Button variant="outline" asChild>
-                <a
-                  href={`/api/admin/backups/jobs/${encodeURIComponent(detail.data.id)}?download=1`}
-                  download
-                >
-                  <Download className="h-4 w-4" />
-                  {uiText(
-                    detail.data.kind === "discover"
-                      ? "保存发现报告"
-                      : detail.data.kind === "restore"
-                        ? "保存恢复报告"
-                        : "保存上传报告"
-                  )}
-                </a>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={downloadingReport}
+                onClick={() => {
+                  if (detail.data) void downloadReport(detail.data)
+                }}
+              >
+                <Download className="h-4 w-4" />
+                {uiText(
+                  detail.data.kind === "discover"
+                    ? "保存发现报告"
+                    : detail.data.kind === "restore"
+                      ? "保存恢复报告"
+                      : "保存上传报告"
+                )}
               </Button>
             )}
             {detail.data && active(detail.data) && (

@@ -25,14 +25,13 @@ import {
 } from "lucide-react"
 import {
   api,
-  setBackupTargetNode,
   type BackupDestination,
   type BackupDestinationPayload,
   type BackupUploadJob,
 } from "@/lib/api"
 import { uiMessage, uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
-import { cn, formatDateTime } from "@/lib/utils"
+import { cn, createRequestId, formatDateTime } from "@/lib/utils"
 import { BackupUploadPanel } from "@/components/backup-upload-panel"
 import { BackupDiscoveryPanel } from "@/components/backup-discovery-panel"
 import { BackupSchedulePanel } from "@/components/backup-schedule-panel"
@@ -142,35 +141,15 @@ export function BackupDestinationsSection() {
   }, [paramNode, nodes])
   const activeNode = nodes.find((n) => n.id === activeNodeId)
 
-  // Synchronize node header immediately before child queries run.
-  if (allowed && activeNodeId) {
-    setBackupTargetNode(activeNodeId)
-  }
-  React.useEffect(() => {
-    if (!allowed) return
-    setBackupTargetNode(activeNodeId)
-    return () => {
-      setBackupTargetNode("")
-    }
-  }, [allowed, activeNodeId])
-
   const [batchRunning, setBatchRunning] = React.useState(false)
   const [batchResults, setBatchResults] = React.useState<
     Array<{ nodeId: string; name: string; ok: boolean; message: string }>
   >([])
 
   const selectNode = (nextId: string) => {
-    setBackupTargetNode(nextId)
     const next = new URLSearchParams(searchParams)
     next.set("node", nextId)
     setSearchParams(next, { replace: true })
-    void qc.invalidateQueries({
-      predicate: (query) =>
-        Array.isArray(query.queryKey) &&
-        query.queryKey[0] === "admin" &&
-        typeof query.queryKey[1] === "string" &&
-        query.queryKey[1].startsWith("backup"),
-    })
   }
 
   const runBatchSnapshot = async () => {
@@ -211,7 +190,7 @@ export function BackupDestinationsSection() {
           }
           await api.createBackupSnapshotForNode(node.id, {
             destinationIds: enabledIds,
-            requestId: crypto.randomUUID(),
+            requestId: createRequestId(),
             destinationsRevision: dests.revision,
             expectedRecipient: caps.recipient,
           })
@@ -333,9 +312,11 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
   useLanguage()
   const me = useMe()
   const allowed = me.data?.user.role === "admin"
+  const targetNode = nodeId || undefined
+  const nodeKey = nodeId || "primary"
   const destinations = useQuery({
-    queryKey: ["admin", "backup-destinations", me.data?.user.id, nodeId || "primary"],
-    queryFn: () => api.backupDestinationsForNode(nodeId || undefined),
+    queryKey: ["admin", "backup-destinations", me.data?.user.id, nodeKey],
+    queryFn: () => api.backupDestinationsForNode(targetNode),
     enabled: allowed,
     retry: false,
   })
@@ -431,8 +412,8 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
     void perform(
       () =>
         editor.id
-          ? api.updateBackupDestination(editor.id, payload)
-          : api.createBackupDestination(payload),
+          ? api.updateBackupDestination(editor.id, payload, targetNode)
+          : api.createBackupDestination(payload, targetNode),
       !editor.id
     )
   }
@@ -440,15 +421,19 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
   function toggle(item: BackupDestination) {
     if (!data) return
     void perform(() =>
-      api.updateBackupDestination(item.id, {
-        revision: data.revision,
-        name: item.name,
-        type: item.type,
-        disabled: !item.disabled,
-        s3: item.s3,
-        webdav: item.webdav,
-        ...(item.type === "drive" && { drive: {} }),
-      })
+      api.updateBackupDestination(
+        item.id,
+        {
+          revision: data.revision,
+          name: item.name,
+          type: item.type,
+          disabled: !item.disabled,
+          s3: item.s3,
+          webdav: item.webdav,
+          ...(item.type === "drive" && { drive: {} }),
+        },
+        targetNode
+      )
     )
   }
 
@@ -459,8 +444,9 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
   return (
     <div className="space-y-4" data-keaidang-i18n-ignore>
       <BackupEncryptionSettings
-        key={`${me.data?.user.id || ""}-${nodeId || "primary"}`}
+        key={`${me.data?.user.id || ""}-${nodeKey}`}
         userId={me.data?.user.id || ""}
+        nodeId={nodeId}
         editable={editable}
       />
       {nodeName && (
@@ -758,8 +744,9 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
                   </div>
                   {selected.type === "drive" && (
                     <BackupDriveAuthorization
-                      key={selected.id}
+                      key={`${selected.id}-${nodeKey}`}
                       userId={me.data?.user.id || ""}
+                      nodeId={nodeId}
                       destination={selected}
                       revision={data.revision}
                       editable={editable}
@@ -773,22 +760,25 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
                     {uiText("可新建不停服在线备份或上传已有归档；生产覆盖恢复尚未接入")}
                   </div>
                   <BackupRunNowButton
-                    key={`run-${me.data?.user.id || ""}-${selected.id}`}
+                    key={`run-${me.data?.user.id || ""}-${nodeKey}-${selected.id}`}
                     userId={me.data?.user.id || ""}
+                    nodeId={nodeId}
                     destination={selected}
                     revision={data.revision}
                     editable={editable}
                     onCreated={setInspectedJob}
                   />
                   <BackupSchedulePanel
-                    key={`schedule-${me.data?.user.id || ""}-${selected.id}`}
+                    key={`schedule-${me.data?.user.id || ""}-${nodeKey}-${selected.id}`}
                     userId={me.data?.user.id || ""}
+                    nodeId={nodeId}
                     destination={selected}
                     destinationsRevision={data.revision}
                     editable={editable}
                   />
                   <BackupRetentionPanel
-                    key={`retention-${selected.id}`}
+                    key={`retention-${nodeKey}-${selected.id}`}
+                    nodeId={nodeId}
                     destination={selected}
                     revision={data.revision}
                     editable={editable}
@@ -809,8 +799,9 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
       {data && !destinations.isError && (
         <>
           <BackupDiscoveryPanel
-            key={`discovery-${me.data?.user.id || ""}`}
+            key={`discovery-${me.data?.user.id || ""}-${nodeKey}`}
             userId={me.data?.user.id || ""}
+            nodeId={nodeId}
             destinations={data.items}
             revision={data.revision}
             preferredId={selected?.id}
@@ -818,8 +809,9 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
             onCreated={setInspectedJob}
           />
           <BackupUploadPanel
-            key={`upload-${me.data?.user.id || ""}`}
+            key={`upload-${me.data?.user.id || ""}-${nodeKey}`}
             userId={me.data?.user.id || ""}
+            nodeId={nodeId}
             destinations={data.items}
             revision={data.revision}
             preferredId={selected?.id}
@@ -1078,7 +1070,7 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
               onClick={() => {
                 if (deletion)
                   void perform(() =>
-                    api.deleteBackupDestination(deletion.item.id, deletion.revision)
+                    api.deleteBackupDestination(deletion.item.id, deletion.revision, targetNode)
                   )
               }}
             >

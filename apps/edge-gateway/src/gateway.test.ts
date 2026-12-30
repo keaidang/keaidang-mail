@@ -1,9 +1,29 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { handleGatewayRequest, resetGatewayCachesForTest } from "./router.ts"
-import { encodeCompositeId, parseCompositeId, prefixIdsDeep, stripIdsDeep } from "./composite-id.ts"
-import { loadNodesFromEnv, type EdgeEnv, type KVNamespaceLike } from "./types.ts"
-import { zBase32Encode, parseDiscoverQuery } from "./pgp-discover.ts"
+import {
+  BACKUP_EXTERNAL_ID_FIELDS,
+  BACKUP_MAP_KEY_FIELDS,
+  encodeCompositeId,
+  parseCompositeId,
+  prefixIdsDeep,
+  stripIdsDeep,
+} from "./composite-id.ts"
+import { createEdgeSession, readEdgeSession, revokeAllUserSessions } from "./session.ts"
+import { hmacSha256Hex, sha256Hex, signGatewayHeaders } from "./signer.ts"
+import {
+  loadNodesFromEnv,
+  loadUserIdentityMap,
+  resolveAuthorizedActAsEmail,
+  type EdgeEnv,
+  type KVNamespaceLike,
+} from "./types.ts"
+import {
+  zBase32Encode,
+  parseDiscoverQuery,
+  discoverPGPPublicKeys,
+  validatePublicArmor,
+} from "./pgp-discover.ts"
 
 function createMemoryKV(): KVNamespaceLike {
   const store = new Map<string, string>()
@@ -607,6 +627,12 @@ test("cross-node routing fixes: multi-segment path strip, owned=1, primary mailb
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
+    if (url === "https://sg.example.test/api/me" && method === "GET") {
+      return new Response(
+        JSON.stringify({ user: { id: "usr_k", email: "k@alpha.test", role: "admin", disabled: false } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
     if (url.startsWith("https://sg.example.test/api/mail/mailboxes")) {
       return new Response(
         JSON.stringify({
@@ -833,6 +859,21 @@ test("round-2 hardening: stripIdsDeep whitelist, collision guard, flat user sync
             email,
             displayName: email,
             role: email === "k@alpha.test" ? "admin" : "user",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://sg.example.test/api/me" && method === "GET") {
+      const headers = new Headers(init?.headers)
+      const actAs = headers.get("X-Keaidang-Act-As") || "k@alpha.test"
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: actAs === "k@alpha.test" ? "usr_k" : "usr_coll",
+            email: actAs,
+            role: actAs === "k@alpha.test" ? "admin" : "user",
+            disabled: false,
           },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -1555,6 +1596,20 @@ test("GET /api/me/pgp/discover validates auth, SSRF, and queries enabled sources
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
+    if (url === "https://sg.example.test/api/me") {
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: "u1",
+            email: "k@alpha.test",
+            role: "user",
+            disabled: false,
+            permissions: ["mail.access"],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
     if (url.startsWith("https://openpgpkey.example.test/.well-known/openpgpkey/")) {
       return new Response("", { status: 404 })
     }
@@ -1676,22 +1731,50 @@ test("POST /api/me/pgp/publish validates keys and calls VKS upload + request-ver
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
+    if (url === "https://sg.example.test/api/me") {
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: "u1",
+            email: "k@alpha.test",
+            role: "user",
+            disabled: false,
+            permissions: ["mail.access"],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://sg.example.test/api/mail/mailboxes")) {
+      return new Response(
+        JSON.stringify({ items: [{ id: "mbx_k", address: "k@alpha.test", status: "active" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://us.example.test/api/mail/mailboxes")) {
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
     if (url === "https://keys.openpgp.org/vks/v1/upload") {
       return new Response(
         JSON.stringify({
           key_fpr: "0123456789abcdef0123456789abcdef01234567",
           token: "tok_abc",
-          status: { "alice@example.test": "unpublished" },
+          status: { "k@alpha.test": "unpublished", "alice@example.test": "unpublished" },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
     if (url === "https://keys.openpgp.org/vks/v1/request-verify") {
+      const parsedVerify = body ? (JSON.parse(body) as { addresses?: string[] }) : {}
+      assert.deepEqual(parsedVerify.addresses, ["k@alpha.test"])
       return new Response(
         JSON.stringify({
           key_fpr: "0123456789abcdef0123456789abcdef01234567",
           token: "tok_abc",
-          status: { "alice@example.test": "pending" },
+          status: { "k@alpha.test": "pending" },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
@@ -1723,7 +1806,24 @@ test("POST /api/me/pgp/publish validates keys and calls VKS upload + request-ver
     assert.equal(privRes.status, 400)
     assert.equal(seenCalls.length, 0)
 
-    // Public key with requestVerify: true triggers upload + request-verify
+    // Explicit unowned address MUST be rejected with 403 before outbound request
+    seenCalls.length = 0
+    const unownedRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/pgp/publish", {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKeyArmored: pubArmor,
+          requestVerify: true,
+          addresses: ["alice@example.test"],
+        }),
+      }),
+      env,
+    })
+    assert.equal(unownedRes.status, 403)
+    assert.ok(!seenCalls.some((c) => c.url.includes("keys.openpgp.org")))
+
+    // Public key with requestVerify: true triggers upload + request-verify ONLY for owned k@alpha.test
     const pubRes = await handleGatewayRequest({
       request: new Request("https://work.alpha.test/api/me/pgp/publish", {
         method: "POST",
@@ -1739,7 +1839,7 @@ test("POST /api/me/pgp/publish validates keys and calls VKS upload + request-ver
       status: Record<string, string>
     }
     assert.equal(pubBody.verificationRequested, true)
-    assert.equal(pubBody.status["alice@example.test"], "pending")
+    assert.equal(pubBody.status["k@alpha.test"], "pending")
     assert.equal(pubBody.keyFpr, "0123456789ABCDEF0123456789ABCDEF01234567")
 
     // requestVerify: false only calls upload
@@ -1770,13 +1870,13 @@ test("GET /api/gateway/nodes enriches telemetry and routes backups/settings per 
     const method = (init?.method || "GET").toUpperCase()
     const body = typeof init?.body === "string" ? init.body : ""
     seenCalls.push({ url, method, body })
-    if (url === "https://sg.example.test/api/auth/login") {
+    if (url.endsWith("/api/auth/login")) {
       return new Response(
         JSON.stringify({ user: { id: "u1", email: "k@alpha.test", role: "admin" } }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
     }
-    if (url === "https://sg.example.test/api/me") {
+    if (url.endsWith("/api/me") && method === "GET") {
       return new Response(
         JSON.stringify({ user: { id: "u1", email: "k@alpha.test", role: "admin", disabled: false } }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -1816,10 +1916,19 @@ test("GET /api/gateway/nodes enriches telemetry and routes backups/settings per 
       )
     }
     if (url.endsWith("/api/admin/maildir-sync/health")) {
-      return new Response(JSON.stringify({ running: false, lastError: "" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
+      const isSg = url.startsWith("https://sg.example.test")
+      return new Response(
+        JSON.stringify({
+          enabled: isSg,
+          workerStarted: isSg,
+          running: false,
+          lastError: "",
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
     }
     if (url.endsWith("/api/admin/settings")) {
       return new Response(JSON.stringify({ publicHostname: "mail-b.beta.test" }), {
@@ -1878,6 +1987,7 @@ test("GET /api/gateway/nodes enriches telemetry and routes backups/settings per 
     assert.equal(us.isPrimary, false)
     assert.equal(us.backupDestinationCount, 0)
     assert.deepEqual(us.domains, ["beta.test"])
+    assert.equal(us.maildirSyncHealthy, false)
 
     // Unknown node header rejected with 400
     const badRes = await handleGatewayRequest({
@@ -1928,6 +2038,491 @@ test("GET /api/gateway/nodes enriches telemetry and routes backups/settings per 
     assert.ok(
       seenCalls.some((c) => c.url === "https://us.example.test/api/admin/settings/test-smtp")
     )
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test("security & PR #8 hardening: V2 HMAC, mixed-case identity map, insecure HTTP, KV revocation, backup routing/download/redaction, sharesRootDomain, q param, logout 405, armor guard, cold register 503, and send-queue pagination", async () => {
+  resetGatewayCachesForTest()
+
+  // 1. V1 + V2 HMAC dual-version headers match exact canonical format
+  const bodyBytes = new TextEncoder().encode('{"ok":true}')
+  const sigHeaders = await signGatewayHeaders({
+    secret: "test-hmac-secret",
+    method: "post",
+    path: "/api/mail/send",
+    rawQuery: "draft=1",
+    bodyBytes,
+    actAs: " K@Alpha.test ",
+    actAsRole: " ADMIN ",
+    actAsName: " K User ",
+    ensureUser: true,
+    clientIP: " 203.0.113.10 ",
+    sessionIat: 1700000123,
+    nowUnix: 1700000200,
+  })
+  const bodyHex = await sha256Hex(bodyBytes)
+  const nonce = sigHeaders["X-Keaidang-Nonce"]
+  const expectedV2 = await hmacSha256Hex(
+    "test-hmac-secret",
+    [
+      "v2",
+      "POST",
+      "/api/mail/send",
+      "draft=1",
+      bodyHex,
+      "1700000200",
+      nonce,
+      "k@alpha.test",
+      "admin",
+      "K User",
+      "true",
+      "203.0.113.10",
+      "1700000123",
+      "1",
+    ].join("\n")
+  )
+  assert.equal(sigHeaders["X-Keaidang-Gateway-Version"], "1")
+  assert.ok(sigHeaders["X-Keaidang-Gateway-Signature"])
+  assert.equal(sigHeaders["X-Keaidang-Gateway-Signature-V2"], expectedV2)
+  assert.equal(sigHeaders["X-Keaidang-Act-As-Name"], "K User")
+  assert.equal(sigHeaders["X-Keaidang-Client-IP"], "203.0.113.10")
+
+  // 2. USER_IDENTITY_MAP normalizes mixed-case primary keys and resolveAuthorizedActAsEmail blocks conflicts
+  const mixedMap = loadUserIdentityMap({
+    USER_IDENTITY_MAP: JSON.stringify({
+      "K@Alpha.TEST": { sg: "K@Alpha.test", us: "K@Beta.TEST" },
+    }),
+  })
+  assert.equal(resolveAuthorizedActAsEmail("k@alpha.test", "us", mixedMap), "k@beta.test")
+  assert.equal(resolveAuthorizedActAsEmail("k@beta.test", "us", mixedMap), null)
+
+  // 3. loadNodesFromEnv enforces ALLOW_INSECURE_HTTP for remote HTTP while permitting localhost/127.0.0.1
+  const blockedHttp = loadNodesFromEnv({
+    NODE_SG_ORIGIN_URL: "http://sg.example.test",
+    NODE_SG_GATEWAY_SECRET: "sg-secret",
+    NODE_US_ORIGIN_URL: "http://127.0.0.1:8080",
+    NODE_US_GATEWAY_SECRET: "us-secret",
+    PRESIGN_HMAC_KEY: "presign-key",
+  })
+  assert.equal(blockedHttp.some((n) => n.id === "sg"), false)
+  assert.equal(blockedHttp.some((n) => n.id === "us"), true)
+  const allowedHttp = loadNodesFromEnv({
+    NODE_SG_ORIGIN_URL: "http://sg.example.test",
+    NODE_SG_GATEWAY_SECRET: "sg-secret",
+    PRESIGN_HMAC_KEY: "presign-key",
+    ALLOW_INSECURE_HTTP: "true",
+  })
+  assert.equal(allowedHttp.some((n) => n.id === "sg"), true)
+
+  // 4. Backup composite ID prefix/strip preserves Google Drive folderId and prefixes map keys + destination_id
+  const known = new Set(["sg", "us"])
+  const prefixedBackup = prefixIdsDeep(
+    {
+      items: [
+        {
+          id: "bkj_1",
+          destinationId: "dst_1",
+          drive: { folderId: "1AbC_dEf_999" },
+          locations: [{ id: "dst_1", folderId: "1AbC_dEf_999" }],
+          results: [{ destination_id: "dst_1", state: "succeeded" }],
+          transfers: { dst_1: { state: "uploading" } },
+          pruned: { dst_1: { jobId: "bkj_2", state: "deleted" } },
+          restore: { sourceJobId: "bkj_0", destinationId: "dst_1" },
+          planId: "plan_a",
+        },
+      ],
+    },
+    "us",
+    "BUF",
+    false,
+    { skipFields: BACKUP_EXTERNAL_ID_FIELDS, prefixMapKeyFields: BACKUP_MAP_KEY_FIELDS }
+  )
+  const bkItem = prefixedBackup.items[0] as Record<string, unknown>
+  assert.equal(bkItem.id, "us~bkj_1")
+  assert.equal(bkItem.destinationId, "us~dst_1")
+  assert.equal((bkItem.drive as { folderId: string }).folderId, "1AbC_dEf_999")
+  assert.equal((bkItem.locations as Array<{ id: string; folderId: string }>)[0].id, "us~dst_1")
+  assert.equal((bkItem.locations as Array<{ id: string; folderId: string }>)[0].folderId, "1AbC_dEf_999")
+  assert.equal((bkItem.results as Array<{ destination_id: string }>)[0].destination_id, "us~dst_1")
+  assert.ok("us~dst_1" in (bkItem.transfers as Record<string, unknown>))
+  assert.equal(((bkItem.pruned as Record<string, { jobId: string }>)["us~dst_1"]).jobId, "us~bkj_2")
+  assert.equal((bkItem.restore as { sourceJobId: string }).sourceJobId, "us~bkj_0")
+  assert.equal(bkItem.planId, "us~plan_a")
+
+  const strippedBackup = stripIdsDeep(
+    { destinationIds: ["us~dst_1"], drive: { folderId: "1AbC_dEf_999" }, sourceJobId: "us~bkj_0" },
+    known
+  )
+  assert.deepEqual(strippedBackup.destinationIds, ["dst_1"])
+  assert.equal(strippedBackup.drive.folderId, "1AbC_dEf_999")
+  assert.equal(strippedBackup.sourceJobId, "bkj_0")
+
+  // 5. validatePublicArmor & discoverPGPPublicKeys reject private key blocks and truncated armor
+  const pubWithPriv = [
+    "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+    "mQENBFtest==",
+    "-----END PGP PUBLIC KEY BLOCK-----",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    "lQOYBFtest==",
+    "-----END PGP PRIVATE KEY BLOCK-----",
+  ].join("\n")
+  assert.equal(validatePublicArmor(pubWithPriv, false), null)
+  assert.equal(validatePublicArmor("-----BEGIN PGP PUBLIC KEY BLOCK-----\ntruncated", false), null)
+
+  // 6. KV session revocation handles >20 sessions, rejects stateless v1.* when KV is active, and revokes by userId
+  const kvEnv = makeEnv(true)
+  const sessions: string[] = []
+  for (let i = 0; i < 25; i++) {
+    const created = await createEdgeSession(
+      new Request("https://work.alpha.test/api/auth/login"),
+      kvEnv,
+      { id: "usr_many", email: "many@alpha.test", role: "user" }
+    )
+    sessions.push(created.setCookieHeader.split(";")[0])
+  }
+  const statelessEnv = { ...kvEnv, KEAIDANG_ROUTING_KV: undefined, KV: undefined }
+  const forgedStateless = await createEdgeSession(
+    new Request("https://work.alpha.test/api/auth/login"),
+    statelessEnv,
+    { id: "usr_many", email: "many@alpha.test", role: "user" }
+  )
+  const rejectedStateless = await readEdgeSession(
+    new Request("https://work.alpha.test/api/me", {
+      headers: { Cookie: forgedStateless.setCookieHeader.split(";")[0] },
+    }),
+    kvEnv
+  )
+  assert.equal(rejectedStateless, null)
+  await revokeAllUserSessions(kvEnv, "", "usr_many")
+  for (const c of sessions) {
+    const r = await readEdgeSession(
+      new Request("https://work.alpha.test/api/me", { headers: { Cookie: c } }),
+      kvEnv
+    )
+    assert.equal(r, null)
+  }
+
+  // 7. End-to-end gateway tests
+  const env = makeEnv(false)
+  const calls: Array<{ url: string; method: string; body: string }> = []
+  let failPrimaryOverview = false
+  let failUsRelayMap = false
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const method = (init?.method || "GET").toUpperCase()
+    const body = init?.body ? new TextDecoder().decode(init.body as Uint8Array) : ""
+    calls.push({ url, method, body })
+
+    if (url.startsWith("https://openpgpkey.example.test/") || url.startsWith("https://example.test/.well-known/")) {
+      return new Response(pubWithPriv, { status: 200 })
+    }
+    if (url.startsWith("https://keys.openpgp.org/vks/v1/by-email/")) {
+      return new Response("-----BEGIN PGP PUBLIC KEY BLOCK-----\ntruncated", { status: 200 })
+    }
+    if (url.endsWith("/api/auth/login")) {
+      return new Response(
+        JSON.stringify({ user: { id: "u1", email: "k@alpha.test", role: "admin" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.endsWith("/api/me") && method === "GET") {
+      return new Response(
+        JSON.stringify({ user: { id: "u1", email: "k@alpha.test", role: "admin", disabled: false } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://sg.example.test/api/internal/relay-map") {
+      return new Response(JSON.stringify({ domains: ["alpha.test"] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/internal/relay-map") {
+      if (failUsRelayMap) return new Response("down", { status: 503 })
+      return new Response(JSON.stringify({ domains: ["beta.test"] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://sg.example.test/api/admin/overview") {
+      if (failPrimaryOverview) return new Response("err", { status: 500 })
+      return new Response(JSON.stringify({ users: 1, domains: 1 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/admin/overview") {
+      return new Response(JSON.stringify({ domains: 2 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/admin/backups/jobs" && method === "POST") {
+      return new Response(JSON.stringify({ id: "bkj_new" }), {
+        status: 202,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url === "https://us.example.test/api/admin/backups/jobs/bkj_1?download=1") {
+      return new Response(JSON.stringify({ id: "bkj_1", restore: { destinationId: "dst_1" } }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Disposition": 'attachment; filename="bkj_1.json"',
+          "Cache-Control": "no-store",
+        },
+      })
+    }
+    if (url === "https://us.example.test/api/admin/backups/drive/client") {
+      return new Response(
+        JSON.stringify({
+          source: "database",
+          configured: true,
+          redirectUri: "https://us.example.test/api/admin/backups/drive/oauth/callback",
+          publicBaseUrl: "https://us.example.test",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://sg.example.test/api/mail/send-queue?mailboxId=all")) {
+      const u = new URL(url)
+      if (!u.searchParams.get("cursor")) {
+        const items = Array.from({ length: 30 }, (_, idx) => ({
+          id: `sq_s_${idx}`,
+          createdAt: new Date(Date.UTC(2026, 11, 27, 0, 60 - idx * 2)).toISOString(),
+        }))
+        return new Response(JSON.stringify({ items, nextCursor: "sg_p2" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "sq_s_30", createdAt: new Date(Date.UTC(2026, 11, 26, 23, 0)).toISOString() }],
+          nextCursor: "",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://us.example.test/api/mail/send-queue?mailboxId=all")) {
+      const items = Array.from({ length: 30 }, (_, idx) => ({
+        id: `sq_u_${idx}`,
+        createdAt: new Date(Date.UTC(2026, 11, 27, 0, 59 - idx * 2)).toISOString(),
+      }))
+      return new Response(JSON.stringify({ items, nextCursor: "" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.startsWith("https://sg.example.test/api/mail/messages?q=us%7Epromo")) {
+      return new Response(JSON.stringify({ items: [{ id: "msg_q1" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  }) as typeof fetch
+
+  try {
+    // discoverPGPPublicKeys must drop private-key and truncated armor
+    const badDisc = await discoverPGPPublicKeys("alice@example.test", "wkd,openpgp")
+    assert.equal((badDisc.body.items as unknown[]).length, 0)
+
+    // GET /api/auth/logout -> 405
+    const getLogout = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/logout", { method: "GET" }),
+      env,
+    })
+    assert.equal(getLogout.status, 405)
+
+    // Cold-cache /api/auth/register fails closed (503) when secondary relay-map fails
+    failUsRelayMap = true
+    const reg503 = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "new@beta.test", password: "Password123!" }),
+      }),
+      env,
+    })
+    assert.equal(reg503.status, 503)
+    failUsRelayMap = false
+
+    const login = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
+      }),
+      env,
+    })
+    const cookie = (login.headers.get("Set-Cookie") || "").split(";")[0]
+
+    // Backup header vs query nodeId conflict -> 400
+    const nodeConflict = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/backups/destinations?nodeId=sg", {
+        headers: { Cookie: cookie, "X-Keaidang-Target-Node": "us" },
+      }),
+      env,
+    })
+    assert.equal(nodeConflict.status, 400)
+
+    // Backup POST strips composite IDs in body and prefixes response ID
+    const bkpPost = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/backups/jobs", {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          "Content-Type": "application/json",
+          "X-Keaidang-Target-Node": "us",
+        },
+        body: JSON.stringify({ destinationIds: ["us~dst_1"], artifactId: "us~art_1" }),
+      }),
+      env,
+    })
+    assert.equal(bkpPost.status, 202)
+    const bkpSent = calls.find((c) => c.url === "https://us.example.test/api/admin/backups/jobs" && c.method === "POST")
+    assert.ok(bkpSent)
+    const sentBody = JSON.parse(bkpSent.body) as { destinationIds: string[]; artifactId: string }
+    assert.deepEqual(sentBody.destinationIds, ["dst_1"])
+    assert.equal(sentBody.artifactId, "art_1")
+    assert.equal(((await bkpPost.json()) as { id: string }).id, "us~bkj_new")
+
+    // Backup ?download=1 preserves Content-Disposition and skips prefixIdsDeep
+    const bkpDl = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/backups/jobs/us~bkj_1?download=1", {
+        headers: { Cookie: cookie, "X-Keaidang-Target-Node": "us" },
+      }),
+      env,
+    })
+    assert.equal(bkpDl.status, 200)
+    assert.equal(bkpDl.headers.get("Content-Disposition"), 'attachment; filename="bkj_1.json"')
+    const dlBody = (await bkpDl.json()) as { id: string; restore: { destinationId: string } }
+    assert.equal(dlBody.id, "bkj_1")
+    assert.equal(dlBody.restore.destinationId, "dst_1")
+
+    // Secondary GET /api/admin/backups/drive/client redacts redirectUri and publicBaseUrl
+    const driveClient = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/backups/drive/client", {
+        headers: { Cookie: cookie, "X-Keaidang-Target-Node": "us" },
+      }),
+      env,
+    })
+    assert.equal(driveClient.status, 200)
+    const driveText = await driveClient.text()
+    assert.equal(driveText.includes("us.example.test"), false)
+    assert.equal((JSON.parse(driveText) as { redirectUri: string }).redirectUri, "")
+
+    // Admin overview fails closed when primary node fails
+    failPrimaryOverview = true
+    const ovFail = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/overview", {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    })
+    assert.equal(ovFail.status, 500)
+    failPrimaryOverview = false
+
+    // Free-text query q=us~promo is untouched and stays routed to primary
+    const qRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/mail/messages?q=us~promo", {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    })
+    assert.equal(qRes.status, 200)
+    assert.ok(calls.some((c) => c.url.startsWith("https://sg.example.test/api/mail/messages?q=us%7Epromo")))
+
+    // sharesRootDomain rejects pages.dev cross-subdomain, IPv4 pseudo-suffix match, and scheme mismatch
+    const pagesEnv: EdgeEnv = {
+      ...env,
+      NODE_SG_ORIGIN_URL: "https://b.pages.dev",
+      ALLOW_INSECURE_HTTP: "true",
+    }
+    const pagesTicket = await handleGatewayRequest({
+      request: new Request("https://a.pages.dev/api/gateway/presign-send", {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ mailboxId: "sg~mbx_1", kind: "send" }),
+      }),
+      env: pagesEnv,
+    })
+    assert.equal(((await pagesTicket.json()) as { mode: string }).mode, "stream")
+
+    const plainLogin = await handleGatewayRequest({
+      request: new Request("http://work.example.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
+      }),
+      env,
+    })
+    const plainCookie = (plainLogin.headers.get("Set-Cookie") || "").split(";")[0]
+    const schemeTicket = await handleGatewayRequest({
+      request: new Request("http://work.example.test/api/gateway/presign-send", {
+        method: "POST",
+        headers: { Cookie: plainCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ mailboxId: "sg~mbx_1", kind: "send" }),
+      }),
+      env,
+    })
+    assert.equal(schemeTicket.status, 200)
+    assert.equal(((await schemeTicket.json()) as { mode: string }).mode, "stream")
+
+    const ipEnv: EdgeEnv = {
+      ...env,
+      NODE_SG_ORIGIN_URL: "https://5.2.3.4",
+    }
+    const ipTicket = await handleGatewayRequest({
+      request: new Request("https://1.2.3.4/api/gateway/presign-send", {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ mailboxId: "sg~mbx_1", kind: "send" }),
+      }),
+      env: ipEnv,
+    })
+    assert.equal(ipTicket.status, 200)
+    assert.equal(((await ipTicket.json()) as { mode: string }).mode, "stream")
+
+    // send-queue mailboxId=all paginates across 2 nodes with zero skipped items (61 total: 30 + 30 + 1)
+    const sq1 = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/mail/send-queue?mailboxId=all", {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    })
+    const sq1Json = (await sq1.json()) as { items: Array<{ id: string }>; nextCursor?: string }
+    assert.equal(sq1Json.items.length, 30)
+    assert.ok(sq1Json.nextCursor)
+    const sq2 = await handleGatewayRequest({
+      request: new Request(
+        `https://work.alpha.test/api/mail/send-queue?mailboxId=all&cursor=${encodeURIComponent(sq1Json.nextCursor!)}`,
+        { headers: { Cookie: cookie } }
+      ),
+      env,
+    })
+    const sq2Json = (await sq2.json()) as { items: Array<{ id: string }>; nextCursor?: string }
+    assert.equal(sq2Json.items.length, 30)
+    assert.ok(sq2Json.nextCursor)
+    const sq3 = await handleGatewayRequest({
+      request: new Request(
+        `https://work.alpha.test/api/mail/send-queue?mailboxId=all&cursor=${encodeURIComponent(sq2Json.nextCursor!)}`,
+        { headers: { Cookie: cookie } }
+      ),
+      env,
+    })
+    const sq3Json = (await sq3.json()) as { items: Array<{ id: string }>; nextCursor?: string }
+    assert.equal(sq3Json.items.length, 1)
+    assert.equal(sq3Json.nextCursor, undefined)
+    const allSqIds = new Set([...sq1Json.items, ...sq2Json.items, ...sq3Json.items].map((x) => x.id))
+    assert.equal(allSqIds.size, 61)
   } finally {
     globalThis.fetch = origFetch
   }

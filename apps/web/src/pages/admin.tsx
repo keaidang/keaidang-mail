@@ -34,7 +34,6 @@ import {
 } from "lucide-react"
 import {
   api,
-  setSettingsTargetNode,
   AdminUser,
   Alias,
   DNSRecord,
@@ -1988,8 +1987,8 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_180px_180px_160px_160px]">
-          <div className="relative">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(180px,1fr)_170px_170px_156px_156px]">
+          <div className="relative min-w-[180px] sm:col-span-2 lg:col-span-1">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               value={messageId}
@@ -2384,36 +2383,16 @@ function SystemSettingsSection({
     retry: false,
   })
   const gatewayNodes = React.useMemo(() => nodesQuery.data?.items || [], [nodesQuery.data?.items])
+  const primaryNodeId = React.useMemo(() => {
+    const primary = gatewayNodes.find((n) => n.isPrimary)
+    return primary?.id || gatewayNodes[0]?.id || ""
+  }, [gatewayNodes])
   const [activeNodeId, setActiveNodeId] = React.useState("")
   React.useEffect(() => {
-    if (!activeNodeId && gatewayNodes.length > 0) {
-      const primary = gatewayNodes.find((n) => n.isPrimary)
-      setActiveNodeId(primary?.id || gatewayNodes[0].id)
+    if (!activeNodeId && primaryNodeId) {
+      setActiveNodeId(primaryNodeId)
     }
-  }, [activeNodeId, gatewayNodes])
-  const activeNode = gatewayNodes.find((n) => n.id === activeNodeId)
-  const isSecondaryNode = Boolean(activeNode && activeNode.isPrimary === false)
-  if (canSettingsView && activeNodeId) {
-    setSettingsTargetNode(activeNodeId)
-  }
-  React.useEffect(() => {
-    if (!canSettingsView) return
-    setSettingsTargetNode(activeNodeId)
-    return () => {
-      setSettingsTargetNode("")
-    }
-  }, [canSettingsView, activeNodeId])
-
-  const nodeSettingsQuery = useQuery({
-    queryKey: ["admin", "settings", activeNodeId || "primary"],
-    queryFn: () => api.systemSettingsForNode(activeNodeId || undefined),
-    enabled: canSettingsView && Boolean(activeNodeId),
-    retry: false,
-  })
-  const settings = isSecondaryNode
-    ? nodeSettingsQuery.data
-    : nodeSettingsQuery.data || primarySettings
-
+  }, [activeNodeId, primaryNodeId])
   const [settingsTab, setSettingsTab] = React.useState<
     | "nodes"
     | "base"
@@ -2432,6 +2411,32 @@ function SystemSettingsSection({
       setSettingsTab("nodes")
     }
   }, [gatewayNodes.length])
+
+  const isNodeScopedTab =
+    settingsTab === "base" ||
+    settingsTab === "smtp" ||
+    settingsTab === "storage" ||
+    settingsTab === "mail"
+  const effectiveNodeId = isNodeScopedTab ? activeNodeId : primaryNodeId
+  const activeNode = gatewayNodes.find((n) => n.id === effectiveNodeId)
+  const isSecondaryNode = Boolean(activeNode && activeNode.isPrimary === false)
+
+  const nodeSettingsQuery = useQuery({
+    queryKey: ["admin", "settings", effectiveNodeId || "primary"],
+    queryFn: () => api.systemSettingsForNode(effectiveNodeId || undefined),
+    enabled: canSettingsView && Boolean(effectiveNodeId),
+    retry: false,
+  })
+  const settings = isSecondaryNode
+    ? nodeSettingsQuery.data
+    : nodeSettingsQuery.data || primarySettings
+  const isSettingsTabWithForm =
+    isNodeScopedTab || settingsTab === "externalImap" || settingsTab === "security"
+  const settingsLoadFailed =
+    canSettingsView &&
+    isSettingsTabWithForm &&
+    nodeSettingsQuery.isError &&
+    (isSecondaryNode || !settings)
 
   const maildirHealth = useQuery({
     queryKey: ["admin", "maildir-sync", "health", activeNodeId || "primary"],
@@ -2500,7 +2505,7 @@ function SystemSettingsSection({
   }, [settings])
   const save = useMutation({
     mutationFn: (form: FormData) =>
-      api.updateSystemSettingsForNode(activeNodeId || undefined, {
+      api.updateSystemSettingsForNode(effectiveNodeId || undefined, {
         publicHostname: fieldValue(form, "publicHostname", settings?.publicHostname || ""),
         publicBaseUrl: fieldValue(form, "publicBaseUrl", settings?.publicBaseUrl || ""),
         siteTitle: fieldValue(form, "siteTitle", settings?.siteTitle || "Keaidang Mail"),
@@ -2575,7 +2580,7 @@ function SystemSettingsSection({
   })
   const formKey = settings
     ? [
-        activeNodeId || "primary",
+        effectiveNodeId || "primary",
         settings.publicHostname,
         settings.publicBaseUrl,
         settings.siteTitle,
@@ -2634,11 +2639,6 @@ function SystemSettingsSection({
     ],
     [canSettingsView, canViewTemplates, gatewayNodes.length]
   )
-  const isNodeScopedTab =
-    settingsTab === "base" ||
-    settingsTab === "smtp" ||
-    settingsTab === "storage" ||
-    settingsTab === "mail"
   React.useEffect(() => {
     if (tabs.some((tab) => tab.key === settingsTab)) return
     setSettingsTab(tabs[0]?.key || "about")
@@ -2673,7 +2673,6 @@ function SystemSettingsSection({
           onRefresh={() => void nodesQuery.refetch()}
           onSelectSettingsNode={(nodeId, tab) => {
             setActiveNodeId(nodeId)
-            setSettingsTargetNode(nodeId)
             setSettingsTab(tab)
           }}
           onOpenNodeBackup={onOpenNodeBackup}
@@ -2695,7 +2694,6 @@ function SystemSettingsSection({
                   className="h-7 gap-1.5 px-2.5 text-xs"
                   onClick={() => {
                     setActiveNodeId(node.id)
-                    setSettingsTargetNode(node.id)
                   }}
                 >
                   <span
@@ -2721,7 +2719,29 @@ function SystemSettingsSection({
         </div>
       )}
 
-      {settingsTab === "base" && (
+      {settingsLoadFailed && (
+        <Card>
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 p-6">
+            <div role="alert" className="space-y-1 text-sm">
+              <div className="font-medium text-destructive">{uiText("加载节点设置失败")}</div>
+              <div className="text-muted-foreground">
+                {uiText(errorMessage(nodeSettingsQuery.error))}
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={nodeSettingsQuery.isFetching}
+              onClick={() => void nodeSettingsQuery.refetch()}
+            >
+              {uiText("重试")}
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {!settingsLoadFailed && settingsTab === "base" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("基础设置")}</CardTitle>
@@ -2806,7 +2826,7 @@ function SystemSettingsSection({
         </Card>
       )}
 
-      {settingsTab === "smtp" && (
+      {!settingsLoadFailed && settingsTab === "smtp" && (
         <div className="space-y-6">
           <ExternalClientSettingsCard
             nodes={gatewayNodes}
@@ -2883,7 +2903,7 @@ function SystemSettingsSection({
         </div>
       )}
 
-      {settingsTab === "storage" && (
+      {!settingsLoadFailed && settingsTab === "storage" && (
         <div className="space-y-6">
           <Card>
             <CardHeader>
@@ -2909,7 +2929,7 @@ function SystemSettingsSection({
         </div>
       )}
 
-      {settingsTab === "mail" && (
+      {!settingsLoadFailed && settingsTab === "mail" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("邮件设置")}</CardTitle>
@@ -2991,7 +3011,7 @@ function SystemSettingsSection({
         </Card>
       )}
 
-      {settingsTab === "externalImap" && (
+      {!settingsLoadFailed && settingsTab === "externalImap" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("外部 IMAP 接入")}</CardTitle>
@@ -3110,7 +3130,7 @@ function SystemSettingsSection({
         />
       )}
 
-      {settingsTab === "security" && (
+      {!settingsLoadFailed && settingsTab === "security" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("安全设置")}</CardTitle>
@@ -3242,7 +3262,8 @@ function SystemSettingsSection({
 
       {settingsTab === "about" && <AboutProjectCard />}
 
-      {settingsTab !== "about" &&
+      {!settingsLoadFailed &&
+        settingsTab !== "about" &&
         settingsTab !== "nodes" &&
         settingsTab !== "templates" &&
         canUpdateSettings && (

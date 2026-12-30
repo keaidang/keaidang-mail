@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 
 export function BackupDiscoveryResults({
   userId,
+  nodeId,
   source,
   destinations,
   revision,
@@ -17,6 +18,7 @@ export function BackupDiscoveryResults({
   onRestored,
 }: {
   userId: string
+  nodeId?: string
   source: BackupUploadJob
   destinations: BackupDestination[]
   revision: string
@@ -25,13 +27,15 @@ export function BackupDiscoveryResults({
   onRestored: (job: BackupUploadJob) => void
 }) {
   useLanguage()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const [cursors, setCursors] = React.useState([""])
   const cursor = cursors[cursors.length - 1]
   const ready =
     source.kind === "discover" && source.status === "succeeded" && !!source.discovery?.ready
   const entries = useQuery({
-    queryKey: ["admin", "backup-discovery-entries", userId, source.id, cursor],
-    queryFn: ({ signal }) => api.backupDiscoveryEntries(source.id, cursor, signal),
+    queryKey: ["admin", "backup-discovery-entries", userId, nodeKey, source.id, cursor],
+    queryFn: ({ signal }) => api.backupDiscoveryEntries(source.id, cursor, signal, targetNode),
     enabled: ready,
     retry: false,
   })
@@ -97,6 +101,7 @@ export function BackupDiscoveryResults({
           </dl>
           <BackupRestoreDialog
             key={entry.id}
+            nodeId={nodeId}
             source={source}
             discoveryEntry={entry}
             maxBytes={restoreMaxBytes}

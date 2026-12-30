@@ -65,9 +65,9 @@ export function ClusterNodesPanel({
           </Button>
         </CardHeader>
         <CardContent className="grid gap-3 text-sm sm:grid-cols-3">
-          <div className="rounded-lg border bg-muted/20 p-3">
+          <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
             <div className="text-xs text-muted-foreground">{uiText("统一控制面")}</div>
-            <div className="mt-1 font-mono font-medium">{controlHost || "-"}</div>
+            <div className="mt-1 break-all font-mono font-medium">{controlHost || "-"}</div>
           </div>
           <div className="rounded-lg border bg-muted/20 p-3">
             <div className="text-xs text-muted-foreground">{uiText("集群活跃域名")}</div>
@@ -115,7 +115,7 @@ export function ClusterNodesPanel({
                     </div>
                     {typeof node.latencyMs === "number" && (
                       <span className="font-mono text-xs text-muted-foreground">
-                        {node.latencyMs} ms
+                        {uiText("{0} ms", [String(node.latencyMs)])}
                       </span>
                     )}
                   </div>
@@ -373,9 +373,9 @@ export function ExternalClientSettingsCard({
                 {rows.map((row) => (
                   <div
                     key={row.title}
-                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                   >
-                    <span className="shrink-0 text-muted-foreground">{row.title}</span>
+                    <span className="min-w-0 text-muted-foreground">{row.title}</span>
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="break-all text-right font-mono">{row.value}</span>
                       {row.copyable && (
@@ -383,11 +383,12 @@ export function ExternalClientSettingsCard({
                           type="button"
                           variant="ghost"
                           size="icon"
-                          className="size-6 shrink-0"
+                          className="size-8 shrink-0"
+                          aria-label={uiText("复制")}
                           title={uiText("复制")}
                           onClick={() => copyValue(row.copyable, row.title)}
                         >
-                          <Copy className="h-3 w-3" />
+                          <Copy className="h-3.5 w-3.5" />
                         </Button>
                       )}
                     </div>

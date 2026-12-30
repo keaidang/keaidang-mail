@@ -65,27 +65,31 @@ function scheduleError(code: string) {
 
 export function BackupSchedulePanel({
   userId,
+  nodeId,
   destination,
   destinationsRevision,
   editable,
 }: {
   userId: string
+  nodeId?: string
   destination: BackupDestination
   destinationsRevision: string
   editable: boolean
 }) {
   useLanguage()
   const client = useQueryClient()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const schedules = useQuery({
-    queryKey: ["admin", "backup-schedules", userId],
-    queryFn: api.backupSchedules,
+    queryKey: ["admin", "backup-schedules", userId, nodeKey],
+    queryFn: () => api.backupSchedules(targetNode),
     enabled: !!userId,
     retry: false,
     refetchInterval: 30000,
   })
   const capabilities = useQuery({
-    queryKey: ["admin", "backup-capabilities", userId],
-    queryFn: api.backupCapabilities,
+    queryKey: ["admin", "backup-capabilities", userId, nodeKey],
+    queryFn: () => api.backupCapabilities(targetNode),
     enabled: !!userId,
     retry: false,
   })
@@ -98,10 +102,10 @@ export function BackupSchedulePanel({
     time: string
     timezone: string
     period: BackupSchedulePeriod
-    minute: number
+    minute: string
     weekdays: number[]
-    dayOfMonth: number
-    interval: number
+    dayOfMonth: string
+    interval: string
     unit: BackupScheduleUnit
   } | null>(null)
   const [pending, setPending] = React.useState(false)
@@ -124,10 +128,10 @@ export function BackupSchedulePanel({
       time: schedule?.time || "03:00",
       timezone: schedule?.timezone || localTimezone(),
       period: schedule?.period || "daily",
-      minute: schedule?.minute ?? 0,
+      minute: String(schedule?.minute ?? 0),
       weekdays: schedule?.weekdays?.length ? [...schedule.weekdays] : [1],
-      dayOfMonth: schedule?.dayOfMonth || 1,
-      interval: schedule?.interval || 5,
+      dayOfMonth: String(schedule?.dayOfMonth || 1),
+      interval: String(schedule?.interval || 5),
       unit: schedule?.unit || "minutes",
     })
   }
@@ -145,18 +149,17 @@ export function BackupSchedulePanel({
     }
     const bounds =
       editor.unit === "minutes" ? [5, 527040] : editor.unit === "hours" ? [1, 8760] : [1, 366]
+    const minuteNum = /^\d+$/.test(editor.minute) ? Number(editor.minute) : NaN
+    const dayOfMonthNum = /^\d+$/.test(editor.dayOfMonth) ? Number(editor.dayOfMonth) : NaN
+    const intervalNum = /^\d+$/.test(editor.interval) ? Number(editor.interval) : NaN
     if (
       (editor.period === "hourly" &&
-        (!Number.isInteger(editor.minute) || editor.minute < 0 || editor.minute > 59)) ||
+        (!Number.isInteger(minuteNum) || minuteNum < 0 || minuteNum > 59)) ||
       (editor.period === "weekly" && !editor.weekdays.length) ||
       (editor.period === "monthly" &&
-        (!Number.isInteger(editor.dayOfMonth) ||
-          editor.dayOfMonth < 1 ||
-          editor.dayOfMonth > 31)) ||
+        (!Number.isInteger(dayOfMonthNum) || dayOfMonthNum < 1 || dayOfMonthNum > 31)) ||
       (editor.period === "interval" &&
-        (!Number.isInteger(editor.interval) ||
-          editor.interval < bounds[0] ||
-          editor.interval > bounds[1]))
+        (!Number.isInteger(intervalNum) || intervalNum < bounds[0] || intervalNum > bounds[1]))
     ) {
       setError("请检查执行周期参数；分钟间隔至少 5 分钟")
       return
@@ -169,21 +172,25 @@ export function BackupSchedulePanel({
     setPending(true)
     setError("")
     try {
-      await api.updateBackupSchedule(destination.id, {
-        revision: editor.revision,
-        destinationsRevision: editor.destinationsRevision,
-        expectedRecipient: editor.recipient,
-        enabled: editor.enabled,
-        period: editor.period,
-        ...(calendar && { time }),
-        ...(editor.period === "hourly" && { minute: editor.minute }),
-        ...(editor.period === "weekly" && { weekdays: editor.weekdays }),
-        ...(editor.period === "monthly" && { dayOfMonth: editor.dayOfMonth }),
-        ...(editor.period === "interval" && { interval: editor.interval, unit: editor.unit }),
-        timezone,
-      })
+      await api.updateBackupSchedule(
+        destination.id,
+        {
+          revision: editor.revision,
+          destinationsRevision: editor.destinationsRevision,
+          expectedRecipient: editor.recipient,
+          enabled: editor.enabled,
+          period: editor.period,
+          ...(calendar && { time }),
+          ...(editor.period === "hourly" && { minute: minuteNum }),
+          ...(editor.period === "weekly" && { weekdays: editor.weekdays }),
+          ...(editor.period === "monthly" && { dayOfMonth: dayOfMonthNum }),
+          ...(editor.period === "interval" && { interval: intervalNum, unit: editor.unit }),
+          timezone,
+        },
+        targetNode
+      )
       setEditor(null)
-      await client.invalidateQueries({ queryKey: ["admin", "backup-schedules", userId] })
+      await client.invalidateQueries({ queryKey: ["admin", "backup-schedules", userId, nodeKey] })
     } catch (e) {
       setError(errorMessage(e))
       void schedules.refetch()
@@ -327,12 +334,13 @@ export function BackupSchedulePanel({
                     if (!value) return value
                     if (selected.startsWith("interval-")) {
                       const unit = selected.slice(9) as BackupScheduleUnit
+                      const parsed = /^\d+$/.test(value.interval) ? Number(value.interval) : 5
                       return {
                         ...value,
                         period: "interval",
                         unit,
                         interval:
-                          unit === "minutes" ? Math.max(5, Math.min(value.interval, 527040)) : 1,
+                          unit === "minutes" ? String(Math.max(5, Math.min(parsed, 527040))) : "1",
                       }
                     }
                     return { ...value, period: selected as BackupSchedulePeriod }
@@ -395,7 +403,7 @@ export function BackupSchedulePanel({
                   disabled={pending}
                   value={editor.dayOfMonth}
                   onChange={(event) => {
-                    const dayOfMonth = Number(event.currentTarget.value)
+                    const dayOfMonth = event.currentTarget.value
                     setEditor((value) => value && { ...value, dayOfMonth })
                   }}
                 />
@@ -417,7 +425,7 @@ export function BackupSchedulePanel({
                   disabled={pending}
                   value={editor.minute}
                   onChange={(event) => {
-                    const minute = Number(event.currentTarget.value)
+                    const minute = event.currentTarget.value
                     setEditor((value) => value && { ...value, minute })
                   }}
                 />
@@ -436,7 +444,7 @@ export function BackupSchedulePanel({
                   disabled={pending}
                   value={editor.interval}
                   onChange={(event) => {
-                    const interval = Number(event.currentTarget.value)
+                    const interval = event.currentTarget.value
                     setEditor((value) => value && { ...value, interval })
                   }}
                 />

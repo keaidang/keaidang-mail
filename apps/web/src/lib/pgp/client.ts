@@ -35,14 +35,24 @@ const pendingCalls = new Map<number, PendingCall>()
 let unlockedFingerprints = new Set<string>()
 let autoLockTimer: number | null = null
 const listeners = new Set<() => void>()
+const workerErrorListeners = new Set<(message: string) => void>()
 
 function emitChange() {
   for (const listener of listeners) listener()
 }
 
+function emitWorkerError(message: string) {
+  for (const listener of workerErrorListeners) listener(message)
+}
+
 export function subscribePGPUnlocked(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
+}
+
+export function subscribePGPWorkerError(listener: (message: string) => void): () => void {
+  workerErrorListeners.add(listener)
+  return () => workerErrorListeners.delete(listener)
 }
 
 export function getUnlockedFingerprints(): string[] {
@@ -87,11 +97,24 @@ function getWorker(): Worker {
     }
     workerInstance.onerror = (event) => {
       const err = new Error(event.message || "PGP worker error")
+      if (autoLockTimer !== null) {
+        window.clearTimeout(autoLockTimer)
+        autoLockTimer = null
+      }
+      if (workerInstance) {
+        workerInstance.terminate()
+        workerInstance = null
+      }
       for (const [, p] of pendingCalls) {
         window.clearTimeout(p.timer)
         p.reject(err)
       }
       pendingCalls.clear()
+      if (unlockedFingerprints.size > 0) {
+        unlockedFingerprints = new Set()
+        emitChange()
+      }
+      emitWorkerError(err.message)
     }
   }
   return workerInstance
@@ -227,6 +250,7 @@ export async function revokePGPPublicKey(params: {
     const next = new Set(unlockedFingerprints)
     next.delete(params.privateKeyFingerprint.toUpperCase())
     unlockedFingerprints = next
+    resetAutoLockTimer()
     emitChange()
   }
   return res

@@ -88,6 +88,7 @@ type Config struct {
 	NodeRegion                      string
 	GatewaySecret                   string
 	GatewayOnlyMode                 bool
+	GatewayRequireV2                bool
 	GatewayPresignSecret            string
 	GatewayAllowedOrigins           string
 	RelaySyncSecret                 string
@@ -175,6 +176,7 @@ func LoadConfig() Config {
 		NodeRegion:                      getenv("KEAIDANG_NODE_REGION", ""),
 		GatewaySecret:                   getenv("KEAIDANG_GATEWAY_SECRET", ""),
 		GatewayOnlyMode:                 getenvBool("KEAIDANG_GATEWAY_ONLY_MODE", false),
+		GatewayRequireV2:                getenvBool("KEAIDANG_GATEWAY_REQUIRE_V2", false),
 		GatewayPresignSecret:            getenv("KEAIDANG_GATEWAY_PRESIGN_SECRET", ""),
 		GatewayAllowedOrigins:           getenv("KEAIDANG_GATEWAY_ALLOWED_ORIGINS", ""),
 		RelaySyncSecret:                 getenv("KEAIDANG_RELAY_SYNC_SECRET", ""),

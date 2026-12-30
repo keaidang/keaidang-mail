@@ -64,6 +64,7 @@ export type PGPKeyMetadata = {
   isPrivate: boolean
   isEncryptedPrivate: boolean
   isRevoked: boolean
+  publicKeyArmored?: string
   s2kType?: "argon2" | "iterated" | "none" | "unknown"
   s2kMemoryMiB?: number
   s2kIterationByte?: number

@@ -4,16 +4,19 @@ import { Play } from "lucide-react"
 import { api, type BackupDestination, type BackupUploadJob } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
+import { createRequestId } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 
 export function BackupRunNowButton({
   userId,
+  nodeId,
   destination,
   revision,
   editable,
   onCreated,
 }: {
   userId: string
+  nodeId?: string
   destination: BackupDestination
   revision: string
   editable: boolean
@@ -21,9 +24,11 @@ export function BackupRunNowButton({
 }) {
   useLanguage()
   const client = useQueryClient()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const capabilities = useQuery({
-    queryKey: ["admin", "backup-capabilities", userId],
-    queryFn: api.backupCapabilities,
+    queryKey: ["admin", "backup-capabilities", userId, nodeKey],
+    queryFn: () => api.backupCapabilities(targetNode),
     enabled: !!userId,
     retry: false,
   })
@@ -48,18 +53,21 @@ export function BackupRunNowButton({
       attempt.current.revision !== binding.revision ||
       attempt.current.recipient !== binding.recipient
     ) {
-      attempt.current = { ...binding, requestId: crypto.randomUUID() }
+      attempt.current = { ...binding, requestId: createRequestId() }
     }
     try {
-      const job = await api.createBackupSnapshot({
-        destinationIds: [destination.id],
-        destinationsRevision: attempt.current.revision,
-        expectedRecipient: attempt.current.recipient,
-        requestId: attempt.current.requestId,
-      })
+      const job = await api.createBackupSnapshot(
+        {
+          destinationIds: [destination.id],
+          destinationsRevision: attempt.current.revision,
+          expectedRecipient: attempt.current.recipient,
+          requestId: attempt.current.requestId,
+        },
+        targetNode
+      )
       attempt.current = undefined
-      client.setQueryData(["admin", "backup-job", userId, job.id], job)
-      await client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId] })
+      client.setQueryData(["admin", "backup-job", userId, nodeKey, job.id], job)
+      await client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId, nodeKey] })
       onCreated(job)
     } catch (cause) {
       // Retain the same nonce after an ambiguous response so another click can

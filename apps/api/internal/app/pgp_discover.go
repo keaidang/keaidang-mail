@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -65,20 +67,42 @@ type parsedPGPDiscoverQuery struct {
 	Domain    string
 }
 
-func isCarrierGradeNAT(ip net.IP) bool {
-	ip4 := ip.To4()
-	if ip4 == nil {
-		return false
-	}
-	return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+var pgpDiscoverSpecialNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
 }
 
 func isPublicPGPDiscoverIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || isCarrierGradeNAT(ip) {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok || !addr.IsValid() || addr.Zone() != "" {
 		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	if addr.Is6() && !netip.MustParsePrefix("2000::/3").Contains(addr) {
+		return false
+	}
+	for _, prefix := range pgpDiscoverSpecialNetworks {
+		if prefix.Contains(addr) {
+			return false
+		}
 	}
 	return true
 }
@@ -86,7 +110,8 @@ func isPublicPGPDiscoverIP(ip net.IP) bool {
 func newPGPDiscoverHTTPClient() *http.Client {
 	dialer := &net.Dialer{Timeout: pgpDiscoverTimeout}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		// Never honor proxy environment variables for user-driven discovery.
+		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -96,7 +121,7 @@ func newPGPDiscoverHTTPClient() *http.Client {
 			if err != nil {
 				return nil, err
 			}
-			if len(ips) == 0 {
+			if len(ips) == 0 || len(ips) > 64 {
 				return nil, errors.New("no resolved addresses")
 			}
 			for _, ipAddr := range ips {
@@ -104,8 +129,15 @@ func newPGPDiscoverHTTPClient() *http.Client {
 					return nil, errors.New("blocked non-public address")
 				}
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			for _, ipAddr := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+			}
+			return nil, errors.New("failed to connect to resolved address")
 		},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		ResponseHeaderTimeout: pgpDiscoverTimeout,
 	}
 	return &http.Client{
@@ -282,10 +314,15 @@ func queryPGPWKD(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscoverI
 		if status == http.StatusOK && len(body) > 0 {
 			text := strings.TrimSpace(string(body))
 			if strings.HasPrefix(text, pgpDiscoverArmorBegin) {
-				return []pgpDiscoverItem{{Source: "wkd", PublicKeyArmored: text}}, nil
+				if isValidArmoredPublicKey(text) == nil {
+					return []pgpDiscoverItem{{Source: "wkd", PublicKeyArmored: text}}, nil
+				}
+				continue
 			}
 			if body[0]&0x80 != 0 {
-				return []pgpDiscoverItem{{Source: "wkd", KeyDataBase64: base64.StdEncoding.EncodeToString(body)}}, nil
+				if _, err := validatePublicKeyPackets(body); err == nil {
+					return []pgpDiscoverItem{{Source: "wkd", KeyDataBase64: base64.StdEncoding.EncodeToString(body)}}, nil
+				}
 			}
 		}
 		if status != http.StatusOK && status != http.StatusNotFound {
@@ -319,7 +356,7 @@ func queryPGPOpenPGP(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDisco
 		return nil, &pgpDiscoverError{Source: "openpgp", Reason: fmt.Sprintf("http_%d", status)}
 	}
 	text := strings.TrimSpace(string(body))
-	if strings.Contains(text, pgpDiscoverArmorBegin) {
+	if strings.Contains(text, pgpDiscoverArmorBegin) && isValidArmoredPublicKey(text) == nil {
 		return []pgpDiscoverItem{{Source: "openpgp", PublicKeyArmored: text}}, nil
 	}
 	return nil, nil
@@ -390,7 +427,7 @@ func queryPGPHKP(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscoverI
 			return nil, &pgpDiscoverError{Source: "hkp", Reason: fmt.Sprintf("http_%d", status)}
 		}
 		text := strings.TrimSpace(string(body))
-		if strings.Contains(text, pgpDiscoverArmorBegin) {
+		if strings.Contains(text, pgpDiscoverArmorBegin) && isValidArmoredPublicKey(text) == nil {
 			return []pgpDiscoverItem{{Source: "hkp", PublicKeyArmored: text}}, nil
 		}
 		return nil, nil
@@ -416,7 +453,7 @@ func queryPGPHKP(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscoverI
 			continue
 		}
 		text := strings.TrimSpace(string(gBody))
-		if strings.Contains(text, pgpDiscoverArmorBegin) {
+		if strings.Contains(text, pgpDiscoverArmorBegin) && isValidArmoredPublicKey(text) == nil {
 			out = append(out, pgpDiscoverItem{Source: "hkp", PublicKeyArmored: text})
 		}
 	}
@@ -484,6 +521,9 @@ func queryPGPDANE(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscover
 		}
 		decoded, ok := parseOpenPGPKeyRDataBytes(ans.Data)
 		if !ok || len(decoded) == 0 || decoded[0]&0x80 == 0 {
+			continue
+		}
+		if _, err := validatePublicKeyPackets(decoded); err != nil {
 			continue
 		}
 		out = append(out, pgpDiscoverItem{

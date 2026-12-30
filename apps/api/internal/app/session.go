@@ -13,7 +13,8 @@ import (
 // Use the administrator-configured public URL, not proxy/request headers: TLS
 // may terminate upstream, and clients must not be able to downgrade cookies.
 func (a *App) secureCookies() bool {
-	base, err := url.Parse(strings.TrimSpace(a.cfg.PublicBaseURL))
+	cfg := a.config()
+	base, err := url.Parse(strings.TrimSpace(cfg.PublicBaseURL))
 	if err == nil && base.Hostname() != "" && base.User == nil {
 		switch base.Scheme {
 		case "https":
@@ -22,21 +23,22 @@ func (a *App) secureCookies() bool {
 			return false
 		}
 	}
-	return !a.cfg.AllowInsecureHTTP
+	return !cfg.AllowInsecureHTTP
 }
 
 func (a *App) issueSession(w http.ResponseWriter, r *http.Request, userID string) error {
+	cfg := a.config()
 	token := randomToken()
 	sessionID := newID("ses")
 	issuedAt := a.now().UTC()
-	expires := issuedAt.Add(time.Duration(a.cfg.SessionTTLHours) * time.Hour)
+	expires := issuedAt.Add(time.Duration(cfg.SessionTTLHours) * time.Hour)
 	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO sessions(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)`,
 		sessionID, userID, hashToken(token), expires.Format(time.RFC3339Nano), issuedAt.Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 	w.Header().Set("X-Keaidang-Session-Issued-At", strconv.FormatInt(issuedAt.UnixMilli(), 10))
 	http.SetCookie(w, &http.Cookie{
-		Name:     a.cfg.CookieName,
+		Name:     cfg.CookieName,
 		Value:    token,
 		Path:     "/",
 		Expires:  expires,

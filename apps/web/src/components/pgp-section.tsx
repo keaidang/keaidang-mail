@@ -61,6 +61,7 @@ import {
   reencryptPGPPrivateKey,
   revokePGPPublicKey,
   subscribePGPUnlocked,
+  subscribePGPWorkerError,
   unlockPGPPrivateKey,
 } from "@/lib/pgp/client"
 import { formatFingerprint } from "@/lib/pgp/mime"
@@ -76,6 +77,7 @@ import {
   setDefaultStorageMode,
 } from "@/lib/pgp/vault"
 import { errorMessage } from "@/lib/ui-errors"
+import { safeRedirectUrl } from "@/lib/utils"
 import { useToast } from "@/hooks/use-toast"
 
 function downloadTextFile(filename: string, content: string) {
@@ -87,7 +89,7 @@ function downloadTextFile(filename: string, content: string) {
   document.body.appendChild(link)
   link.click()
   link.remove()
-  URL.revokeObjectURL(url)
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 function algoLabel(algo: string) {
@@ -143,6 +145,13 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   } | null>(null)
 
   React.useEffect(() => subscribePGPUnlocked(() => setUnlocked(getUnlockedFingerprints())), [])
+  React.useEffect(
+    () =>
+      subscribePGPWorkerError(() => {
+        toast({ title: uiText("PGP 后台解密进程异常，已自动锁定所有私钥") })
+      }),
+    [toast]
+  )
 
   const refreshLocalKeys = React.useCallback(async () => {
     try {
@@ -295,8 +304,9 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
       const res = await revokePGPPublicKey({
         publicKeyArmored: revokeTarget.publicKeyArmored,
         revocationCertificate: cert,
-        privateKeyFingerprint: !cert ? revokeTarget.fingerprint : undefined,
+        privateKeyFingerprint: revokeTarget.fingerprint,
       })
+      await lockPGPKey(revokeTarget.fingerprint)
       await updateKeyMutation.mutateAsync({
         id: revokeTarget.id,
         payload: { publicKeyArmored: res.publicKeyArmored, revoked: true },
@@ -311,13 +321,23 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
 
   async function handleToggleCloudBackup(key: PGPUserKey) {
     if (key.hasPrivateKeyBackup) {
-      const armored = key.encryptedPrivateKeyArmored || ""
-      if (armored) {
+      const serverArmored = key.encryptedPrivateKeyArmored || ""
+      const localArmored = await getLocalEncryptedPrivateKey(
+        user.id,
+        key.mailboxAddress,
+        key.fingerprint
+      )
+      const armored = serverArmored || localArmored || ""
+      if (!armored) {
+        toast({ title: uiText("服务端未返回加密私钥且本地无副本，无法转为仅本地存储") })
+        return
+      }
+      if (serverArmored) {
         await saveLocalEncryptedPrivateKey({
           userId: user.id,
           mailboxAddress: key.mailboxAddress,
           fingerprint: key.fingerprint,
-          encryptedPrivateKeyArmored: armored,
+          encryptedPrivateKeyArmored: serverArmored,
         })
       }
       await updateKeyMutation.mutateAsync({
@@ -452,9 +472,11 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
           ) : (
             groupedUserKeys.map(([address, keys]) => (
               <div key={address} className="space-y-2 rounded-lg border p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-sm font-medium">{address}</div>
-                  <Badge variant="outline">{uiText("独立域名密钥")}</Badge>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 break-all text-sm font-medium">{address}</div>
+                  <Badge variant="outline" className="shrink-0">
+                    {uiText("独立域名密钥")}
+                  </Badge>
                 </div>
                 <Separator />
                 <div className="space-y-3">
@@ -519,6 +541,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                               variant="ghost"
                               size="icon"
                               className="size-8"
+                              aria-label={uiText("复制指纹")}
                               title={uiText("复制指纹")}
                               onClick={() => copyText(item.fingerprint, uiText("指纹"))}
                             >
@@ -529,6 +552,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                               variant="ghost"
                               size="icon"
                               className="size-8"
+                              aria-label={uiText("查看二维码")}
                               title={uiText("查看二维码")}
                               onClick={() =>
                                 setQrKey({
@@ -643,6 +667,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                               variant="ghost"
                               size="icon"
                               className="size-8 text-destructive"
+                              aria-label={uiText("删除")}
                               title={uiText("删除")}
                               onClick={() =>
                                 setDeleteTarget({
@@ -771,6 +796,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                       variant="ghost"
                       size="icon"
                       className="size-8"
+                      aria-label={uiText("复制指纹")}
                       title={uiText("复制指纹")}
                       onClick={() => copyText(item.fingerprint, uiText("指纹"))}
                     >
@@ -781,6 +807,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                       variant="ghost"
                       size="icon"
                       className="size-8"
+                      aria-label={uiText("导出公钥")}
                       title={uiText("导出公钥")}
                       onClick={() =>
                         downloadTextFile(
@@ -796,6 +823,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                       variant="ghost"
                       size="icon"
                       className="size-8 text-destructive"
+                      aria-label={uiText("删除")}
                       title={uiText("删除")}
                       onClick={() =>
                         setDeleteTarget({
@@ -897,6 +925,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
         open={importKeyOpen}
         onOpenChange={setImportKeyOpen}
         mailboxes={ownedMailboxes}
+        userId={user.id}
         defaultStorageMode={storageMode}
         onImported={() => {
           setImportKeyOpen(false)
@@ -934,7 +963,15 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
         }}
       />
 
-      <Dialog open={!!unlockTarget} onOpenChange={(v) => !v && setUnlockTarget(null)}>
+      <Dialog
+        open={!!unlockTarget}
+        onOpenChange={(v) => {
+          if (!v) {
+            setUnlockTarget(null)
+            setUnlockPassphrase("")
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <form className="space-y-4" onSubmit={handleUnlockSubmit}>
             <DialogHeader>
@@ -952,7 +989,14 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
               />
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setUnlockTarget(null)}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setUnlockTarget(null)
+                  setUnlockPassphrase("")
+                }}
+              >
                 {uiText("取消")}
               </Button>
               <Button type="submit">{uiText("解锁")}</Button>
@@ -1012,7 +1056,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
           <DialogHeader>
             <DialogTitle>{uiText("确认删除密钥？")}</DialogTitle>
           </DialogHeader>
-          <div className="text-sm text-muted-foreground">{deleteTarget?.label}</div>
+          <div className="break-all text-sm text-muted-foreground">{deleteTarget?.label}</div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setDeleteTarget(null)}>
               {uiText("取消")}
@@ -1249,12 +1293,14 @@ function ImportUserKeyDialog({
   open,
   onOpenChange,
   mailboxes,
+  userId,
   defaultStorageMode,
   onImported,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   mailboxes: Mailbox[]
+  userId: string
   defaultStorageMode: "cloud" | "local"
   onImported: () => void
 }) {
@@ -1275,20 +1321,27 @@ function ImportUserKeyDialog({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!armored.trim() || !mailboxAddress) return
+    const trimmed = armored.trim()
+    if (!trimmed || !mailboxAddress) return
     setPending(true)
     try {
-      const meta = await inspectPGPKey(armored.trim())
+      const meta = await inspectPGPKey(trimmed)
       if (meta.isPrivate && !meta.isEncryptedPrivate) {
         toast({ title: uiText("检测到未加密的明文私钥，已拒绝导入") })
         return
       }
-      const pubArmored = meta.isPrivate ? "" : armored.trim()
-      if (meta.isPrivate) {
-        toast({
-          title: uiText("请同时提供对应的公钥，或从 Thunderbird 导出带公钥的加密私钥包"),
-        })
+      const pubArmored = meta.isPrivate ? meta.publicKeyArmored || "" : trimmed
+      if (!pubArmored) {
+        toast({ title: uiText("导入失败，无法从私钥提取公钥") })
         return
+      }
+      if (meta.isPrivate && storageMode === "local") {
+        await saveLocalEncryptedPrivateKey({
+          userId,
+          mailboxAddress,
+          fingerprint: meta.fingerprint,
+          encryptedPrivateKeyArmored: trimmed,
+        })
       }
       await api.createPGPUserKey({
         mailboxAddress,
@@ -1296,6 +1349,7 @@ function ImportUserKeyDialog({
         keyId: meta.keyId,
         algorithm: meta.algorithm,
         publicKeyArmored: pubArmored,
+        encryptedPrivateKeyArmored: meta.isPrivate && storageMode === "cloud" ? trimmed : "",
         expiresAt: meta.expiresAt || undefined,
       })
       toast({ title: uiText("密钥已导入") })
@@ -1330,7 +1384,7 @@ function ImportUserKeyDialog({
             </Select>
           </div>
           <div className="space-y-2">
-            <Label>{uiText("ASCII Armored 公钥")}</Label>
+            <Label>{uiText("ASCII Armored 公钥或加密私钥")}</Label>
             <Textarea
               rows={8}
               className="font-mono text-xs"
@@ -1340,9 +1394,20 @@ function ImportUserKeyDialog({
               required
             />
           </div>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Label>{uiText("默认存储：")}</Label>
-            <span>{storageMode === "cloud" ? uiText("加密云同步") : uiText("仅本地")}</span>
+          <div className="space-y-2">
+            <Label>{uiText("私钥存储")}</Label>
+            <Select
+              value={storageMode}
+              onValueChange={(v) => setStorageMode(v as "cloud" | "local")}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="cloud">{uiText("加密云同步")}</SelectItem>
+                <SelectItem value="local">{uiText("仅本地")}</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -1415,16 +1480,16 @@ function ReencryptKeyDialog({
         newPassphrase,
         kdf: "argon2",
       })
+      if (target.hasPrivateKeyBackup) {
+        await api.updatePGPUserKey(target.id, {
+          encryptedPrivateKeyArmored: res.encryptedPrivateKeyArmored,
+        })
+      }
       if (localArmored) {
         await saveLocalEncryptedPrivateKey({
           userId,
           mailboxAddress: target.mailboxAddress,
           fingerprint: target.fingerprint,
-          encryptedPrivateKeyArmored: res.encryptedPrivateKeyArmored,
-        })
-      }
-      if (target.hasPrivateKeyBackup) {
-        await api.updatePGPUserKey(target.id, {
           encryptedPrivateKeyArmored: res.encryptedPrivateKeyArmored,
         })
       }
@@ -1449,9 +1514,9 @@ function ReencryptKeyDialog({
             <DialogTitle>{uiText("修改私钥口令")}</DialogTitle>
           </DialogHeader>
           {target && (
-            <div className="space-y-1 text-xs text-muted-foreground">
-              <div className="font-medium text-foreground">{target.mailboxAddress}</div>
-              <div className="font-mono">{formatFingerprint(target.fingerprint)}</div>
+            <div className="min-w-0 space-y-1 text-xs text-muted-foreground">
+              <div className="break-all font-medium text-foreground">{target.mailboxAddress}</div>
+              <div className="break-all font-mono">{formatFingerprint(target.fingerprint)}</div>
             </div>
           )}
           <div className="space-y-2">
@@ -1557,6 +1622,7 @@ function PublishKeyDialog({
 
   const statusEntries = React.useMemo(() => Object.entries(result?.status || {}), [result])
   const hasUnpublished = statusEntries.some(([, st]) => st === "unpublished" || st === "none")
+  const safeManageUrl = safeRedirectUrl(result?.manageUrl)
 
   return (
     <Dialog open={!!target} onOpenChange={onOpenChange}>
@@ -1628,9 +1694,9 @@ function PublishKeyDialog({
               </div>
             )}
             <DialogFooter className="flex-wrap gap-2">
-              {result && (
+              {result && safeManageUrl && (
                 <Button type="button" variant="outline" size="sm" asChild>
-                  <a href={result.manageUrl} target="_blank" rel="noreferrer">
+                  <a href={safeManageUrl} target="_blank" rel="noreferrer">
                     <ExternalLink className="h-3.5 w-3.5" />
                     {uiText("前往 keys.openpgp.org 管理")}
                   </a>

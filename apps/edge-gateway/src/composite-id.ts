@@ -16,9 +16,24 @@ const ID_FIELDS = new Set([
   "shareId",
   "queueId",
   "sourceJobId",
+  "jobId",
+  "lastJobId",
+  "planId",
   "destinationId",
+  "destination_id",
+  "originalDestinationId",
   "artifactId",
+  "scheduleId",
+  "runId",
 ])
+
+export const BACKUP_EXTERNAL_ID_FIELDS: ReadonlySet<string> = new Set(["folderId"])
+export const BACKUP_MAP_KEY_FIELDS: ReadonlySet<string> = new Set(["transfers", "pruned"])
+
+export interface PrefixIdsOptions {
+  skipFields?: ReadonlySet<string>
+  prefixMapKeyFields?: ReadonlySet<string>
+}
 
 const ID_ARRAY_FIELDS = new Set([
   "folderIds",
@@ -53,8 +68,11 @@ export function prefixIdsDeep<T>(
   value: T,
   nodeId: string,
   nodeName?: string,
-  annotateTopItems = false
+  annotateTopItems = false,
+  options?: PrefixIdsOptions
 ): T {
+  const skipFields = options?.skipFields
+  const prefixMapKeyFields = options?.prefixMapKeyFields
   const walk = (v: unknown, attachNodeMeta: boolean): unknown => {
     if (Array.isArray(v)) {
       return v.map((item) => walk(item, attachNodeMeta))
@@ -63,7 +81,21 @@ export function prefixIdsDeep<T>(
     const obj = v as Record<string, unknown>
     const out: Record<string, unknown> = {}
     for (const [k, val] of Object.entries(obj)) {
-      if (ID_FIELDS.has(k) && typeof val === "string" && val.length > 0) {
+      if (skipFields?.has(k)) {
+        out[k] = val
+      } else if (
+        prefixMapKeyFields?.has(k) &&
+        val &&
+        typeof val === "object" &&
+        !Array.isArray(val)
+      ) {
+        const mapped: Record<string, unknown> = {}
+        for (const [mk, mv] of Object.entries(val as Record<string, unknown>)) {
+          const nextKey = mk.includes("_") ? encodeCompositeId(nodeId, mk) : mk
+          mapped[nextKey] = walk(mv, false)
+        }
+        out[k] = mapped
+      } else if (ID_FIELDS.has(k) && typeof val === "string" && val.length > 0) {
         // Keep well-known virtual folder/system slugs unprefixed if not resource IDs,
         // while resource IDs always contain "_" (e.g. dom_xxx, mbx_xxx, msg_xxx).
         out[k] = val.includes("_") ? encodeCompositeId(nodeId, val) : val

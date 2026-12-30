@@ -3,7 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -119,16 +122,17 @@ func (a *App) handleGetSystemSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handlePublicSettings(w http.ResponseWriter, r *http.Request) {
-	enabled := a.cfg.TurnstileEnabled && strings.TrimSpace(a.cfg.TurnstileSiteKey) != "" && strings.TrimSpace(a.cfg.TurnstileSecretKey) != ""
-	refreshSeconds := a.cfg.MailRefreshSeconds
+	cfg := a.config()
+	enabled := cfg.TurnstileEnabled && strings.TrimSpace(cfg.TurnstileSiteKey) != "" && strings.TrimSpace(cfg.TurnstileSecretKey) != ""
+	refreshSeconds := cfg.MailRefreshSeconds
 	if refreshSeconds <= 0 {
 		refreshSeconds = 30
 	}
 	linuxDoEnabled := a.linuxDoEnabled()
-	settings := PublicSettings{OpenRegistration: a.cfg.OpenRegistration, InviteRegistrationEnabled: a.cfg.InviteRegistrationEnabled, TurnstileEnabled: enabled, TurnstileSiteKey: a.cfg.TurnstileSiteKey, PublicHostname: a.cfg.PublicHostname, SiteTitle: a.cfg.SiteTitle, MailAutoRefresh: a.cfg.MailAutoRefresh, MailRefreshMs: refreshSeconds * 1000, ExternalIMAPEnabled: a.cfg.ExternalIMAPEnabled, LinuxDoSSOEnabled: linuxDoEnabled, LinuxDoRegistrationEnabled: linuxDoEnabled && a.cfg.LinuxDoRegistrationEnabled}
+	settings := PublicSettings{OpenRegistration: cfg.OpenRegistration, InviteRegistrationEnabled: cfg.InviteRegistrationEnabled, TurnstileEnabled: enabled, TurnstileSiteKey: cfg.TurnstileSiteKey, PublicHostname: cfg.PublicHostname, SiteTitle: cfg.SiteTitle, MailAutoRefresh: cfg.MailAutoRefresh, MailRefreshMs: refreshSeconds * 1000, ExternalIMAPEnabled: cfg.ExternalIMAPEnabled, LinuxDoSSOEnabled: linuxDoEnabled, LinuxDoRegistrationEnabled: linuxDoEnabled && cfg.LinuxDoRegistrationEnabled}
 
 	// Include available domains for mailbox creation during registration
-	if a.cfg.OpenRegistration || a.cfg.InviteRegistrationEnabled || (linuxDoEnabled && a.cfg.LinuxDoRegistrationEnabled) {
+	if cfg.OpenRegistration || cfg.InviteRegistrationEnabled || (linuxDoEnabled && cfg.LinuxDoRegistrationEnabled) {
 		rows, err := a.db.QueryContext(r.Context(), `SELECT id, name FROM domains WHERE status='active' ORDER BY name`)
 		if err == nil {
 			defer rows.Close()
@@ -151,7 +155,8 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		badRequest(w, err)
 		return
 	}
-	next := a.cfg
+	currentCfg := a.config()
+	next := currentCfg
 	next.PublicHostname = normalizeHostname(req.PublicHostname)
 	if next.PublicHostname == "" {
 		badRequest(w, errors.New("publicHostname is required"))
@@ -171,8 +176,9 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	if next.SMTPPort == "" {
 		next.SMTPPort = "25"
 	}
-	if _, err := strconv.Atoi(next.SMTPPort); err != nil {
-		badRequest(w, errors.New("smtpPort must be a number"))
+	smtpPortNum, err := strconv.Atoi(next.SMTPPort)
+	if err != nil || smtpPortNum < 1 || smtpPortNum > 65535 {
+		badRequest(w, errors.New("smtpPort must be between 1 and 65535"))
 		return
 	}
 	next.SMTPUsername = strings.TrimSpace(req.SMTPUsername)
@@ -185,8 +191,12 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		req.MaildirScanSeconds = defaultMaildirScanSeconds
 	}
 	next.MaildirScanSeconds = req.MaildirScanSeconds
-	if req.SessionTTLHours <= 0 {
+	if req.SessionTTLHours == 0 {
 		req.SessionTTLHours = 24 * 7
+	}
+	if req.SessionTTLHours < 1 || req.SessionTTLHours > 720 {
+		badRequest(w, errors.New("sessionTtlHours must be between 1 and 720"))
+		return
 	}
 	next.SessionTTLHours = req.SessionTTLHours
 	next.AllowInsecureHTTP = req.AllowInsecureHTTP
@@ -261,13 +271,114 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		badRequest(w, errors.New("外部 IMAP 加密密钥未设置"))
 		return
 	}
+	securityFieldChanged := next.ExternalIMAPAllowPrivateHosts != currentCfg.ExternalIMAPAllowPrivateHosts ||
+		next.PublicBaseURL != currentCfg.PublicBaseURL ||
+		next.AllowInsecureHTTP != currentCfg.AllowInsecureHTTP ||
+		next.MaildirRoot != currentCfg.MaildirRoot ||
+		next.SMTPHost != currentCfg.SMTPHost ||
+		next.SMTPPort != currentCfg.SMTPPort ||
+		next.TwoFactorEnabled != currentCfg.TwoFactorEnabled ||
+		next.SessionTTLHours != currentCfg.SessionTTLHours
+	if securityFieldChanged {
+		actor := currentUser(r)
+		if actor == nil || actor.Role != "admin" {
+			respondError(w, http.StatusForbidden, "只有超级管理员可以修改安全相关系统设置")
+			return
+		}
+	}
+	if err := validatePublicBaseURLSetting(next.PublicBaseURL, next.AllowInsecureHTTP); err != nil {
+		badRequest(w, err)
+		return
+	}
+	if err := validateSMTPHostSetting(next.SMTPHost); err != nil {
+		badRequest(w, err)
+		return
+	}
+	if err := validateMaildirRootSetting(next.MaildirRoot); err != nil {
+		badRequest(w, err)
+		return
+	}
 
 	if err := a.saveSystemSettings(r.Context(), next); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to save settings")
 		return
 	}
-	a.cfg = next
+	a.setConfig(next)
 	respondJSON(w, http.StatusOK, a.systemSettingsSnapshot())
+}
+
+func validatePublicBaseURLSetting(raw string, allowInsecureHTTP bool) error {
+	if raw == "" {
+		return nil
+	}
+	if strings.ContainsAny(raw, " \t\r\n\\") {
+		return errors.New("publicBaseUrl contains invalid characters")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return errors.New("publicBaseUrl must be a valid http or https URL without credentials")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return errors.New("publicBaseUrl must use http or https scheme")
+	}
+	if scheme != "https" && !allowInsecureHTTP {
+		return errors.New("publicBaseUrl must use https unless allowInsecureHttp is enabled")
+	}
+	if hasDotDotSegment(u.Path) {
+		return errors.New("publicBaseUrl path must not contain traversal segments")
+	}
+	return nil
+}
+
+func validateSMTPHostSetting(host string) error {
+	if host == "" {
+		return nil
+	}
+	if len(host) > 253 || strings.ContainsAny(host, " \t\r\n/:\\@") {
+		return errors.New("smtpHost must be a valid hostname or IP address")
+	}
+	trimmed := strings.Trim(host, "[]")
+	if net.ParseIP(trimmed) != nil {
+		return nil
+	}
+	if strings.HasSuffix(host, ".") {
+		host = strings.TrimSuffix(host, ".")
+	}
+	if host == "" {
+		return errors.New("smtpHost must be a valid hostname or IP address")
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) < 1 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return errors.New("smtpHost must be a valid hostname or IP address")
+		}
+		for _, ch := range label {
+			if ch != '-' && (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') {
+				return errors.New("smtpHost must be a valid hostname or IP address")
+			}
+		}
+	}
+	return nil
+}
+
+func validateMaildirRootSetting(root string) error {
+	if root == "" {
+		return nil
+	}
+	if strings.ContainsRune(root, '\x00') || !filepath.IsAbs(root) || hasDotDotSegment(root) {
+		return errors.New("maildirRoot must be an absolute path without traversal segments")
+	}
+	return nil
+}
+
+func hasDotDotSegment(p string) bool {
+	normalized := strings.ReplaceAll(p, "\\", "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
@@ -276,7 +387,7 @@ func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	cfg := a.cfg
+	cfg := a.config()
 	if strings.TrimSpace(cfg.SMTPHost) == "" {
 		badRequest(w, errors.New("SMTP 主机未设置"))
 		return
@@ -343,50 +454,52 @@ func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) systemSettingsSnapshot() SystemSettings {
+	cfg := a.config()
 	return SystemSettings{
-		PublicHostname:                     a.cfg.PublicHostname,
-		PublicBaseURL:                      a.cfg.PublicBaseURL,
-		SiteTitle:                          a.cfg.SiteTitle,
-		SMTPHost:                           a.cfg.SMTPHost,
-		SMTPPort:                           a.cfg.SMTPPort,
-		SMTPUsername:                       a.cfg.SMTPUsername,
-		SMTPPasswordSet:                    strings.TrimSpace(a.cfg.SMTPPassword) != "",
-		SMTPRequireTLS:                     a.cfg.SMTPRequireTLS,
-		MaildirRoot:                        a.cfg.MaildirRoot,
-		MaildirScanSeconds:                 a.cfg.MaildirScanSeconds,
-		SessionTTLHours:                    a.cfg.SessionTTLHours,
-		AllowInsecureHTTP:                  a.cfg.AllowInsecureHTTP,
-		OpenRegistration:                   a.cfg.OpenRegistration,
-		InviteRegistrationEnabled:          a.cfg.InviteRegistrationEnabled,
-		TwoFactorEnabled:                   a.cfg.TwoFactorEnabled,
-		TurnstileEnabled:                   a.cfg.TurnstileEnabled,
-		TurnstileSiteKey:                   a.cfg.TurnstileSiteKey,
-		TurnstileSecretSet:                 strings.TrimSpace(a.cfg.TurnstileSecretKey) != "",
-		LinuxDoSSOEnabled:                  a.cfg.LinuxDoSSOEnabled,
-		LinuxDoRegistrationEnabled:         a.cfg.LinuxDoRegistrationEnabled,
-		LinuxDoClientID:                    a.cfg.LinuxDoClientID,
-		LinuxDoClientSecretSet:             strings.TrimSpace(a.cfg.LinuxDoClientSecret) != "",
+		PublicHostname:                     cfg.PublicHostname,
+		PublicBaseURL:                      cfg.PublicBaseURL,
+		SiteTitle:                          cfg.SiteTitle,
+		SMTPHost:                           cfg.SMTPHost,
+		SMTPPort:                           cfg.SMTPPort,
+		SMTPUsername:                       cfg.SMTPUsername,
+		SMTPPasswordSet:                    strings.TrimSpace(cfg.SMTPPassword) != "",
+		SMTPRequireTLS:                     cfg.SMTPRequireTLS,
+		MaildirRoot:                        cfg.MaildirRoot,
+		MaildirScanSeconds:                 cfg.MaildirScanSeconds,
+		SessionTTLHours:                    cfg.SessionTTLHours,
+		AllowInsecureHTTP:                  cfg.AllowInsecureHTTP,
+		OpenRegistration:                   cfg.OpenRegistration,
+		InviteRegistrationEnabled:          cfg.InviteRegistrationEnabled,
+		TwoFactorEnabled:                   cfg.TwoFactorEnabled,
+		TurnstileEnabled:                   cfg.TurnstileEnabled,
+		TurnstileSiteKey:                   cfg.TurnstileSiteKey,
+		TurnstileSecretSet:                 strings.TrimSpace(cfg.TurnstileSecretKey) != "",
+		LinuxDoSSOEnabled:                  cfg.LinuxDoSSOEnabled,
+		LinuxDoRegistrationEnabled:         cfg.LinuxDoRegistrationEnabled,
+		LinuxDoClientID:                    cfg.LinuxDoClientID,
+		LinuxDoClientSecretSet:             strings.TrimSpace(cfg.LinuxDoClientSecret) != "",
 		LinuxDoCallbackURL:                 a.linuxDoCallbackURL(),
-		LinuxDoRegistrationGroupIDs:        cleanIDList(strings.Split(a.cfg.LinuxDoRegistrationGroupIDs, ",")),
-		CatchAllEnabled:                    a.cfg.CatchAllEnabled,
-		MailAutoRefresh:                    a.cfg.MailAutoRefresh,
-		MailRefreshSeconds:                 a.cfg.MailRefreshSeconds,
-		UserMailboxApplyEnabled:            a.cfg.UserMailboxApplyEnabled,
-		UserMailboxDomainIDs:               cleanIDList(strings.Split(a.cfg.UserMailboxDomainIDs, ",")),
-		ReservedMailboxPrefixes:            strings.Join(parseReservedPrefixes(a.cfg.ReservedMailboxPrefixes), "\n"),
-		ExternalIMAPEnabled:                a.cfg.ExternalIMAPEnabled,
-		ExternalIMAPSecretSet:              strings.TrimSpace(a.cfg.ExternalIMAPSecretKey) != "",
-		ExternalIMAPSyncSeconds:            a.cfg.ExternalIMAPSyncSeconds,
-		ExternalIMAPAllowPrivateHosts:      a.cfg.ExternalIMAPAllowPrivateHosts,
-		ExternalIMAPGmailClientID:          a.cfg.ExternalIMAPGmailClientID,
-		ExternalIMAPGmailClientSecretSet:   strings.TrimSpace(a.cfg.ExternalIMAPGmailClientSecret) != "",
-		ExternalIMAPOutlookClientID:        a.cfg.ExternalIMAPOutlookClientID,
-		ExternalIMAPOutlookClientSecretSet: strings.TrimSpace(a.cfg.ExternalIMAPOutlookClientSecret) != "",
+		LinuxDoRegistrationGroupIDs:        cleanIDList(strings.Split(cfg.LinuxDoRegistrationGroupIDs, ",")),
+		CatchAllEnabled:                    cfg.CatchAllEnabled,
+		MailAutoRefresh:                    cfg.MailAutoRefresh,
+		MailRefreshSeconds:                 cfg.MailRefreshSeconds,
+		UserMailboxApplyEnabled:            cfg.UserMailboxApplyEnabled,
+		UserMailboxDomainIDs:               cleanIDList(strings.Split(cfg.UserMailboxDomainIDs, ",")),
+		ReservedMailboxPrefixes:            strings.Join(parseReservedPrefixes(cfg.ReservedMailboxPrefixes), "\n"),
+		ExternalIMAPEnabled:                cfg.ExternalIMAPEnabled,
+		ExternalIMAPSecretSet:              strings.TrimSpace(cfg.ExternalIMAPSecretKey) != "",
+		ExternalIMAPSyncSeconds:            cfg.ExternalIMAPSyncSeconds,
+		ExternalIMAPAllowPrivateHosts:      cfg.ExternalIMAPAllowPrivateHosts,
+		ExternalIMAPGmailClientID:          cfg.ExternalIMAPGmailClientID,
+		ExternalIMAPGmailClientSecretSet:   strings.TrimSpace(cfg.ExternalIMAPGmailClientSecret) != "",
+		ExternalIMAPOutlookClientID:        cfg.ExternalIMAPOutlookClientID,
+		ExternalIMAPOutlookClientSecretSet: strings.TrimSpace(cfg.ExternalIMAPOutlookClientSecret) != "",
 	}
 }
 
 func (a *App) loadPersistedSystemSettings(ctx context.Context) error {
-	keyColumn := keyColumnSQL(a.cfg.DBDriver)
+	next := a.config()
+	keyColumn := keyColumnSQL(next.DBDriver)
 	rows, err := a.db.QueryContext(ctx, `SELECT `+keyColumn+`,value FROM system_settings`)
 	if err != nil {
 		return err
@@ -399,90 +512,94 @@ func (a *App) loadPersistedSystemSettings(ctx context.Context) error {
 		}
 		switch key {
 		case "publicHostname":
-			a.cfg.PublicHostname = value
+			next.PublicHostname = value
 		case "publicBaseUrl":
-			a.cfg.PublicBaseURL = value
+			next.PublicBaseURL = value
 		case "siteTitle":
-			a.cfg.SiteTitle = value
+			next.SiteTitle = value
 		case "smtpHost":
-			a.cfg.SMTPHost = value
+			next.SMTPHost = value
 		case "smtpPort":
-			a.cfg.SMTPPort = value
+			next.SMTPPort = value
 		case "smtpUsername":
-			a.cfg.SMTPUsername = value
+			next.SMTPUsername = value
 		case "smtpPassword":
-			a.cfg.SMTPPassword = value
+			next.SMTPPassword = value
 		case "smtpRequireTls":
-			a.cfg.SMTPRequireTLS = value == "true"
+			next.SMTPRequireTLS = value == "true"
 		case "maildirRoot":
-			a.cfg.MaildirRoot = value
+			next.MaildirRoot = value
 		case "maildirScanSeconds":
 			if n, err := strconv.Atoi(value); err == nil && n > 0 {
-				a.cfg.MaildirScanSeconds = n
+				next.MaildirScanSeconds = n
 			}
 		case "sessionTtlHours":
 			if n, err := strconv.Atoi(value); err == nil && n > 0 {
-				a.cfg.SessionTTLHours = n
+				next.SessionTTLHours = n
 			}
 		case "allowInsecureHttp":
-			a.cfg.AllowInsecureHTTP = value == "true"
+			next.AllowInsecureHTTP = value == "true"
 		case "openRegistration":
-			a.cfg.OpenRegistration = value == "true"
+			next.OpenRegistration = value == "true"
 		case "inviteRegistrationEnabled":
-			a.cfg.InviteRegistrationEnabled = value == "true"
+			next.InviteRegistrationEnabled = value == "true"
 		case "twoFactorEnabled":
-			a.cfg.TwoFactorEnabled = value == "true"
+			next.TwoFactorEnabled = value == "true"
 		case "turnstileEnabled":
-			a.cfg.TurnstileEnabled = value == "true"
+			next.TurnstileEnabled = value == "true"
 		case "turnstileSiteKey":
-			a.cfg.TurnstileSiteKey = value
+			next.TurnstileSiteKey = value
 		case "turnstileSecretKey":
-			a.cfg.TurnstileSecretKey = value
+			next.TurnstileSecretKey = value
 		case "linuxDoSSOEnabled":
-			a.cfg.LinuxDoSSOEnabled = value == "true"
+			next.LinuxDoSSOEnabled = value == "true"
 		case "linuxDoRegistrationEnabled":
-			a.cfg.LinuxDoRegistrationEnabled = value == "true"
+			next.LinuxDoRegistrationEnabled = value == "true"
 		case "linuxDoRegistrationGroupIds":
-			a.cfg.LinuxDoRegistrationGroupIDs = value
+			next.LinuxDoRegistrationGroupIDs = value
 		case "linuxDoClientId":
-			a.cfg.LinuxDoClientID = value
+			next.LinuxDoClientID = value
 		case "linuxDoClientSecret":
-			a.cfg.LinuxDoClientSecret = value
+			next.LinuxDoClientSecret = value
 		case "catchAllEnabled":
-			a.cfg.CatchAllEnabled = value == "true"
+			next.CatchAllEnabled = value == "true"
 		case "mailAutoRefresh":
-			a.cfg.MailAutoRefresh = value == "true"
+			next.MailAutoRefresh = value == "true"
 		case "mailRefreshSeconds":
 			if n, err := strconv.Atoi(value); err == nil && n > 0 {
-				a.cfg.MailRefreshSeconds = n
+				next.MailRefreshSeconds = n
 			}
 		case "userMailboxApplyEnabled":
-			a.cfg.UserMailboxApplyEnabled = value == "true"
+			next.UserMailboxApplyEnabled = value == "true"
 		case "userMailboxDomainIds":
-			a.cfg.UserMailboxDomainIDs = value
+			next.UserMailboxDomainIDs = value
 		case "reservedMailboxPrefixes":
-			a.cfg.ReservedMailboxPrefixes = value
+			next.ReservedMailboxPrefixes = value
 		case "externalImapEnabled":
-			a.cfg.ExternalIMAPEnabled = value == "true"
+			next.ExternalIMAPEnabled = value == "true"
 		case "externalImapSecretKey":
-			a.cfg.ExternalIMAPSecretKey = value
+			next.ExternalIMAPSecretKey = value
 		case "externalImapSyncSeconds":
 			if n, err := strconv.Atoi(value); err == nil && n > 0 {
-				a.cfg.ExternalIMAPSyncSeconds = n
+				next.ExternalIMAPSyncSeconds = n
 			}
 		case "externalImapAllowPrivateHosts":
-			a.cfg.ExternalIMAPAllowPrivateHosts = value == "true"
+			next.ExternalIMAPAllowPrivateHosts = value == "true"
 		case "externalImapGmailClientId":
-			a.cfg.ExternalIMAPGmailClientID = value
+			next.ExternalIMAPGmailClientID = value
 		case "externalImapGmailClientSecret":
-			a.cfg.ExternalIMAPGmailClientSecret = value
+			next.ExternalIMAPGmailClientSecret = value
 		case "externalImapOutlookClientId":
-			a.cfg.ExternalIMAPOutlookClientID = value
+			next.ExternalIMAPOutlookClientID = value
 		case "externalImapOutlookClientSecret":
-			a.cfg.ExternalIMAPOutlookClientSecret = value
+			next.ExternalIMAPOutlookClientSecret = value
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	a.setConfig(next)
+	return nil
 }
 
 func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
@@ -526,14 +643,14 @@ func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
 		"externalImapOutlookClientSecret": cfg.ExternalIMAPOutlookClientSecret,
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	keyColumn := keyColumnSQL(a.cfg.DBDriver)
+	keyColumn := keyColumnSQL(cfg.DBDriver)
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for key, value := range values {
-		query := upsertSQL(a.cfg.DBDriver, `INSERT INTO system_settings(`+keyColumn+`,value,updated_at) VALUES(?,?,?)`, `(`+keyColumn+`)`,
+		query := upsertSQL(cfg.DBDriver, `INSERT INTO system_settings(`+keyColumn+`,value,updated_at) VALUES(?,?,?)`, `(`+keyColumn+`)`,
 			`value=excluded.value,updated_at=excluded.updated_at`,
 			`value=VALUES(value),updated_at=VALUES(updated_at)`)
 		if _, err := tx.ExecContext(ctx, query, key, value, now); err != nil {

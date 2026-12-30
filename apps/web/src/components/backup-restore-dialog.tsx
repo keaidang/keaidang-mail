@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/select"
 
 export function BackupRestoreDialog({
+  nodeId,
   source,
   destinations,
   revision,
@@ -37,6 +38,7 @@ export function BackupRestoreDialog({
   maxBytes,
   onCreated,
 }: {
+  nodeId?: string
   source: BackupUploadJob
   destinations: BackupDestination[]
   revision: string
@@ -114,7 +116,7 @@ export function BackupRestoreDialog({
     // Clear controls as soon as the request has been constructed, also on errors.
     form.reset()
     try {
-      const job = await api.createBackupRestore(payload)
+      const job = await api.createBackupRestore(payload, nodeId || undefined)
       setEditor(null)
       setConfirmed(false)
       onCreated(job)

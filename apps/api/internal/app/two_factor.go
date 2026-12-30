@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -246,7 +247,7 @@ func (a *App) decryptTOTPSecret(stored string) (string, error) {
 // The value is domain-separated so this key cannot coincide with the one protecting
 // Telegram tokens even though both derive from the same secret.
 func (a *App) totpSecretEncryptionKey() ([]byte, bool) {
-	trimmed := strings.TrimSpace(a.cfg.NotificationSecretKey)
+	trimmed := strings.TrimSpace(a.config().NotificationSecretKey)
 	if trimmed == "" {
 		return nil, false
 	}
@@ -279,7 +280,7 @@ func (a *App) loadUserAuthByID(ctx context.Context, id string) (*User, string, e
 }
 
 func (a *App) handleTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
-	if !a.cfg.TwoFactorEnabled {
+	if !a.config().TwoFactorEnabled {
 		respondError(w, http.StatusBadRequest, "双因素认证已关闭")
 		return
 	}
@@ -319,7 +320,7 @@ func (a *App) handleTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
-	if !a.cfg.TwoFactorEnabled {
+	if !a.config().TwoFactorEnabled {
 		respondError(w, http.StatusBadRequest, "双因素认证已关闭")
 		return
 	}
@@ -439,7 +440,24 @@ func (a *App) handleAdminResetTwoFactor(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusNotFound, "user not found")
 		return
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	target, err := a.userByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			respondError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to load user")
+		return
+	}
+	if target.Role == "admin" {
+		current := currentUser(r)
+		if current == nil || current.Role != "admin" {
+			respondError(w, http.StatusForbidden, "only administrators can reset administrator two-factor authentication")
+			return
+		}
+	}
+	nowTime := a.now().UTC()
+	now := nowTime.Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to start transaction")
@@ -459,10 +477,16 @@ func (a *App) handleAdminResetTwoFactor(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
 		return
 	}
+	revokedAtMs, err := a.recordGatewaySessionRevokedAfter(r.Context(), tx, id, nowTime.UnixMilli())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke gateway sessions")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to reset two-factor authentication")
 		return
 	}
+	w.Header().Set("X-Keaidang-Session-Issued-At", strconv.FormatInt(revokedAtMs, 10))
 	a.log.Info("administrator reset two-factor authentication", "target", id, "actor", actorID(r))
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

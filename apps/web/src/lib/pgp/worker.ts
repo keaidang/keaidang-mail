@@ -208,7 +208,8 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
       const armored = req.payload.armoredKey.trim()
       if (armored.includes("BEGIN PGP PRIVATE KEY BLOCK")) {
         const priv = await openpgp.readPrivateKey({ armoredKey: armored })
-        return readMetadata(priv)
+        const meta = await readMetadata(priv)
+        return { ...meta, publicKeyArmored: priv.toPublic().armor() }
       }
       const pub = await openpgp.readKey({ armoredKey: armored })
       return readMetadata(pub)
@@ -264,6 +265,9 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
           revocationCertificate: req.payload.revocationCertificate,
           format: "armored",
         })
+        if (req.payload.privateKeyFingerprint) {
+          unlockedPrivateKeys.delete(req.payload.privateKeyFingerprint.toUpperCase())
+        }
         return { publicKeyArmored: revoked.publicKey }
       }
       if (req.payload.privateKeyFingerprint) {
@@ -358,20 +362,37 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
         req.payload.verificationKeys.map((armored) => openpgp.readKey({ armoredKey: armored }))
       )
       const encKeyIDs = message.getEncryptionKeyIDs()
-      let matchedPriv: openpgp.PrivateKey | undefined
-      for (const priv of candidates) {
+      const exactMatches = candidates.filter((priv) => {
         const ids = priv.getKeyIDs()
-        if (encKeyIDs.some((target) => ids.some((id) => id.equals(target, true)))) {
+        return encKeyIDs.some(
+          (target) =>
+            target.toHex() !== "0000000000000000" && ids.some((id) => id.equals(target, false))
+        )
+      })
+      const keysToTry = exactMatches.length > 0 ? exactMatches : candidates
+      let matchedPriv: openpgp.PrivateKey | undefined
+      let result:
+        | {
+            data: Uint8Array
+            signatures: Array<{ keyID: openpgp.KeyID; verified: Promise<true> }>
+          }
+        | undefined
+      let lastError: unknown
+      for (const priv of keysToTry) {
+        try {
+          result = await openpgp.decrypt({
+            message,
+            decryptionKeys: [priv],
+            verificationKeys,
+            format: "binary",
+          })
           matchedPriv = priv
           break
+        } catch (err) {
+          lastError = err
         }
       }
-      const result = await openpgp.decrypt({
-        message,
-        decryptionKeys: matchedPriv ? [matchedPriv] : candidates,
-        verificationKeys,
-        format: "binary",
-      })
+      if (!result) throw lastError || new Error("Decryption failed")
       if (result.data.byteLength > MAX_DECRYPT_BYTES) {
         throw new Error("DECRYPTED_TOO_LARGE")
       }

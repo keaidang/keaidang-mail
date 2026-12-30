@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api, type BackupMaintenanceStatus, type BackupUploadJob } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { ApiError, errorMessage } from "@/lib/ui-errors"
+import { createRequestId } from "@/lib/utils"
 import {
   backupMaintenanceElapsed,
   backupMaintenanceFinished as finished,
@@ -56,13 +57,15 @@ type MaintenanceAttempt = {
   sourceJobId: string
   planId: string
 }
-function pendingStorageKey(userId: string) {
-  return `keaidang:backup-maintenance-request:${userId}`
+function pendingStorageKey(userId: string, nodeId?: string) {
+  return `keaidang:backup-maintenance-request:${userId}:${nodeId || "primary"}`
 }
 
-function savedAttempt(userId: string): MaintenanceAttempt | null {
+function savedAttempt(userId: string, nodeId?: string): MaintenanceAttempt | null {
   try {
-    const value = JSON.parse(window.sessionStorage.getItem(pendingStorageKey(userId)) || "null")
+    const value = JSON.parse(
+      window.sessionStorage.getItem(pendingStorageKey(userId, nodeId)) || "null"
+    )
     if (
       value &&
       /^[a-f0-9]{32}$/.test(value.statusId) &&
@@ -235,14 +238,18 @@ export function BackupMaintenanceProgress({
 
 export function BackupMaintenancePanel({
   userId,
+  nodeId,
   source,
 }: {
   userId: string
+  nodeId?: string
   source?: BackupUploadJob
 }) {
   useLanguage()
   const client = useQueryClient()
   const id = React.useId()
+  const nodeKey = nodeId || "primary"
+  const targetNode = nodeId || undefined
   const [open, setOpen] = React.useState(false)
   const [planId, setPlanId] = React.useState("")
   const [confirmed, setConfirmed] = React.useState(false)
@@ -251,16 +258,17 @@ export function BackupMaintenancePanel({
   const [submitting, setSubmitting] = React.useState(false)
   const busy = React.useRef(false)
   const [attempt, setAttempt] = React.useState<MaintenanceAttempt | null>(() =>
-    savedAttempt(userId)
+    savedAttempt(userId, nodeId)
   )
   React.useEffect(() => {
     try {
-      if (attempt) window.sessionStorage.setItem(pendingStorageKey(userId), JSON.stringify(attempt))
-      else window.sessionStorage.removeItem(pendingStorageKey(userId))
+      if (attempt)
+        window.sessionStorage.setItem(pendingStorageKey(userId, nodeId), JSON.stringify(attempt))
+      else window.sessionStorage.removeItem(pendingStorageKey(userId, nodeId))
     } catch {
       // IDs remain in memory when browser storage is disabled. Never persist credentials.
     }
-  }, [attempt, userId])
+  }, [attempt, userId, nodeId])
   React.useEffect(() => {
     setConfirmed(false)
     setQuarantineConfirmed(false)
@@ -268,8 +276,8 @@ export function BackupMaintenancePanel({
   const ready =
     source?.kind === "restore" && source.status === "succeeded" && !!source.restore?.ready
   const plans = useQuery({
-    queryKey: ["admin", "backup-maintenance-plans", userId],
-    queryFn: api.backupMaintenancePlans,
+    queryKey: ["admin", "backup-maintenance-plans", userId, nodeKey],
+    queryFn: () => api.backupMaintenancePlans(targetNode),
     enabled: !!userId && ready,
     retry: false,
   })
@@ -277,10 +285,10 @@ export function BackupMaintenancePanel({
     (plan) => plan.driver === source?.restore?.manifest?.driver
   )
   const selected = choices.find((plan) => plan.id === planId)
-  const statusKey = ["admin", "backup-maintenance-status", userId, attempt?.requestId]
+  const statusKey = ["admin", "backup-maintenance-status", userId, nodeKey, attempt?.requestId]
   const status = useQuery({
     queryKey: statusKey,
-    queryFn: () => api.backupMaintenanceStatus(attempt!.statusId),
+    queryFn: () => api.backupMaintenanceStatus(attempt!.statusId, targetNode),
     enabled: !!userId && !!attempt && !submitting,
     retry: false,
     refetchInterval: (query) => (finished(query.state.data) ? false : 3000),
@@ -306,7 +314,7 @@ export function BackupMaintenancePanel({
       sourceJobId: source.id,
       planId: selected.id,
       templateSHA256: selected.templateSHA256,
-      requestId: crypto.randomUUID(),
+      requestId: createRequestId(),
       password: String(fields.get("password") || ""),
       twoFactorCode: String(fields.get("twoFactorCode") || "").trim(),
       confirm: true,
@@ -328,8 +336,11 @@ export function BackupMaintenancePanel({
         sourceJobId: payload.sourceJobId,
         planId: payload.planId,
       })
-      const result = await api.createBackupMaintenance(payload)
-      client.setQueryData(["admin", "backup-maintenance-status", userId, payload.requestId], result)
+      const result = await api.createBackupMaintenance(payload, targetNode)
+      client.setQueryData(
+        ["admin", "backup-maintenance-status", userId, nodeKey, payload.requestId],
+        result
+      )
     } catch (cause) {
       if (cause instanceof ApiError && [400, 401, 403, 404, 409, 429].includes(cause.status)) {
         setAttempt(null)

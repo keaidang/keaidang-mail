@@ -25,7 +25,15 @@ const DEFAULT_SOURCES: PGPDiscoverSource[] = ["wkd", "openpgp"]
 const MAX_KEY_BYTES = 128 * 1024
 const SOURCE_TIMEOUT_MS = 3500
 const MAX_HKP_RESULTS = 3
-const RESERVED_DOMAIN_SUFFIXES = [".local", ".internal", ".lan", ".localhost", ".arpa"]
+const RESERVED_DOMAIN_SUFFIXES = [
+  ".local",
+  ".internal",
+  ".lan",
+  ".localhost",
+  ".arpa",
+  ".invalid",
+  ".onion",
+]
 const FQDN_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
 const ARMOR_PUB_BEGIN = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
@@ -34,10 +42,64 @@ const ARMOR_PRIV_BEGIN = "-----BEGIN PGP PRIVATE KEY BLOCK-----"
 const PUBLISH_TIMEOUT_MS = 8000
 const PUBLISH_MAX_RESP_BYTES = 64 * 1024
 const OPENPGP_MANAGE_URL = "https://keys.openpgp.org/manage"
+const RATE_LIMIT_WINDOW_MS = 60_000
+const DISCOVER_RATE_LIMIT = 30
+const PUBLISH_RATE_LIMIT = 5
+const pgpRateLimits = new Map<string, number[]>()
+
+export function resetPGPRateLimitsForTest(): void {
+  pgpRateLimits.clear()
+}
+
+export function checkPGPRateLimit(
+  userKey: string,
+  action: "discover" | "publish",
+  nowMs = Date.now()
+): boolean {
+  const limit = action === "discover" ? DISCOVER_RATE_LIMIT : PUBLISH_RATE_LIMIT
+  const key = `${action}:${userKey.trim().toLowerCase()}`
+  const cutoff = nowMs - RATE_LIMIT_WINDOW_MS
+  if (pgpRateLimits.size > 1024) {
+    for (const [k, stamps] of pgpRateLimits.entries()) {
+      const kept = stamps.filter((t) => t > cutoff)
+      if (kept.length === 0) pgpRateLimits.delete(k)
+      else pgpRateLimits.set(k, kept)
+    }
+  }
+  const existing = (pgpRateLimits.get(key) || []).filter((t) => t > cutoff)
+  if (existing.length >= limit) {
+    pgpRateLimits.set(key, existing)
+    return false
+  }
+  existing.push(nowMs)
+  pgpRateLimits.set(key, existing)
+  return true
+}
+
+export function validatePublicArmor(text: string, mustStartWith = false): string | null {
+  const trimmed = String(text || "").trim()
+  if (!trimmed) return null
+  if (trimmed.includes(ARMOR_PRIV_BEGIN)) return null
+  if (
+    mustStartWith
+      ? !trimmed.startsWith(ARMOR_PUB_BEGIN)
+      : !trimmed.includes(ARMOR_PUB_BEGIN)
+  ) {
+    return null
+  }
+  const beginIdx = trimmed.indexOf(ARMOR_PUB_BEGIN)
+  const endIdx = trimmed.lastIndexOf(ARMOR_PUB_END)
+  if (beginIdx < 0 || endIdx <= beginIdx) return null
+  const begins = trimmed.split(ARMOR_PUB_BEGIN).length - 1
+  const ends = trimmed.split(ARMOR_PUB_END).length - 1
+  if (begins !== ends) return null
+  return trimmed.slice(beginIdx, endIdx + ARMOR_PUB_END.length)
+}
 
 function isPublicFQDN(domain: string): boolean {
   const lower = domain.trim().toLowerCase()
   if (!lower || lower.length > 253 || !FQDN_RE.test(lower)) return false
+  if (lower.includes(":") || lower.includes("[") || lower.includes("]")) return false
   const labels = lower.split(".")
   const tld = labels[labels.length - 1]
   if (/^\d+$/.test(tld)) return false
@@ -143,6 +205,67 @@ async function sha256Bytes(input: string): Promise<Uint8Array> {
   return new Uint8Array(digest)
 }
 
+async function readStreamWithLimit(
+  body: ReadableStream<Uint8Array> | null,
+  contentLengthHeader: string | null,
+  maxBytes: number,
+  fallbackRead?: () => Promise<ArrayBuffer>
+): Promise<Uint8Array> {
+  const contentLength = Number(contentLengthHeader || 0)
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    if (body) {
+      await body.cancel().catch(() => undefined)
+    }
+    throw new Error("response_too_large")
+  }
+  if (!body) {
+    if (!fallbackRead) return new Uint8Array(0)
+    const buf = new Uint8Array(await fallbackRead())
+    if (buf.byteLength > maxBytes) throw new Error("response_too_large")
+    return buf
+  }
+  const reader = body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value) continue
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined)
+      throw new Error("response_too_large")
+    }
+    chunks.push(value)
+  }
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return merged
+}
+
+export async function readRequestBytesWithLimit(
+  request: Request,
+  maxBytes: number
+): Promise<Uint8Array | null> {
+  try {
+    return await readStreamWithLimit(
+      request.body,
+      request.headers.get("Content-Length"),
+      maxBytes,
+      () => request.arrayBuffer()
+    )
+  } catch (err) {
+    if (err instanceof Error && err.message === "response_too_large") {
+      return null
+    }
+    throw err
+  }
+}
+
 async function fetchWithLimit(
   url: string,
   init: RequestInit = {},
@@ -158,38 +281,16 @@ async function fetchWithLimit(
       signal: controller.signal,
     })
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined)
       return { status: res.status, bytes: new Uint8Array(0) }
     }
-    const contentLength = Number(res.headers.get("Content-Length") || 0)
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      throw new Error("response_too_large")
-    }
-    if (!res.body) {
-      const buf = new Uint8Array(await res.arrayBuffer())
-      if (buf.byteLength > maxBytes) throw new Error("response_too_large")
-      return { status: res.status, bytes: buf }
-    }
-    const reader = res.body.getReader()
-    const chunks: Uint8Array[] = []
-    let total = 0
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value) continue
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined)
-        throw new Error("response_too_large")
-      }
-      chunks.push(value)
-    }
-    const merged = new Uint8Array(total)
-    let offset = 0
-    for (const chunk of chunks) {
-      merged.set(chunk, offset)
-      offset += chunk.byteLength
-    }
-    return { status: res.status, bytes: merged }
+    const bytes = await readStreamWithLimit(
+      res.body,
+      res.headers.get("Content-Length"),
+      maxBytes,
+      () => res.arrayBuffer()
+    )
+    return { status: res.status, bytes }
   } finally {
     clearTimeout(timer)
   }
@@ -270,8 +371,12 @@ async function queryWKD(parsed: ParsedDiscoverQuery): Promise<{
       })
       if (res.status === 200 && res.bytes.length > 0) {
         const text = decodeUTF8(res.bytes).trim()
-        if (text.startsWith(ARMOR_PUB_BEGIN)) {
-          return { items: [{ source: "wkd", publicKeyArmored: text }] }
+        const validArmor = validatePublicArmor(text, true)
+        if (validArmor) {
+          return { items: [{ source: "wkd", publicKeyArmored: validArmor }] }
+        }
+        if (text.startsWith(ARMOR_PUB_BEGIN) || text.includes(ARMOR_PRIV_BEGIN)) {
+          return { items: [] }
         }
         if ((res.bytes[0] & 0x80) !== 0) {
           return { items: [{ source: "wkd", keyDataBase64: bytesToBase64(res.bytes) }] }
@@ -312,9 +417,9 @@ async function queryOpenPGP(parsed: ParsedDiscoverQuery): Promise<{
     if (res.status !== 200) {
       return { items: [], error: { source: "openpgp", reason: `http_${res.status}` } }
     }
-    const text = decodeUTF8(res.bytes).trim()
-    if (text.includes(ARMOR_PUB_BEGIN)) {
-      return { items: [{ source: "openpgp", publicKeyArmored: text }] }
+    const validArmor = validatePublicArmor(decodeUTF8(res.bytes), false)
+    if (validArmor) {
+      return { items: [{ source: "openpgp", publicKeyArmored: validArmor }] }
     }
     return { items: [] }
   } catch (err) {
@@ -341,9 +446,9 @@ async function queryHKP(parsed: ParsedDiscoverQuery): Promise<{
       if (res.status !== 200) {
         return { items: [], error: { source: "hkp", reason: `http_${res.status}` } }
       }
-      const text = decodeUTF8(res.bytes).trim()
-      return text.includes(ARMOR_PUB_BEGIN)
-        ? { items: [{ source: "hkp", publicKeyArmored: text }] }
+      const validArmor = validatePublicArmor(decodeUTF8(res.bytes), false)
+      return validArmor
+        ? { items: [{ source: "hkp", publicKeyArmored: validArmor }] }
         : { items: [] }
     }
 
@@ -363,9 +468,9 @@ async function queryHKP(parsed: ParsedDiscoverQuery): Promise<{
           const getUrl = `${base}?op=get&options=mr&search=0x${id}`
           const res = await fetchWithLimit(getUrl)
           if (res.status !== 200) return null
-          const text = decodeUTF8(res.bytes).trim()
-          return text.includes(ARMOR_PUB_BEGIN)
-            ? ({ source: "hkp", publicKeyArmored: text } as PGPDiscoverItem)
+          const validArmor = validatePublicArmor(decodeUTF8(res.bytes), false)
+          return validArmor
+            ? ({ source: "hkp", publicKeyArmored: validArmor } as PGPDiscoverItem)
             : null
         } catch {
           return null
@@ -486,10 +591,12 @@ async function postJSONWithLimit(
       redirect: "error",
       signal: controller.signal,
     })
-    const buf = new Uint8Array(await res.arrayBuffer())
-    if (buf.byteLength > maxBytes) {
-      throw new Error("response_too_large")
-    }
+    const buf = await readStreamWithLimit(
+      res.body,
+      res.headers.get("Content-Length"),
+      maxBytes,
+      () => res.arrayBuffer()
+    )
     if (buf.byteLength === 0) return { status: res.status, json: null }
     try {
       const parsed = JSON.parse(decodeUTF8(buf)) as Record<string, unknown>
@@ -517,21 +624,18 @@ function normalizeStringList(raw: unknown, maxLen: number, lower: boolean): stri
   return out
 }
 
-export async function publishPGPPublicKey(payload: {
-  publicKeyArmored?: unknown
-  requestVerify?: unknown
-  addresses?: unknown
-  locale?: unknown
-}): Promise<{ status: number; body: Record<string, unknown> }> {
+export async function publishPGPPublicKey(
+  payload: {
+    publicKeyArmored?: unknown
+    requestVerify?: unknown
+    addresses?: unknown
+    locale?: unknown
+  },
+  options?: { allowedAddresses?: ReadonlySet<string> }
+): Promise<{ status: number; body: Record<string, unknown> }> {
   const armored = typeof payload.publicKeyArmored === "string" ? payload.publicKeyArmored.trim() : ""
   const armoredBytes = new TextEncoder().encode(armored).byteLength
-  if (
-    !armored ||
-    armoredBytes > MAX_KEY_BYTES ||
-    armored.includes(ARMOR_PRIV_BEGIN) ||
-    !armored.includes(ARMOR_PUB_BEGIN) ||
-    !armored.includes(ARMOR_PUB_END)
-  ) {
+  if (!armored || armoredBytes > MAX_KEY_BYTES || !validatePublicArmor(armored, false)) {
     return {
       status: 400,
       body: { error: "valid armored pgp public key required (private keys are rejected)" },
@@ -541,6 +645,17 @@ export async function publishPGPPublicKey(payload: {
   const requestVerify = payload.requestVerify !== false
   const requestedFilter = normalizeStringList(payload.addresses, 20, true)
   const locale = normalizeStringList(payload.locale, 5, false)
+  const allowedAddresses = options?.allowedAddresses
+
+  if (requestVerify && allowedAddresses && requestedFilter.length > 0) {
+    const unauthorized = requestedFilter.some((addr) => !allowedAddresses.has(addr))
+    if (unauthorized) {
+      return {
+        status: 403,
+        body: { error: "cannot request key verification for unowned email address" },
+      }
+    }
+  }
 
   let uploadRes: { status: number; json: Record<string, unknown> | null }
   try {
@@ -556,8 +671,6 @@ export async function publishPGPPublicKey(payload: {
   }
 
   if (uploadRes.status < 200 || uploadRes.status >= 300) {
-    const upstreamErr =
-      typeof uploadRes.json?.error === "string" ? uploadRes.json.error.trim() : ""
     const mappedStatus =
       uploadRes.status === 429
         ? 429
@@ -566,9 +679,17 @@ export async function publishPGPPublicKey(payload: {
           : uploadRes.status === 400 || uploadRes.status === 422
             ? 400
             : 502
+    const safeError =
+      mappedStatus === 429
+        ? "keyserver rate limit exceeded"
+        : mappedStatus === 503
+          ? "keyserver temporarily unavailable"
+          : mappedStatus === 400
+            ? "keyserver rejected public key"
+            : "keyserver upload failed"
     return {
       status: mappedStatus,
-      body: { error: upstreamErr || `keyserver upload failed (http ${uploadRes.status})` },
+      body: { error: safeError },
     }
   }
 
@@ -591,6 +712,7 @@ export async function publishPGPPublicKey(payload: {
     const toVerify: string[] = []
     for (const [addr, state] of Object.entries(statusMap)) {
       const normalized = addr.toLowerCase()
+      if (allowedAddresses && !allowedAddresses.has(normalized)) continue
       const matchesFilter = requestedFilter.length === 0 || requestedFilter.includes(normalized)
       if (matchesFilter && (state === "unpublished" || state === "none")) {
         toVerify.push(addr)
@@ -614,9 +736,14 @@ export async function publishPGPPublicKey(payload: {
           verificationRequested = true
           requestedAddresses = toVerify
         } else {
-          const errMsg =
-            typeof verifyRes.json?.error === "string" ? verifyRes.json.error.trim() : ""
-          verifyError = errMsg || `verification request failed (http ${verifyRes.status})`
+          verifyError =
+            verifyRes.status === 429
+              ? "verification request rate limit exceeded"
+              : verifyRes.status === 503
+                ? "verification service temporarily unavailable"
+                : verifyRes.status === 400 || verifyRes.status === 422
+                  ? "verification request rejected"
+                  : "verification request failed"
         }
       } catch (err) {
         verifyError =

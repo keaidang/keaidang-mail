@@ -492,16 +492,42 @@ func (a *App) folderNameByID(ctx context.Context, folderID string) (string, erro
 	return name, err
 }
 
+func evalSymlinksWithMissingTail(path string) (string, error) {
+	cur, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Abs(path)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 func (a *App) pathIsUnderMaildirRoot(path string) (bool, error) {
-	root := strings.TrimSpace(a.cfg.MaildirRoot)
+	root := strings.TrimSpace(a.config().MaildirRoot)
 	if root == "" || strings.TrimSpace(path) == "" {
 		return false, nil
 	}
-	rootAbs, err := filepath.Abs(root)
+	rootAbs, err := evalSymlinksWithMissingTail(root)
 	if err != nil {
 		return false, err
 	}
-	pathAbs, err := filepath.Abs(path)
+	pathAbs, err := evalSymlinksWithMissingTail(path)
 	if err != nil {
 		return false, err
 	}
