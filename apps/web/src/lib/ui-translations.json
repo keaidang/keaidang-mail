@@ -6518,5 +6518,61 @@
   "正在重新加密...": {
     "zh-TW": "正在重新加密...",
     "en": "Re-encrypting..."
+  },
+  "上传公钥": {
+    "zh-TW": "上傳公鑰",
+    "en": "Upload public key"
+  },
+  "上传公钥到 keys.openpgp.org": {
+    "zh-TW": "上傳公鑰到 keys.openpgp.org",
+    "en": "Upload public key to keys.openpgp.org"
+  },
+  "上传到 keys.openpgp.org": {
+    "zh-TW": "上傳到 keys.openpgp.org",
+    "en": "Upload to keys.openpgp.org"
+  },
+  "仅上传公钥，绝不上传私钥。完成邮箱验证后，他人可通过邮箱在 keys.openpgp.org 搜索到你的公钥；随时可前往官网管理或取消公开绑定。": {
+    "zh-TW": "僅上傳公鑰，絕不上傳私鑰。完成信箱驗證後，他人可透過信箱在 keys.openpgp.org 搜尋到你的公鑰；隨時可前往官網管理或取消公開綁定。",
+    "en": "Only your public key is uploaded; private keys are never sent. Once email verification finishes, others can find your key on keys.openpgp.org by email. Manage or unpublish anytime at the official site."
+  },
+  "上传后自动发送邮箱验证邮件（验证后别人才能按邮箱搜到）": {
+    "zh-TW": "上傳後自動寄送電子郵件驗證信（驗證後別人才可依信箱搜尋）",
+    "en": "Send verification email after upload (required for email lookup)"
+  },
+  "该密钥已吊销，上传后可将吊销状态同步给公众。": {
+    "zh-TW": "此金鑰已撤銷，上傳後可將撤銷狀態同步給公眾。",
+    "en": "This key is revoked; uploading publishes its revocation status."
+  },
+  "公钥已上传到 keys.openpgp.org": {
+    "zh-TW": "公鑰已上傳到 keys.openpgp.org",
+    "en": "Public key uploaded to keys.openpgp.org"
+  },
+  "已验证公开": {
+    "zh-TW": "已驗證公開",
+    "en": "Verified & published"
+  },
+  "验证邮件已发送，请查收收件箱": {
+    "zh-TW": "驗證信已寄出，請查收收件匣",
+    "en": "Verification email sent; check your inbox"
+  },
+  "已上传（未验证邮箱）": {
+    "zh-TW": "已上傳（未驗證信箱）",
+    "en": "Uploaded (unverified)"
+  },
+  "验证邮件触发失败：{0}": {
+    "zh-TW": "驗證信觸發失敗：{0}",
+    "en": "Verification request failed: {0}"
+  },
+  "发送验证邮件": {
+    "zh-TW": "寄送驗證信",
+    "en": "Send verification email"
+  },
+  "前往 keys.openpgp.org 管理": {
+    "zh-TW": "前往 keys.openpgp.org 管理",
+    "en": "Manage on keys.openpgp.org"
+  },
+  "验证邮件已请求发送，请查收收件箱并点击确认链接。": {
+    "zh-TW": "已請求寄送驗證信，請查收收件匣並點擊確認連結。",
+    "en": "Verification email requested; check your inbox and click the confirmation link."
   }
 }

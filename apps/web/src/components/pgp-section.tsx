@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   KeyRound,
+  Loader2,
   Lock,
   LockOpen,
   Plus,
@@ -40,7 +42,14 @@ import {
 } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { Textarea } from "@/components/ui/textarea"
-import { api, type Mailbox, type PGPContactKey, type PGPUserKey, type User } from "@/lib/api"
+import {
+  api,
+  type Mailbox,
+  type PGPContactKey,
+  type PGPPublishApiResponse,
+  type PGPUserKey,
+  type User,
+} from "@/lib/api"
 import { uiMessage, uiText, useLanguage as useUiLanguage } from "@/lib/language"
 import {
   evaluatePassphraseStrength,
@@ -123,6 +132,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   const [searchContactOpen, setSearchContactOpen] = React.useState(false)
   const [contactFilter, setContactFilter] = React.useState("")
   const [reencryptTarget, setReencryptTarget] = React.useState<PGPUserKey | null>(null)
+  const [publishTarget, setPublishTarget] = React.useState<PGPUserKey | null>(null)
   const [keyKdfInfo, setKeyKdfInfo] = React.useState<Record<string, UserKeyKDFInfo>>({})
   const [unlockTarget, setUnlockTarget] = React.useState<PGPUserKey | null>(null)
   const [unlockPassphrase, setUnlockPassphrase] = React.useState("")
@@ -596,6 +606,15 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                               type="button"
                               variant="ghost"
                               size="sm"
+                              onClick={() => setPublishTarget(item)}
+                            >
+                              <Upload className="h-3.5 w-3.5" />
+                              {uiText("上传公钥")}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
                               onClick={async () => {
                                 const priv =
                                   item.encryptedPrivateKeyArmored ||
@@ -973,6 +992,13 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
           setReencryptTarget(null)
           void refreshLocalKeys()
           qc.invalidateQueries({ queryKey: ["pgp-user-keys"] })
+        }}
+      />
+
+      <PublishKeyDialog
+        target={publishTarget}
+        onOpenChange={(next) => {
+          if (!next) setPublishTarget(null)
         }}
       />
 
@@ -1711,6 +1737,171 @@ function ReencryptKeyDialog({
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function PublishKeyDialog({
+  target,
+  onOpenChange,
+}: {
+  target: PGPUserKey | null
+  onOpenChange: (open: boolean) => void
+}) {
+  const [language] = useUiLanguage()
+  const { toast } = useToast()
+  const [requestVerify, setRequestVerify] = React.useState(true)
+  const [pending, setPending] = React.useState(false)
+  const [result, setResult] = React.useState<PGPPublishApiResponse | null>(null)
+
+  React.useEffect(() => {
+    if (target) {
+      setRequestVerify(!target.revokedAt)
+      setResult(null)
+    }
+  }, [target])
+
+  const localePrefs = React.useMemo(() => {
+    if (language === "zh-CN") return ["zh_CN", "en_US"]
+    if (language === "zh-TW") return ["zh_TW", "en_US"]
+    return ["en_US"]
+  }, [language])
+
+  async function doPublish(sendVerify: boolean) {
+    if (!target) return
+    setPending(true)
+    try {
+      const res = await api.pgpPublish({
+        publicKeyArmored: target.publicKeyArmored,
+        requestVerify: sendVerify,
+        locale: localePrefs,
+      })
+      setResult(res)
+      if (res.verificationRequested) {
+        toast({ title: uiText("验证邮件已请求发送，请查收收件箱并点击确认链接。") })
+      } else {
+        toast({ title: uiText("公钥已上传到 keys.openpgp.org") })
+      }
+    } catch (err) {
+      toast({ title: uiText("上传失败"), description: errorMessage(err) })
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const statusEntries = React.useMemo(() => Object.entries(result?.status || {}), [result])
+  const hasUnpublished = statusEntries.some(([, st]) => st === "unpublished" || st === "none")
+
+  return (
+    <Dialog open={!!target} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{uiText("上传公钥到 keys.openpgp.org")}</DialogTitle>
+        </DialogHeader>
+        {target && (
+          <div className="space-y-4">
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <div className="font-medium text-foreground">{target.mailboxAddress}</div>
+              <div className="font-mono">{formatFingerprint(target.fingerprint)}</div>
+            </div>
+            <div className="rounded-md border bg-muted/30 p-3 text-xs leading-relaxed">
+              {uiText(
+                "仅上传公钥，绝不上传私钥。完成邮箱验证后，他人可通过邮箱在 keys.openpgp.org 搜索到你的公钥；随时可前往官网管理或取消公开绑定。"
+              )}
+            </div>
+            {target.revokedAt && (
+              <div className="flex items-center gap-1.5 text-xs text-destructive">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span>{uiText("该密钥已吊销，上传后可将吊销状态同步给公众。")}</span>
+              </div>
+            )}
+            {!result && !target.revokedAt && (
+              <div className="flex items-start gap-2">
+                <Checkbox
+                  id="pgp-publish-verify"
+                  checked={requestVerify}
+                  onCheckedChange={(v) => setRequestVerify(v === true)}
+                />
+                <Label
+                  htmlFor="pgp-publish-verify"
+                  className="cursor-pointer text-xs font-normal leading-relaxed"
+                >
+                  {uiText("上传后自动发送邮箱验证邮件（验证后别人才能按邮箱搜到）")}
+                </Label>
+              </div>
+            )}
+            {result && (
+              <div className="space-y-2 rounded-md border p-3 text-xs">
+                {statusEntries.map(([addr, state]) => (
+                  <div key={addr} className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono">{addr}</span>
+                    <Badge
+                      variant={
+                        state === "published"
+                          ? "default"
+                          : state === "revoked"
+                            ? "destructive"
+                            : "secondary"
+                      }
+                    >
+                      {state === "published"
+                        ? uiText("已验证公开")
+                        : state === "pending"
+                          ? uiText("验证邮件已发送，请查收收件箱")
+                          : state === "revoked"
+                            ? uiText("已吊销")
+                            : uiText("已上传（未验证邮箱）")}
+                    </Badge>
+                  </div>
+                ))}
+                {result.verifyError && (
+                  <div className="text-amber-600 dark:text-amber-400">
+                    {uiText("验证邮件触发失败：{0}", [result.verifyError])}
+                  </div>
+                )}
+              </div>
+            )}
+            <DialogFooter className="flex-wrap gap-2">
+              {result && (
+                <Button type="button" variant="outline" size="sm" asChild>
+                  <a href={result.manageUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    {uiText("前往 keys.openpgp.org 管理")}
+                  </a>
+                </Button>
+              )}
+              {result && hasUnpublished && !target.revokedAt && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => void doPublish(true)}
+                >
+                  {pending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {uiText("发送验证邮件")}
+                </Button>
+              )}
+              {!result && (
+                <Button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => void doPublish(requestVerify)}
+                >
+                  {pending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Upload className="h-4 w-4" />
+                  )}
+                  {pending ? uiText("正在上传...") : uiText("上传到 keys.openpgp.org")}
+                </Button>
+              )}
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                {uiText("关闭")}
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )

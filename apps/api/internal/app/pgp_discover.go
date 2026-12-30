@@ -26,6 +26,10 @@ const (
 	pgpDiscoverTimeout     = 3500 * time.Millisecond
 	pgpDiscoverMaxHKPKeys  = 3
 	pgpDiscoverArmorBegin  = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
+	pgpPublishPrivBegin    = "-----BEGIN PGP PRIVATE KEY BLOCK-----"
+	pgpPublishTimeout      = 8 * time.Second
+	pgpPublishMaxRespBytes = 64 * 1024
+	pgpOpenPGPManageURL    = "https://keys.openpgp.org/manage"
 	pgpDiscoverMaxDoHBytes = 256 * 1024
 	pgpDiscoverMaxIdxBytes = 64 * 1024
 )
@@ -542,4 +546,205 @@ func (a *App) handlePGPDiscover(w http.ResponseWriter, r *http.Request) {
 		"items":     items,
 		"errors":    errs,
 	})
+}
+
+func pgpPostJSON(ctx context.Context, targetURL string, payload any) (int, map[string]any, string) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, nil, "invalid_payload"
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, pgpPublishTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, strings.NewReader(string(raw)))
+	if err != nil {
+		return 0, nil, "invalid_url"
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	res, err := pgpDiscoverHTTPClient.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			return 0, nil, "timeout"
+		}
+		return 0, nil, "network_error"
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(res.Body, pgpPublishMaxRespBytes+1))
+	if err != nil {
+		return res.StatusCode, nil, "network_error"
+	}
+	if int64(len(body)) > pgpPublishMaxRespBytes {
+		return res.StatusCode, nil, "response_too_large"
+	}
+	if len(body) == 0 {
+		return res.StatusCode, nil, ""
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return res.StatusCode, nil, ""
+	}
+	return res.StatusCode, decoded, ""
+}
+
+func normalizePublishStringList(raw []string, maxLen int, lower bool) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, entry := range raw {
+		val := strings.TrimSpace(entry)
+		if lower {
+			val = strings.ToLower(val)
+		}
+		if val == "" || len(val) > 254 || seen[val] {
+			continue
+		}
+		seen[val] = true
+		out = append(out, val)
+		if len(out) >= maxLen {
+			break
+		}
+	}
+	return out
+}
+
+func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
+	if currentUser(r) == nil {
+		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req struct {
+		PublicKeyArmored string   `json:"publicKeyArmored"`
+		RequestVerify    *bool    `json:"requestVerify"`
+		Addresses        []string `json:"addresses"`
+		Locale           []string `json:"locale"`
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxPGPArmoredKeyBytes+16*1024))
+	if err := dec.Decode(&req); err != nil {
+		badRequest(w, errors.New("invalid JSON body"))
+		return
+	}
+	armored := strings.TrimSpace(req.PublicKeyArmored)
+	if armored == "" || strings.Contains(armored, pgpPublishPrivBegin) {
+		badRequest(w, errors.New("valid armored pgp public key required (private keys are rejected)"))
+		return
+	}
+	if err := isValidArmoredPublicKey(armored); err != nil {
+		badRequest(w, err)
+		return
+	}
+
+	requestVerify := true
+	if req.RequestVerify != nil {
+		requestVerify = *req.RequestVerify
+	}
+	filterAddrs := normalizePublishStringList(req.Addresses, 20, true)
+	locale := normalizePublishStringList(req.Locale, 5, false)
+
+	uploadStatus, uploadJSON, reason := pgpPostJSON(r.Context(), pgpDiscoverVKSBase+"/vks/v1/upload", map[string]any{
+		"keytext": armored,
+	})
+	if reason != "" {
+		code := http.StatusBadGateway
+		msg := "keyserver upload failed"
+		if reason == "timeout" {
+			code = http.StatusGatewayTimeout
+			msg = "keyserver upload timed out"
+		}
+		respondError(w, code, msg)
+		return
+	}
+	if uploadStatus < 200 || uploadStatus >= 300 {
+		upstreamErr, _ := uploadJSON["error"].(string)
+		upstreamErr = strings.TrimSpace(upstreamErr)
+		if upstreamErr == "" {
+			upstreamErr = fmt.Sprintf("keyserver upload failed (http %d)", uploadStatus)
+		}
+		mapped := http.StatusBadGateway
+		switch uploadStatus {
+		case http.StatusTooManyRequests:
+			mapped = http.StatusTooManyRequests
+		case http.StatusServiceUnavailable:
+			mapped = http.StatusServiceUnavailable
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			mapped = http.StatusBadRequest
+		}
+		respondError(w, mapped, upstreamErr)
+		return
+	}
+
+	statusMap := map[string]string{}
+	if rawStatus, ok := uploadJSON["status"].(map[string]any); ok {
+		for k, v := range rawStatus {
+			if s, ok := v.(string); ok {
+				statusMap[k] = s
+			}
+		}
+	}
+	keyFpr, _ := uploadJSON["key_fpr"].(string)
+	token, _ := uploadJSON["token"].(string)
+	token = strings.TrimSpace(token)
+
+	verificationRequested := false
+	requestedAddresses := []string{}
+	verifyError := ""
+
+	if requestVerify && token != "" {
+		filterSet := map[string]bool{}
+		for _, f := range filterAddrs {
+			filterSet[f] = true
+		}
+		var toVerify []string
+		for addr, state := range statusMap {
+			if len(filterSet) > 0 && !filterSet[strings.ToLower(addr)] {
+				continue
+			}
+			if state == "unpublished" || state == "none" {
+				toVerify = append(toVerify, addr)
+			}
+		}
+		if len(toVerify) > 0 {
+			verifyPayload := map[string]any{
+				"token":     token,
+				"addresses": toVerify,
+			}
+			if len(locale) > 0 {
+				verifyPayload["locale"] = locale
+			}
+			vStatus, vJSON, vReason := pgpPostJSON(r.Context(), pgpDiscoverVKSBase+"/vks/v1/request-verify", verifyPayload)
+			if vReason != "" {
+				verifyError = "verification request failed"
+				if vReason == "timeout" {
+					verifyError = "verification request timed out"
+				}
+			} else if vStatus >= 200 && vStatus < 300 {
+				if nextStatus, ok := vJSON["status"].(map[string]any); ok {
+					for k, v := range nextStatus {
+						if s, ok := v.(string); ok {
+							statusMap[k] = s
+						}
+					}
+				}
+				verificationRequested = true
+				requestedAddresses = toVerify
+			} else {
+				errMsg, _ := vJSON["error"].(string)
+				errMsg = strings.TrimSpace(errMsg)
+				if errMsg == "" {
+					errMsg = fmt.Sprintf("verification request failed (http %d)", vStatus)
+				}
+				verifyError = errMsg
+			}
+		}
+	}
+
+	out := map[string]any{
+		"keyFpr":                strings.ToUpper(keyFpr),
+		"status":                statusMap,
+		"verificationRequested": verificationRequested,
+		"requestedAddresses":    requestedAddresses,
+		"manageUrl":             pgpOpenPGPManageURL,
+	}
+	if verifyError != "" {
+		out["verifyError"] = verifyError
+	}
+	respondJSON(w, http.StatusOK, out)
 }

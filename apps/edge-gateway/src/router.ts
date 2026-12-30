@@ -5,7 +5,7 @@ import {
   prefixIdsDeep,
   stripIdsDeep,
 } from "./composite-id.ts"
-import { discoverPGPPublicKeys } from "./pgp-discover.ts"
+import { discoverPGPPublicKeys, publishPGPPublicKey } from "./pgp-discover.ts"
 import {
   createEdgeSession,
   destroyEdgeSession,
@@ -945,6 +945,17 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       url.searchParams.get("q") || "",
       url.searchParams.get("sources")
     )
+    return jsonResponse(result.body, result.status)
+  }
+
+  if (pathname === "/api/me/pgp/publish" && method === "POST") {
+    let payload: Record<string, unknown>
+    try {
+      payload = (await request.json()) as Record<string, unknown>
+    } catch {
+      return jsonResponse({ error: "invalid JSON body" }, 400)
+    }
+    const result = await publishPGPPublicKey(payload || {})
     return jsonResponse(result.body, result.status)
   }
 

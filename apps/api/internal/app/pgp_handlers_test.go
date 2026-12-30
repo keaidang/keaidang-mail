@@ -439,3 +439,58 @@ func TestPGPDiscoverHelpersAndHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestPGPPublishHandler(t *testing.T) {
+	origClient := pgpDiscoverHTTPClient
+	t.Cleanup(func() { pgpDiscoverHTTPClient = origClient })
+
+	samplePub := buildTestArmor("PUBLIC KEY BLOCK", makeTestPacket(6, []byte{4, 0, 0, 0, 1, 22, 1, 2}))
+	samplePriv := buildTestArmor("PRIVATE KEY BLOCK", makeTestPacket(5, []byte{4, 0, 0, 0, 1, 22, 1, 2}))
+
+	verifyCalls := 0
+	pgpDiscoverHTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			switch r.URL.String() {
+			case "https://keys.openpgp.org/vks/v1/upload":
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString(`{"key_fpr":"0123456789abcdef0123456789abcdef01234567","token":"tok_1","status":{"alice@example.test":"unpublished"}}`)
+			case "https://keys.openpgp.org/vks/v1/request-verify":
+				verifyCalls++
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString(`{"key_fpr":"0123456789abcdef0123456789abcdef01234567","token":"tok_1","status":{"alice@example.test":"pending"}}`)
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	a := &App{}
+	callPublish := func(body map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/me/pgp/publish", bytes.NewReader(raw))
+		req = req.WithContext(context.WithValue(req.Context(), userContextKey, &User{ID: "u1", Email: "alice@alpha.test"}))
+		rec := httptest.NewRecorder()
+		a.handlePGPPublish(rec, req)
+		return rec
+	}
+
+	// Reject private key
+	if rec := callPublish(map[string]any{"publicKeyArmored": samplePriv}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for private key, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Upload + auto request-verify
+	rec := callPublish(map[string]any{"publicKeyArmored": samplePub, "requestVerify": true})
+	if rec.Code != http.StatusOK || verifyCalls != 1 || !strings.Contains(rec.Body.String(), `"pending"`) {
+		t.Fatalf("unexpected publish response: code=%d verifyCalls=%d body=%s", rec.Code, verifyCalls, rec.Body.String())
+	}
+
+	// Upload without request-verify
+	rec2 := callPublish(map[string]any{"publicKeyArmored": samplePub, "requestVerify": false})
+	if rec2.Code != http.StatusOK || verifyCalls != 1 || !strings.Contains(rec2.Body.String(), `"unpublished"`) {
+		t.Fatalf("unexpected publish no-verify response: code=%d verifyCalls=%d body=%s", rec2.Code, verifyCalls, rec2.Body.String())
+	}
+}

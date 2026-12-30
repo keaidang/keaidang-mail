@@ -1638,3 +1638,124 @@ test("GET /api/me/pgp/discover validates auth, SSRF, and queries enabled sources
     globalThis.fetch = origFetch
   }
 })
+
+test("POST /api/me/pgp/publish validates keys and calls VKS upload + request-verify", async () => {
+  resetGatewayCachesForTest()
+  const env = makeEnv(false)
+  const pubArmor = [
+    "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+    "mQENBFtest==",
+    "-----END PGP PUBLIC KEY BLOCK-----",
+  ].join("\n")
+  const privArmor = [
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    "lQOYBFtest==",
+    "-----END PGP PRIVATE KEY BLOCK-----",
+  ].join("\n")
+
+  // Unauthenticated -> 401
+  const unauth = await handleGatewayRequest({
+    request: new Request("https://work.alpha.test/api/me/pgp/publish", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ publicKeyArmored: pubArmor }),
+    }),
+    env,
+  })
+  assert.equal(unauth.status, 401)
+
+  const seenCalls: Array<{ url: string; body: string }> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const body = typeof init?.body === "string" ? init.body : ""
+    seenCalls.push({ url, body })
+    if (url === "https://sg.example.test/api/auth/login") {
+      return new Response(
+        JSON.stringify({ user: { id: "u1", email: "k@alpha.test", role: "user" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://keys.openpgp.org/vks/v1/upload") {
+      return new Response(
+        JSON.stringify({
+          key_fpr: "0123456789abcdef0123456789abcdef01234567",
+          token: "tok_abc",
+          status: { "alice@example.test": "unpublished" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://keys.openpgp.org/vks/v1/request-verify") {
+      return new Response(
+        JSON.stringify({
+          key_fpr: "0123456789abcdef0123456789abcdef01234567",
+          token: "tok_abc",
+          status: { "alice@example.test": "pending" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    return new Response("not found", { status: 404 })
+  }) as typeof fetch
+
+  try {
+    const loginRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
+      }),
+      env,
+    })
+    const cookie = (loginRes.headers.get("Set-Cookie") || "").split(";")[0]
+
+    // Private key MUST be rejected before any outbound request
+    seenCalls.length = 0
+    const privRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/pgp/publish", {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ publicKeyArmored: privArmor }),
+      }),
+      env,
+    })
+    assert.equal(privRes.status, 400)
+    assert.equal(seenCalls.length, 0)
+
+    // Public key with requestVerify: true triggers upload + request-verify
+    const pubRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/pgp/publish", {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ publicKeyArmored: pubArmor, requestVerify: true }),
+      }),
+      env,
+    })
+    assert.equal(pubRes.status, 200)
+    const pubBody = (await pubRes.json()) as {
+      keyFpr: string
+      verificationRequested: boolean
+      status: Record<string, string>
+    }
+    assert.equal(pubBody.verificationRequested, true)
+    assert.equal(pubBody.status["alice@example.test"], "pending")
+    assert.equal(pubBody.keyFpr, "0123456789ABCDEF0123456789ABCDEF01234567")
+
+    // requestVerify: false only calls upload
+    seenCalls.length = 0
+    const noVerifyRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/pgp/publish", {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ publicKeyArmored: pubArmor, requestVerify: false }),
+      }),
+      env,
+    })
+    assert.equal(noVerifyRes.status, 200)
+    assert.ok(seenCalls.some((c) => c.url === "https://keys.openpgp.org/vks/v1/upload"))
+    assert.ok(!seenCalls.some((c) => c.url === "https://keys.openpgp.org/vks/v1/request-verify"))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
