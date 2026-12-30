@@ -5638,7 +5638,9 @@ function MailboxSwitcher({
           {!collapsed && (
             <>
               <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                {isAllSelected ? uiText("全部邮箱") : selectedMailbox?.address || uiText("当前邮箱")}
+                {isAllSelected
+                  ? uiText("全部邮箱")
+                  : selectedMailbox?.address || uiText("当前邮箱")}
               </span>
               {!isAllSelected && selectedMailbox?.access === "read" && (
                 <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
