@@ -6459,6 +6459,10 @@
     "zh-TW": "搜公鑰",
     "en": "Find key"
   },
+  "搜索": {
+    "zh-TW": "搜尋",
+    "en": "Search"
+  },
   "搜索已导入联系人（邮箱、备注、指纹、Key ID）": {
     "zh-TW": "搜尋已匯入聯絡人（信箱、備註、指紋、Key ID）",
     "en": "Filter saved contacts (email, name, fingerprint, Key ID)"

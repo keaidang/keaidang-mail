@@ -20,11 +20,11 @@ import type { PGPDiscoveredRemoteKey, PGPDiscoverSource, PGPKeySource } from "@/
 import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { useToast } from "@/hooks/use-toast"
 
-const ALL_SOURCES: Array<{ id: PGPDiscoverSource; label: string; defaultOn: boolean }> = [
-  { id: "wkd", label: "WKD", defaultOn: true },
-  { id: "openpgp", label: "keys.openpgp.org", defaultOn: true },
-  { id: "hkp", label: "Ubuntu HKP", defaultOn: false },
-  { id: "dane", label: "DANE (DoH)", defaultOn: false },
+const ALL_SOURCES: Array<{ id: PGPDiscoverSource; defaultOn: boolean }> = [
+  { id: "wkd", defaultOn: true },
+  { id: "openpgp", defaultOn: true },
+  { id: "hkp", defaultOn: false },
+  { id: "dane", defaultOn: false },
 ]
 
 function algoLabel(algo: string) {
@@ -39,7 +39,7 @@ function sourceLabel(src: PGPDiscoverSource) {
   if (src === "wkd") return "WKD"
   if (src === "openpgp") return "keys.openpgp.org"
   if (src === "hkp") return "Ubuntu HKP"
-  return "DANE"
+  return "DANE (DoH)"
 }
 
 function pickImportSource(sources: PGPDiscoverSource[]): PGPKeySource {
@@ -284,7 +284,7 @@ export function PGPKeySearchDialog({
                     onCheckedChange={(v) => toggleSource(src.id, v === true)}
                   />
                   <Label htmlFor={boxId} className="cursor-pointer text-xs font-normal">
-                    {src.label}
+                    {sourceLabel(src.id)}
                   </Label>
                 </div>
               )
