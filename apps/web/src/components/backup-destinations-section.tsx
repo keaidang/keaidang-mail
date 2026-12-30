@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSearchParams } from "react-router-dom"
 import {
   ChevronRight,
@@ -11,10 +11,12 @@ import {
   HardDrive,
   Info,
   Link2,
+  Loader2,
   MapPin,
   MoreHorizontal,
   Network,
   Pencil,
+  Play,
   Plus,
   RefreshCcw,
   ShieldCheck,
@@ -23,6 +25,7 @@ import {
 } from "lucide-react"
 import {
   api,
+  setBackupTargetNode,
   type BackupDestination,
   type BackupDestinationPayload,
   type BackupUploadJob,
@@ -121,10 +124,218 @@ function DestinationField({
 export function BackupDestinationsSection() {
   useLanguage()
   const me = useMe()
+  const qc = useQueryClient()
+  const allowed = me.data?.user.role === "admin"
+  const [searchParams, setSearchParams] = useSearchParams()
+  const nodesQuery = useQuery({
+    queryKey: ["admin", "gateway-nodes"],
+    queryFn: api.gatewayNodes,
+    enabled: allowed,
+    retry: false,
+  })
+  const nodes = React.useMemo(() => nodesQuery.data?.items || [], [nodesQuery.data?.items])
+  const paramNode = searchParams.get("node") || ""
+  const activeNodeId = React.useMemo(() => {
+    if (paramNode && nodes.some((n) => n.id === paramNode)) return paramNode
+    const primary = nodes.find((n) => n.isPrimary)
+    return primary?.id || nodes[0]?.id || ""
+  }, [paramNode, nodes])
+  const activeNode = nodes.find((n) => n.id === activeNodeId)
+
+  // Synchronize node header immediately before child queries run.
+  if (allowed && activeNodeId) {
+    setBackupTargetNode(activeNodeId)
+  }
+  React.useEffect(() => {
+    if (!allowed) return
+    setBackupTargetNode(activeNodeId)
+    return () => {
+      setBackupTargetNode("")
+    }
+  }, [allowed, activeNodeId])
+
+  const [batchRunning, setBatchRunning] = React.useState(false)
+  const [batchResults, setBatchResults] = React.useState<
+    Array<{ nodeId: string; name: string; ok: boolean; message: string }>
+  >([])
+
+  const selectNode = (nextId: string) => {
+    setBackupTargetNode(nextId)
+    const next = new URLSearchParams(searchParams)
+    next.set("node", nextId)
+    setSearchParams(next, { replace: true })
+    void qc.invalidateQueries({
+      predicate: (query) =>
+        Array.isArray(query.queryKey) &&
+        query.queryKey[0] === "admin" &&
+        typeof query.queryKey[1] === "string" &&
+        query.queryKey[1].startsWith("backup"),
+    })
+  }
+
+  const runBatchSnapshot = async () => {
+    if (batchRunning || nodes.length === 0) return
+    setBatchRunning(true)
+    setBatchResults([])
+    const settled = await Promise.all(
+      nodes.map(async (node) => {
+        if (!node.healthy) {
+          return {
+            nodeId: node.id,
+            name: node.name,
+            ok: false,
+            message: uiText("节点离线，已跳过"),
+          }
+        }
+        try {
+          const [dests, caps] = await Promise.all([
+            api.backupDestinationsForNode(node.id),
+            api.backupCapabilitiesForNode(node.id),
+          ])
+          const enabledIds = dests.items.filter((d) => !d.disabled).map((d) => d.id)
+          if (enabledIds.length === 0) {
+            return {
+              nodeId: node.id,
+              name: node.name,
+              ok: false,
+              message: uiText("未配置启用的备份地点（请先添加 WebDAV / S3）"),
+            }
+          }
+          if (!caps.onlineBackupAvailable || !caps.recipient) {
+            return {
+              nodeId: node.id,
+              name: node.name,
+              ok: false,
+              message: uiText("请先在该节点完成备份加密配置"),
+            }
+          }
+          await api.createBackupSnapshotForNode(node.id, {
+            destinationIds: enabledIds,
+            requestId: crypto.randomUUID(),
+            destinationsRevision: dests.revision,
+            expectedRecipient: caps.recipient,
+          })
+          return {
+            nodeId: node.id,
+            name: node.name,
+            ok: true,
+            message: uiText("已启动快照任务（{0} 个目的地）", [String(enabledIds.length)]),
+          }
+        } catch (err) {
+          return {
+            nodeId: node.id,
+            name: node.name,
+            ok: false,
+            message: errorMessage(err),
+          }
+        }
+      })
+    )
+    setBatchResults(settled)
+    setBatchRunning(false)
+    void nodesQuery.refetch()
+    void qc.invalidateQueries({ queryKey: ["admin", "backup-jobs"] })
+  }
+
+  if (!allowed) return <div role="alert">{uiText("只有超级管理员可以管理备份地点")}</div>
+
+  return (
+    <div className="space-y-4">
+      {nodes.length > 1 && (
+        <div className="space-y-3 rounded-lg border bg-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <HardDrive className="h-4 w-4 text-muted-foreground" />
+              <span className="text-sm font-semibold">{uiText("多节点备份管理")}</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={batchRunning}
+              onClick={() => void runBatchSnapshot()}
+            >
+              {batchRunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              {batchRunning ? uiText("正在触发备份...") : uiText("一键备份全部节点")}
+            </Button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {nodes.map((node) => {
+              const selected = node.id === activeNodeId
+              const bkpCount = node.backupDestinationCount ?? 0
+              const bkpActive = node.activeBackupDestinationCount ?? 0
+              return (
+                <Button
+                  key={node.id}
+                  type="button"
+                  variant={selected ? "default" : "outline"}
+                  className="h-auto justify-between px-3 py-2.5 text-left"
+                  onClick={() => selectNode(node.id)}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={
+                        node.healthy
+                          ? "h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+                          : "h-2 w-2 shrink-0 rounded-full bg-destructive"
+                      }
+                    />
+                    <span className="truncate font-medium">{node.name}</span>
+                    <Badge variant={selected ? "secondary" : "outline"} className="text-[11px]">
+                      {node.isPrimary ? uiText("主节点") : uiText("独立节点")}
+                    </Badge>
+                  </div>
+                  <span className="shrink-0 text-xs opacity-85">
+                    {bkpCount > 0
+                      ? uiText("{0}/{1} 启用", [String(bkpActive), String(bkpCount)])
+                      : uiText("未配置")}
+                  </span>
+                </Button>
+              )
+            })}
+          </div>
+          <div className="text-xs text-muted-foreground">
+            {uiText(
+              "多节点共用同一个 WebDAV 时，建议为每个节点填写不同子目录路径（例如 /sgp 与 /buf），避免备份文件互相覆盖。"
+            )}
+          </div>
+          {batchResults.length > 0 && (
+            <div className="space-y-1.5 rounded-md border bg-muted/20 p-3 text-xs">
+              {batchResults.map((res) => (
+                <div key={res.nodeId} className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{res.name}</span>
+                  <span
+                    className={
+                      res.ok ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
+                    }
+                  >
+                    {res.message}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      <BackupNodeWorkspace
+        key={activeNodeId || "primary"}
+        nodeId={activeNodeId}
+        nodeName={activeNode?.name}
+      />
+    </div>
+  )
+}
+
+function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: string }) {
+  useLanguage()
+  const me = useMe()
   const allowed = me.data?.user.role === "admin"
   const destinations = useQuery({
-    queryKey: ["admin", "backup-destinations", me.data?.user.id],
-    queryFn: api.backupDestinations,
+    queryKey: ["admin", "backup-destinations", me.data?.user.id, nodeId || "primary"],
+    queryFn: () => api.backupDestinationsForNode(nodeId || undefined),
     enabled: allowed,
     retry: false,
   })
@@ -248,10 +459,15 @@ export function BackupDestinationsSection() {
   return (
     <div className="space-y-4" data-keaidang-i18n-ignore>
       <BackupEncryptionSettings
-        key={me.data?.user.id || ""}
+        key={`${me.data?.user.id || ""}-${nodeId || "primary"}`}
         userId={me.data?.user.id || ""}
         editable={editable}
       />
+      {nodeName && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span>{uiText("当前正在管理节点备份：{0}", [nodeName])}</span>
+        </div>
+      )}
       {driveOutcome && (
         <div
           role={driveOutcome === "success" ? "status" : "alert"}

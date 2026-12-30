@@ -780,6 +780,29 @@ async function passthroughNodeJson(
   }
 }
 
+function resolveRequestedAdminNode(
+  request: Request,
+  url: URL,
+  nodeById: Map<string, NodeConfig>,
+  primaryNode: NodeConfig
+): { node: NodeConfig; isExplicitSecondary: boolean } | null {
+  const rawId = (
+    request.headers.get("X-Keaidang-Target-Node") ||
+    url.searchParams.get("nodeId") ||
+    ""
+  ).trim()
+  if (!rawId) return { node: primaryNode, isExplicitSecondary: false }
+  const found = nodeById.get(rawId)
+  if (!found) return null
+  return { node: found, isExplicitSecondary: found.id !== primaryNode.id }
+}
+
+function stripNodeIdQuery(url: URL): string {
+  const q = new URLSearchParams(url.searchParams)
+  q.delete("nodeId")
+  return q.toString()
+}
+
 export async function handleGatewayRequest(context: EdgeContext): Promise<Response> {
   const { request, env } = context
   const url = new URL(request.url)
@@ -964,6 +987,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     if (denied) return denied
     const settled = await Promise.all(
       activeNodes.map(async (node) => {
+        const transportMode = sharesRootDomain(request.url, node.originUrl)
+          ? "direct"
+          : "stealth-stream"
+        const isPrimary = node.id === primaryNode.id
+        const startedAt = Date.now()
         try {
           const res = await fetchNode({
             node,
@@ -972,22 +1000,121 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             identityMap,
             timeoutMs: 4500,
           })
+          const latencyMs = Date.now() - startedAt
           if (!res.ok) throw new Error(`status ${res.status}`)
           const info = (await res.json()) as {
             domainCount?: number
             mailboxCount?: number
+            userCount?: number
+            hostname?: string
             backup?: { lastSnapshotAt: string | null; status: string }
           }
+          const [domainsRes, backupsRes, maildirRes] = await Promise.allSettled([
+            fetchNode({
+              node,
+              method: "GET",
+              path: "/api/admin/domains",
+              session,
+              identityMap,
+              clientIP,
+              timeoutMs: 3500,
+            }),
+            fetchNode({
+              node,
+              method: "GET",
+              path: "/api/admin/backups/destinations",
+              session,
+              identityMap,
+              clientIP,
+              timeoutMs: 3500,
+            }),
+            fetchNode({
+              node,
+              method: "GET",
+              path: "/api/admin/maildir-sync/health",
+              session,
+              identityMap,
+              clientIP,
+              timeoutMs: 3500,
+            }),
+          ])
+          let domains: string[] = []
+          if (domainsRes.status === "fulfilled" && domainsRes.value.ok) {
+            try {
+              const dJson = (await domainsRes.value.json()) as {
+                items?: Array<{ name?: string; status?: string }>
+              }
+              domains = (dJson.items || [])
+                .filter((d) => d?.name && d.status !== "disabled")
+                .map((d) => String(d.name))
+                .sort((a, b) => a.localeCompare(b))
+            } catch {
+              // Ignore optional telemetry parse errors.
+            }
+          }
+          let backupDestinationCount = 0
+          let activeBackupDestinationCount = 0
+          let backupDestinationTypes: string[] = []
+          if (backupsRes.status === "fulfilled" && backupsRes.value.ok) {
+            try {
+              const bJson = (await backupsRes.value.json()) as {
+                items?: Array<{ type?: string; disabled?: boolean }>
+              }
+              const items = bJson.items || []
+              backupDestinationCount = items.length
+              activeBackupDestinationCount = items.filter((it) => !it.disabled).length
+              backupDestinationTypes = Array.from(
+                new Set(items.map((it) => String(it.type || "")).filter(Boolean))
+              )
+            } catch {
+              // Ignore optional telemetry parse errors.
+            }
+          }
+          let maildirSyncHealthy: boolean | undefined
+          let maildirRunning: boolean | undefined
+          let maildirLastError = ""
+          if (maildirRes.status === "fulfilled" && maildirRes.value.ok) {
+            try {
+              const mJson = (await maildirRes.value.json()) as {
+                running?: boolean
+                lastError?: string
+              }
+              maildirRunning = Boolean(mJson.running)
+              maildirLastError = String(mJson.lastError || "")
+              maildirSyncHealthy = !maildirLastError
+            } catch {
+              // Ignore optional telemetry parse errors.
+            }
+          }
+          const backupStatus =
+            activeBackupDestinationCount > 0
+              ? "configured"
+              : info.backup?.status || "unconfigured"
           return {
             id: node.id,
             name: node.name,
             region: node.region,
             mxHost: node.mxHost,
+            hostname: info.hostname || node.mxHost,
+            isPrimary,
+            transportMode,
+            latencyMs,
             enabled: node.enabled,
             healthy: true,
             domainCount: info.domainCount ?? 0,
             mailboxCount: info.mailboxCount ?? 0,
-            backup: info.backup ?? { lastSnapshotAt: null, status: "unconfigured" },
+            userCount: info.userCount ?? 0,
+            domains,
+            backupDestinationCount,
+            activeBackupDestinationCount,
+            backupDestinationTypes,
+            maildirSyncHealthy,
+            maildirRunning,
+            maildirLastError,
+            backup: {
+              lastSnapshotAt: info.backup?.lastSnapshotAt ?? null,
+              status: backupStatus,
+            },
           }
         } catch {
           return {
@@ -995,6 +1122,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             name: node.name,
             region: node.region,
             mxHost: node.mxHost,
+            hostname: node.mxHost,
+            isPrimary,
+            transportMode,
             enabled: node.enabled,
             healthy: false,
             backup: { lastSnapshotAt: null, status: "unconfigured" },
@@ -1003,6 +1133,36 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       })
     )
     return jsonResponse({ items: settled })
+  }
+
+  // 4b. Multi-node admin backups & node-scoped settings/SMTP/Maildir-health routing
+  if (
+    pathname.startsWith("/api/admin/backups/") ||
+    pathname === "/api/admin/settings" ||
+    pathname === "/api/admin/settings/test-smtp" ||
+    pathname === "/api/admin/maildir-sync/health"
+  ) {
+    const resolved = resolveRequestedAdminNode(request, url, nodeById, primaryNode)
+    if (!resolved) {
+      return jsonResponse({ error: "unknown target node" }, 400)
+    }
+    if (resolved.isExplicitSecondary) {
+      const denied = await requireFreshAdminSession({ primaryNode, session, identityMap, clientIP })
+      if (denied) return denied
+    }
+    const bodyBytes = await readBodyBytes(request)
+    const res = await fetchNode({
+      node: resolved.node,
+      method,
+      path: pathname,
+      rawQuery: stripNodeIdQuery(url),
+      bodyBytes,
+      contentType: request.headers.get("Content-Type") || undefined,
+      session,
+      identityMap,
+      clientIP,
+    })
+    return passthroughNodeJson(res, resolved.node, false)
   }
 
   if (pathname === "/api/gateway/export-topology" && method === "GET") {

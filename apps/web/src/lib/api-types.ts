@@ -117,10 +117,22 @@ export type GatewayNode = {
   name: string
   region?: string
   mxHost?: string
+  hostname?: string
+  isPrimary?: boolean
+  transportMode?: "direct" | "stealth-stream"
+  latencyMs?: number
   enabled: boolean
   healthy: boolean
   domainCount?: number
   mailboxCount?: number
+  userCount?: number
+  domains?: string[]
+  backupDestinationCount?: number
+  activeBackupDestinationCount?: number
+  backupDestinationTypes?: Array<"s3" | "webdav" | "drive">
+  maildirSyncHealthy?: boolean
+  maildirRunning?: boolean
+  maildirLastError?: string
   backup?: {
     lastSnapshotAt: string | null
     status: string

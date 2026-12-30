@@ -1759,3 +1759,176 @@ test("POST /api/me/pgp/publish validates keys and calls VKS upload + request-ver
     globalThis.fetch = origFetch
   }
 })
+
+test("GET /api/gateway/nodes enriches telemetry and routes backups/settings per node", async () => {
+  resetGatewayCachesForTest()
+  const env = makeEnv(false)
+  const seenCalls: Array<{ url: string; method: string; body: string }> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const method = (init?.method || "GET").toUpperCase()
+    const body = typeof init?.body === "string" ? init.body : ""
+    seenCalls.push({ url, method, body })
+    if (url === "https://sg.example.test/api/auth/login") {
+      return new Response(
+        JSON.stringify({ user: { id: "u1", email: "k@alpha.test", role: "admin" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://sg.example.test/api/me") {
+      return new Response(
+        JSON.stringify({ user: { id: "u1", email: "k@alpha.test", role: "admin", disabled: false } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.endsWith("/api/internal/node-info")) {
+      const isSg = url.startsWith("https://sg.example.test")
+      return new Response(
+        JSON.stringify({
+          domainCount: isSg ? 3 : 2,
+          mailboxCount: isSg ? 10 : 4,
+          userCount: isSg ? 5 : 1,
+          hostname: isSg ? "mail-a.alpha.test" : "mail-b.beta.test",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.endsWith("/api/admin/domains")) {
+      const isSg = url.startsWith("https://sg.example.test")
+      return new Response(
+        JSON.stringify({
+          items: isSg
+            ? [{ id: "d1", name: "alpha.test", status: "active" }]
+            : [{ id: "d2", name: "beta.test", status: "active" }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.endsWith("/api/admin/backups/destinations")) {
+      const isSg = url.startsWith("https://sg.example.test")
+      return new Response(
+        JSON.stringify({
+          revision: isSg ? "rev_sg" : "rev_us",
+          items: isSg ? [{ id: "dest_1", type: "webdav", disabled: false }] : [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.endsWith("/api/admin/maildir-sync/health")) {
+      return new Response(JSON.stringify({ running: false, lastError: "" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.endsWith("/api/admin/settings")) {
+      return new Response(JSON.stringify({ publicHostname: "mail-b.beta.test" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.endsWith("/api/admin/settings/test-smtp")) {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  }) as typeof fetch
+
+  try {
+    const loginRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
+      }),
+      env,
+    })
+    const cookie = (loginRes.headers.get("Set-Cookie") || "").split(";")[0]
+
+    const nodesRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/gateway/nodes", {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    })
+    assert.equal(nodesRes.status, 200)
+    const nodesBody = (await nodesRes.json()) as {
+      items: Array<{
+        id: string
+        isPrimary: boolean
+        healthy: boolean
+        domains: string[]
+        backupDestinationCount: number
+        activeBackupDestinationCount: number
+        maildirSyncHealthy: boolean
+      }>
+    }
+    const sg = nodesBody.items.find((n) => n.id === "sg")!
+    const us = nodesBody.items.find((n) => n.id === "us")!
+    assert.equal(sg.isPrimary, true)
+    assert.equal(sg.backupDestinationCount, 1)
+    assert.equal(sg.activeBackupDestinationCount, 1)
+    assert.deepEqual(sg.domains, ["alpha.test"])
+    assert.equal(sg.maildirSyncHealthy, true)
+    assert.equal(us.isPrimary, false)
+    assert.equal(us.backupDestinationCount, 0)
+    assert.deepEqual(us.domains, ["beta.test"])
+
+    // Unknown node header rejected with 400
+    const badRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/backups/destinations", {
+        headers: { Cookie: cookie, "X-Keaidang-Target-Node": "nope" },
+      }),
+      env,
+    })
+    assert.equal(badRes.status, 400)
+
+    // Backups & settings with X-Keaidang-Target-Node: us route directly to us without ID prefix
+    seenCalls.length = 0
+    const usBkp = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/backups/destinations", {
+        headers: { Cookie: cookie, "X-Keaidang-Target-Node": "us" },
+      }),
+      env,
+    })
+    assert.equal(usBkp.status, 200)
+    assert.ok(
+      seenCalls.some((c) => c.url === "https://us.example.test/api/admin/backups/destinations")
+    )
+
+    seenCalls.length = 0
+    const usSet = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/settings", {
+        headers: { Cookie: cookie, "X-Keaidang-Target-Node": "us" },
+      }),
+      env,
+    })
+    assert.equal(usSet.status, 200)
+    assert.ok(seenCalls.some((c) => c.url === "https://us.example.test/api/admin/settings"))
+
+    seenCalls.length = 0
+    const usSmtp = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/settings/test-smtp", {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          "X-Keaidang-Target-Node": "us",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ to: "t@alpha.test" }),
+      }),
+      env,
+    })
+    assert.equal(usSmtp.status, 200)
+    assert.ok(
+      seenCalls.some((c) => c.url === "https://us.example.test/api/admin/settings/test-smtp")
+    )
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})

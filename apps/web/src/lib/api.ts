@@ -176,11 +176,22 @@ async function sendViaGatewayOrPresigned<T>(
   })
 }
 
+let backupTargetNodeId = ""
+let settingsTargetNodeId = ""
+
+export function setBackupTargetNode(nodeId: string) {
+  backupTargetNodeId = nodeId.trim()
+}
+
+export function setSettingsTargetNode(nodeId: string) {
+  settingsTargetNodeId = nodeId.trim()
+}
+
 async function request<T>(
   path: string,
-  init: RequestInit & { timeoutMs?: number } = {}
+  init: RequestInit & { timeoutMs?: number; targetNode?: string } = {}
 ): Promise<T> {
-  const { timeoutMs, headers: initHeaders, ...requestInit } = init
+  const { timeoutMs, headers: initHeaders, targetNode, ...requestInit } = init
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs || REQUEST_TIMEOUT_MS)
   const externalSignal = requestInit.signal
@@ -190,6 +201,18 @@ async function request<T>(
   }
   try {
     const headers = new Headers(initHeaders)
+    const effectiveNode =
+      targetNode?.trim() ||
+      (path.startsWith("/api/admin/backups/")
+        ? backupTargetNodeId
+        : path === "/api/admin/settings" ||
+            path === "/api/admin/settings/test-smtp" ||
+            path === "/api/admin/maildir-sync/health"
+          ? settingsTargetNodeId
+          : "")
+    if (effectiveNode && !headers.has("X-Keaidang-Target-Node")) {
+      headers.set("X-Keaidang-Target-Node", effectiveNode)
+    }
     if (!(requestInit.body instanceof FormData) && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json")
     }
@@ -629,6 +652,48 @@ export const api = {
     }),
   systemSettings: () => request<SystemSettings>("/api/admin/settings"),
   backupDestinations: () => request<BackupDestinationList>("/api/admin/backups/destinations"),
+  backupDestinationsForNode: (nodeId?: string) =>
+    request<BackupDestinationList>("/api/admin/backups/destinations", { targetNode: nodeId }),
+  backupCapabilitiesForNode: (nodeId?: string) =>
+    request<{
+      onlineBackupAvailable: boolean
+      restoreAvailable: boolean
+      restoreMaxBytes: number
+      discoveryAvailable: boolean
+      driveOAuthAvailable: boolean
+      recipient?: string
+      reason?: string
+    }>("/api/admin/backups/capabilities", { targetNode: nodeId }),
+  createBackupSnapshotForNode: (
+    nodeId: string | undefined,
+    payload: {
+      destinationIds: string[]
+      requestId: string
+      destinationsRevision: string
+      expectedRecipient: string
+    }
+  ) =>
+    request<BackupUploadJob>("/api/admin/backups/snapshots", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      targetNode: nodeId,
+    }),
+  systemSettingsForNode: (nodeId?: string) =>
+    request<SystemSettings>("/api/admin/settings", { targetNode: nodeId }),
+  updateSystemSettingsForNode: (nodeId: string | undefined, payload: SystemSettingsPayload) =>
+    request<SystemSettings>("/api/admin/settings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      targetNode: nodeId,
+    }),
+  testSMTPForNode: (nodeId: string | undefined, payload: { to: string }) =>
+    request<{ ok: boolean }>("/api/admin/settings/test-smtp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      targetNode: nodeId,
+    }),
+  maildirSyncHealthForNode: (nodeId?: string) =>
+    request<MaildirSyncHealth>("/api/admin/maildir-sync/health", { targetNode: nodeId }),
   updateBackupRetention: (
     id: string,
     payload: { revision: string; keepLast: number; confirm: boolean }
