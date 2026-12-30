@@ -337,7 +337,7 @@ function OverviewSection({
                 onClick={() => onSectionChange(item.section)}
               >
                 {item.done ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-green-600" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-green-600 dark:text-green-400" />
                 ) : (
                   <Circle className="h-4 w-4 shrink-0 text-muted-foreground" />
                 )}
@@ -5174,7 +5174,7 @@ function DNSPanel({ domain, embedded = false }: { domain?: Domain; embedded?: bo
             {Object.entries(check.data.checks).map(([k, v]) => (
               <div key={k} className="flex items-center gap-2 text-sm">
                 <CheckCircle2
-                  className={`h-4 w-4 shrink-0 ${v.ok ? "text-green-600" : "text-destructive"}`}
+                  className={`h-4 w-4 shrink-0 ${v.ok ? "text-green-600 dark:text-green-400" : "text-destructive"}`}
                 />
                 <span className="font-medium">{uiText(dnsCheckLabel(k))}:</span>{" "}
                 {dnsCheckMessage(v.message, v.ok)}

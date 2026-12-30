@@ -7,6 +7,7 @@ import { LanguageDomSync } from "@/lib/language"
 import { SiteTitleSync } from "@/components/site-title-sync"
 import { ProtectedLayout } from "@/components/protected-layout"
 import { AdminOnly } from "@/components/admin-only"
+import { initTheme } from "@/lib/theme"
 import "./index.css"
 
 const LoginPage = React.lazy(() =>
@@ -55,6 +56,8 @@ const router = createBrowserRouter([
   },
   { path: "*", element: lazyPage(<NotFoundPage />) },
 ])
+
+initTheme()
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

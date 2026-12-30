@@ -81,7 +81,7 @@ import {
   UserNotification,
 } from "@/lib/api"
 import { cn, formatBytes } from "@/lib/utils"
-import { applyTheme, getInitialTheme } from "@/lib/theme"
+import { useTheme } from "@/lib/theme"
 import { DisplayMode, useDisplayMode } from "@/lib/display-mode"
 import { useMe } from "@/hooks/use-me"
 import { useLogout } from "@/hooks/use-logout"
@@ -199,14 +199,13 @@ export function ProfilePage() {
   const [mailboxId, setMailboxId] = React.useState(
     () => localStorage.getItem("keaidang:selected-mailbox") || ""
   )
-  const [darkMode, setDarkMode] = React.useState(getInitialTheme)
+  const { darkMode, toggleTheme } = useTheme()
   const [displayMode, setDisplayMode] = useDisplayMode()
   const [blockedMailboxId, setBlockedMailboxId] = React.useState("all")
   const [ruleDialogOpen, setRuleDialogOpen] = React.useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false)
   const [externalRunAccountId, setExternalRunAccountId] = React.useState("")
   const isMobile = useIsMobile()
-  const themeMountedRef = React.useRef(false)
 
   const rawTab = params.get("tab") as Tab | null
   const user = me.data?.user
@@ -704,10 +703,6 @@ export function ProfilePage() {
     else localStorage.removeItem("keaidang:selected-mailbox")
   }, [mailboxId])
   React.useEffect(() => {
-    applyTheme(darkMode, themeMountedRef.current)
-    themeMountedRef.current = true
-  }, [darkMode])
-  React.useEffect(() => {
     const result = params.get("linuxdo")
     if (!result) return
     const messages: Record<string, { title: string; description?: string }> = {
@@ -772,7 +767,7 @@ export function ProfilePage() {
           name={user.displayName || selectedMailbox?.address || "Keaidang"}
           email={user.email || selectedMailbox?.address}
           darkMode={darkMode}
-          onToggleTheme={() => setDarkMode((v) => !v)}
+          onToggleTheme={toggleTheme}
           onBack={() => navigate("/")}
         />
       </SidebarHeader>

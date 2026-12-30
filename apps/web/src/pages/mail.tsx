@@ -122,7 +122,7 @@ import {
   formatDateTime,
   generateLabelColor,
 } from "@/lib/utils"
-import { applyTheme, getInitialTheme } from "@/lib/theme"
+import { useTheme } from "@/lib/theme"
 import { useDisplayMode } from "@/lib/display-mode"
 
 import { Button } from "@/components/ui/button"
@@ -366,7 +366,7 @@ export function MailPage() {
   const [selectedExternalAccountId, setSelectedExternalAccountId] = React.useState("")
   const [expandedExternalAccountIds, setExpandedExternalAccountIds] = React.useState<string[]>([])
   const [externalFolder, setExternalFolder] = React.useState("INBOX")
-  const [darkMode, setDarkMode] = React.useState(getInitialTheme)
+  const { darkMode, toggleTheme } = useTheme()
   const [language] = useLanguage()
   const [displayMode] = useDisplayMode()
   const isMobile = useIsMobile()
@@ -394,7 +394,6 @@ export function MailPage() {
   const [draggingFolderId, setDraggingFolderId] = React.useState("")
   const [folderDropTarget, setFolderDropTarget] = React.useState<FolderDropTarget | null>(null)
   const sidebarPanelRef = React.useRef<ImperativePanelHandle>(null)
-  const themeMountedRef = React.useRef(false)
   const mailNotifyStateRef = React.useRef<Record<string, MailNotificationState>>({})
   const mailAudioContextRef = React.useRef<AudioContext | null>(null)
   const user = me.data?.user
@@ -1107,11 +1106,6 @@ export function MailPage() {
   React.useEffect(() => {
     setCompactSelectedIds([])
   }, [selectedMailboxId, mailView, folder, selectedLabelId, query, displayMode])
-
-  React.useEffect(() => {
-    applyTheme(darkMode, themeMountedRef.current)
-    themeMountedRef.current = true
-  }, [darkMode])
 
   React.useEffect(() => {
     const unlock = () => {
@@ -1896,7 +1890,7 @@ export function MailPage() {
           name={me.data?.user.displayName || selectedMailbox?.address || "Keaidang"}
           email={me.data?.user.email || selectedMailbox?.address}
           darkMode={darkMode}
-          onToggleTheme={() => setDarkMode((value) => !value)}
+          onToggleTheme={toggleTheme}
 
           onSettings={openSettings}
         />
