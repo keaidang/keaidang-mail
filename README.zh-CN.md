@@ -14,8 +14,6 @@
 
 Keaidang Mail 是一个自建邮箱 Webmail 全栈方案：前端使用 React + TypeScript + shadcn/ui，后端使用 Go + SQLite，部署时可用单容器集成 API、Web、Nginx、Postfix、Dovecot、Rspamd。
 
-交流群组：[Telegram 群组](https://t.me/+EhII7MSyi3QwNDQ5)
-
 ## 功能特性
 
 - **Webmail 客户端**：多邮箱切换、文件夹、邮件读写、草稿、定时发送、附件、搜索、标签、星标、移动/删除、已读/未读。

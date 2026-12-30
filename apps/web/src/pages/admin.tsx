@@ -111,7 +111,6 @@ type PendingConfirm = {
   onConfirm: () => void
 }
 const projectRepositoryUrl = "https://github.com/keaidang/keaidang-mail"
-const projectTelegramUrl = "https://t.me/+EhII7MSyi3QwNDQ5"
 const projectTag = import.meta.env.VITE_APP_VERSION || ""
 const projectReleaseUrl =
   import.meta.env.VITE_RELEASE_URL ||
@@ -3661,17 +3660,6 @@ function AboutProjectCard() {
               <a href={`${projectRepositoryUrl}/issues`} target="_blank" rel="noreferrer">
                 <Circle className="h-5 w-5 text-muted-foreground" />
                 {uiText("问题反馈")}
-              </a>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 justify-start px-4 text-base font-normal"
-              asChild
-            >
-              <a href={projectTelegramUrl} target="_blank" rel="noreferrer">
-                <ExternalLink className="h-5 w-5 text-sky-500" />
-                {uiText("Telegram 群组")}
               </a>
             </Button>
           </div>

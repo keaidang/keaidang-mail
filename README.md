@@ -14,8 +14,6 @@
 
 Keaidang Mail is a self-hosted full-stack webmail solution. The frontend is built with React + TypeScript + shadcn/ui, the backend uses Go + SQLite, and deployment can run as a single all-in-one container with API, Web, Nginx, Postfix, Dovecot, and Rspamd integrated.
 
-Community: [Telegram group](https://t.me/+EhII7MSyi3QwNDQ5)
-
 ## Features
 
 - **Webmail client**: multiple mailbox switching, folders, reading and composing messages, drafts, scheduled sending, attachments, search, labels, stars, move/delete, read/unread status.
