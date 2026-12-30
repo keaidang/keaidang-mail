@@ -6658,5 +6658,9 @@
   "修改私钥口令失败": {
     "zh-TW": "修改私鑰口令失敗",
     "en": "Failed to update private key passphrase"
+  },
+  "当前口令错误": {
+    "zh-TW": "目前口令錯誤",
+    "en": "Incorrect current passphrase"
   }
 }

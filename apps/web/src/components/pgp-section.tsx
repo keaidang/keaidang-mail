@@ -1431,7 +1431,11 @@ function ReencryptKeyDialog({
       toast({ title: uiText("私钥口令已修改（公钥与指纹不变）") })
       onUpdated()
     } catch (err) {
-      toast({ title: uiText("修改私钥口令失败"), description: errorMessage(err) })
+      const desc =
+        err instanceof Error && /passphrase/i.test(err.message)
+          ? uiText("当前口令错误")
+          : errorMessage(err)
+      toast({ title: uiText("修改私钥口令失败"), description: desc })
     } finally {
       setPending(false)
     }

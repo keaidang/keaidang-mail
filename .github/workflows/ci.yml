@@ -71,6 +71,9 @@ jobs:
           VITE_GATEWAY_MODE: edge
         run: pnpm --dir apps/web run build
 
+      - name: Test PGP Argon2id KDF roundtrip
+        run: node --test apps/web/scripts/pgp-kdf.test.mjs
+
       - name: Setup Node.js 24 for edge-gateway tests
         uses: actions/setup-node@v4
         with:

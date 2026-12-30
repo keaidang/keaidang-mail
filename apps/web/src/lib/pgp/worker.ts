@@ -8,11 +8,13 @@ const MAX_DECRYPT_BYTES = 25 * 1024 * 1024
 function buildS2KConfig(kdf: PGPKeyKDF = "argon2"): openpgp.PartialConfig {
   if (kdf === "iterated_compat") {
     return {
+      aeadProtect: false,
       s2kType: openpgp.enums.s2k.iterated,
       s2kIterationCountByte: 255,
     }
   }
   return {
+    aeadProtect: true,
     s2kType: openpgp.enums.s2k.argon2,
     s2kArgon2Params: {
       passes: 3,
