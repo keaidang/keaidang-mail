@@ -501,7 +501,9 @@ export function PGPKeySearchDialog({
                           <span className="font-mono text-xs text-muted-foreground">
                             {item.keyId}
                           </span>
-                          {item.isRevoked && <Badge variant="destructive">{uiText("已吊销")}</Badge>}
+                          {item.isRevoked && (
+                            <Badge variant="destructive">{uiText("已吊销")}</Badge>
+                          )}
                           {isExpired && !item.isRevoked && (
                             <Badge variant="destructive">{uiText("已过期")}</Badge>
                           )}
