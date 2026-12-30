@@ -80,11 +80,12 @@ import type {
   PGPDiscoverSource,
   PGPKeySource,
   PGPLookupEntry,
+  PGPPublishApiResponse,
   PGPUserKey,
 } from "./pgp/types"
 import { lockAllPGPKeys } from "./pgp/client"
 export * from "./api-types"
-export type { PGPContactKey, PGPLookupEntry, PGPUserKey }
+export type { PGPContactKey, PGPLookupEntry, PGPPublishApiResponse, PGPUserKey }
 
 const REQUEST_TIMEOUT_MS = 15_000
 const MAIL_DELIVERY_TIMEOUT_MS = 60_000
@@ -1118,4 +1119,14 @@ export const api = {
     if (sources && sources.length > 0) params.set("sources", sources.join(","))
     return request<PGPDiscoverApiResponse>(`/api/me/pgp/discover?${params.toString()}`)
   },
+  pgpPublish: (payload: {
+    publicKeyArmored: string
+    requestVerify?: boolean
+    addresses?: string[]
+    locale?: string[]
+  }) =>
+    request<PGPPublishApiResponse>("/api/me/pgp/publish", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 }

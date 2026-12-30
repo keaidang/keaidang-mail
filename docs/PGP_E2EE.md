@@ -42,6 +42,7 @@ Keaidang Mail supports browser-side, zero-knowledge **OpenPGP end-to-end encrypt
 - Import recipients' public keys by pasting ASCII armor or uploading `.asc` files.
 - Track trust status (`unverified`, `verified`, `revoked`).
 - **Discover Public Keys Online**: Search by email, 40-char fingerprint, or 16-char Key ID across **WKD** and **`keys.openpgp.org`** (enabled by default), plus optional **Ubuntu HKP** and **DANE `OPENPGPKEY` (DoH)**. External keys are always parsed and verified locally in the Web Worker (private keys rejected, UID mismatch warned) and imported as `unverified` with anti-substitution confirmation if a different fingerprint already exists.
+- **Publish Own Public Key**: Upload any mailbox public key (including revoked keys to propagate revocation) directly to **`keys.openpgp.org`** via `POST /api/me/pgp/publish` with optional automatic verification email dispatch (`/vks/v1/request-verify`). Private keys are rejected outright.
 - **Contact Keybook Filter**: Filter saved contacts locally by email, display name, fingerprint, Key ID, or source.
 - **Compose One-Click Lookup**: Missing recipient badges (`缺公钥`) include a **搜公钥** button to search and import directly from the compose dialog.
 - **Discover automatically** from inbound `Autocrypt` headers and `.asc` message attachments.
@@ -69,6 +70,7 @@ All endpoints require an authenticated user session (with `mail.access`; message
 | `DELETE /api/me/pgp/contacts/{id}` | Delete a contact public key. |
 | `GET /api/me/pgp/lookup?emails=a@example.com,b@example.com` | Lookup matching public keys across own keys and contact keybook. |
 | `GET /api/me/pgp/discover?q=<email\|fpr\|keyid>&sources=wkd,openpgp,hkp,dane` | Proxy public key discovery (EdgeOne edge node in distributed mode, Go API with SSRF IP guard in standalone mode; 128 KiB / 3.5s limit per source). |
+| `POST /api/me/pgp/publish` | Upload a user's armored **public** key to `https://keys.openpgp.org` (`/vks/v1/upload`) and optionally trigger `/vks/v1/request-verify` (rejects private keys with `400`). |
 | `GET /api/mail/messages/{id}/raw` | Fetch raw RFC 822 message bytes (`message/rfc822`, `Content-Disposition` preserved, up to 30 MB). |
 
 ### `POST /api/mail/send` PGP Fields

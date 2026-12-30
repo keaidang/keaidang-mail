@@ -92,6 +92,15 @@ export type PGPDiscoverApiResponse = {
   errors: Array<{ source: PGPDiscoverSource; reason: string }>
 }
 
+export type PGPPublishApiResponse = {
+  keyFpr: string
+  status: Record<string, string>
+  verificationRequested: boolean
+  requestedAddresses: string[]
+  verifyError?: string
+  manageUrl: string
+}
+
 export type PGPReencryptKeyResult = {
   encryptedPrivateKeyArmored: string
   s2kType: "argon2" | "iterated"

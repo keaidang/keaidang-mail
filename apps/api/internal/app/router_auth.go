@@ -108,6 +108,7 @@ func (a *App) Router() http.Handler {
 		r.With(a.requireAuth, a.requirePermission(PermissionMailAccess)).Delete("/me/pgp/contacts/{id}", a.handleDeletePGPContactKey)
 		r.With(a.requireAuth, a.requirePermission(PermissionMailAccess)).Get("/me/pgp/lookup", a.handlePGPLookup)
 		r.With(a.requireAuth, a.requirePermission(PermissionMailAccess)).Get("/me/pgp/discover", a.handlePGPDiscover)
+		r.With(a.requireAuth, a.requirePermission(PermissionMailAccess)).Post("/me/pgp/publish", a.handlePGPPublish)
 		r.With(a.requireAuth, a.requirePermission(PermissionMailAccess), a.requireExternalIMAPEnabled).Get("/me/external-imap-accounts", a.handleListExternalIMAPAccounts)
 		r.With(a.requireAuth, a.requirePermission(PermissionMailAccess), a.requireExternalIMAPEnabled).Post("/me/external-imap-accounts", a.handleCreateExternalIMAPAccount)
 		r.With(a.requireAuth, a.requirePermission(PermissionMailAccess), a.requireExternalIMAPEnabled).Post("/me/external-imap-accounts/{id}", a.handleUpdateExternalIMAPAccount)

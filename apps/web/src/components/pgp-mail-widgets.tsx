@@ -7,7 +7,7 @@ import {
   Lock,
   LockOpen,
   Paperclip,
-  Search,
+  Plus,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react"
@@ -274,8 +274,8 @@ export function PGPComposeControls({
                       className="h-6 px-2 text-xs"
                       onClick={() => setSearchEmail(email)}
                     >
-                      <Search className="h-3 w-3" />
-                      {uiText("搜公钥")}
+                      <Plus className="h-3 w-3" />
+                      {uiText("添加公钥")}
                     </Button>
                   </div>
                 )

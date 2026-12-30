@@ -29,6 +29,11 @@ const RESERVED_DOMAIN_SUFFIXES = [".local", ".internal", ".lan", ".localhost", "
 const FQDN_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
 const ARMOR_PUB_BEGIN = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
+const ARMOR_PUB_END = "-----END PGP PUBLIC KEY BLOCK-----"
+const ARMOR_PRIV_BEGIN = "-----BEGIN PGP PRIVATE KEY BLOCK-----"
+const PUBLISH_TIMEOUT_MS = 8000
+const PUBLISH_MAX_RESP_BYTES = 64 * 1024
+const OPENPGP_MANAGE_URL = "https://keys.openpgp.org/manage"
 
 function isPublicFQDN(domain: string): boolean {
   const lower = domain.trim().toLowerCase()
@@ -458,6 +463,179 @@ export async function discoverPGPPublicKeys(
       queryType: parsed.queryType,
       items,
       errors,
+    },
+  }
+}
+
+async function postJSONWithLimit(
+  url: string,
+  payload: Record<string, unknown>,
+  timeoutMs = PUBLISH_TIMEOUT_MS,
+  maxBytes = PUBLISH_MAX_RESP_BYTES
+): Promise<{ status: number; json: Record<string, unknown> | null }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+      redirect: "error",
+      signal: controller.signal,
+    })
+    const buf = new Uint8Array(await res.arrayBuffer())
+    if (buf.byteLength > maxBytes) {
+      throw new Error("response_too_large")
+    }
+    if (buf.byteLength === 0) return { status: res.status, json: null }
+    try {
+      const parsed = JSON.parse(decodeUTF8(buf)) as Record<string, unknown>
+      return { status: res.status, json: parsed && typeof parsed === "object" ? parsed : null }
+    } catch {
+      return { status: res.status, json: null }
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function normalizeStringList(raw: unknown, maxLen: number, lower: boolean): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue
+    const val = lower ? entry.trim().toLowerCase() : entry.trim()
+    if (!val || val.length > 254 || seen.has(val)) continue
+    seen.add(val)
+    out.push(val)
+    if (out.length >= maxLen) break
+  }
+  return out
+}
+
+export async function publishPGPPublicKey(payload: {
+  publicKeyArmored?: unknown
+  requestVerify?: unknown
+  addresses?: unknown
+  locale?: unknown
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const armored = typeof payload.publicKeyArmored === "string" ? payload.publicKeyArmored.trim() : ""
+  const armoredBytes = new TextEncoder().encode(armored).byteLength
+  if (
+    !armored ||
+    armoredBytes > MAX_KEY_BYTES ||
+    armored.includes(ARMOR_PRIV_BEGIN) ||
+    !armored.includes(ARMOR_PUB_BEGIN) ||
+    !armored.includes(ARMOR_PUB_END)
+  ) {
+    return {
+      status: 400,
+      body: { error: "valid armored pgp public key required (private keys are rejected)" },
+    }
+  }
+
+  const requestVerify = payload.requestVerify !== false
+  const requestedFilter = normalizeStringList(payload.addresses, 20, true)
+  const locale = normalizeStringList(payload.locale, 5, false)
+
+  let uploadRes: { status: number; json: Record<string, unknown> | null }
+  try {
+    uploadRes = await postJSONWithLimit("https://keys.openpgp.org/vks/v1/upload", {
+      keytext: armored,
+    })
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === "AbortError"
+    return {
+      status: isTimeout ? 504 : 502,
+      body: { error: isTimeout ? "keyserver upload timed out" : "keyserver upload failed" },
+    }
+  }
+
+  if (uploadRes.status < 200 || uploadRes.status >= 300) {
+    const upstreamErr =
+      typeof uploadRes.json?.error === "string" ? uploadRes.json.error.trim() : ""
+    const mappedStatus =
+      uploadRes.status === 429
+        ? 429
+        : uploadRes.status === 503
+          ? 503
+          : uploadRes.status === 400 || uploadRes.status === 422
+            ? 400
+            : 502
+    return {
+      status: mappedStatus,
+      body: { error: upstreamErr || `keyserver upload failed (http ${uploadRes.status})` },
+    }
+  }
+
+  const rawStatus = uploadRes.json?.status
+  const statusMap: Record<string, string> = {}
+  if (rawStatus && typeof rawStatus === "object" && !Array.isArray(rawStatus)) {
+    for (const [k, v] of Object.entries(rawStatus)) {
+      if (typeof v === "string") statusMap[k] = v
+    }
+  }
+  const token = typeof uploadRes.json?.token === "string" ? uploadRes.json.token.trim() : ""
+  const keyFpr =
+    typeof uploadRes.json?.key_fpr === "string" ? uploadRes.json.key_fpr.toUpperCase() : ""
+
+  let verificationRequested = false
+  let requestedAddresses: string[] = []
+  let verifyError = ""
+
+  if (requestVerify && token) {
+    const toVerify: string[] = []
+    for (const [addr, state] of Object.entries(statusMap)) {
+      const normalized = addr.toLowerCase()
+      const matchesFilter = requestedFilter.length === 0 || requestedFilter.includes(normalized)
+      if (matchesFilter && (state === "unpublished" || state === "none")) {
+        toVerify.push(addr)
+      }
+    }
+    if (toVerify.length > 0) {
+      try {
+        const verifyBody: Record<string, unknown> = { token, addresses: toVerify }
+        if (locale.length > 0) verifyBody.locale = locale
+        const verifyRes = await postJSONWithLimit(
+          "https://keys.openpgp.org/vks/v1/request-verify",
+          verifyBody
+        )
+        if (verifyRes.status >= 200 && verifyRes.status < 300) {
+          const nextStatus = verifyRes.json?.status
+          if (nextStatus && typeof nextStatus === "object" && !Array.isArray(nextStatus)) {
+            for (const [k, v] of Object.entries(nextStatus)) {
+              if (typeof v === "string") statusMap[k] = v
+            }
+          }
+          verificationRequested = true
+          requestedAddresses = toVerify
+        } else {
+          const errMsg =
+            typeof verifyRes.json?.error === "string" ? verifyRes.json.error.trim() : ""
+          verifyError = errMsg || `verification request failed (http ${verifyRes.status})`
+        }
+      } catch (err) {
+        verifyError =
+          err instanceof Error && err.name === "AbortError"
+            ? "verification request timed out"
+            : "verification request failed"
+      }
+    }
+  }
+
+  return {
+    status: 200,
+    body: {
+      keyFpr,
+      status: statusMap,
+      verificationRequested,
+      requestedAddresses,
+      ...(verifyError ? { verifyError } : {}),
+      manageUrl: OPENPGP_MANAGE_URL,
     },
   }
 }
