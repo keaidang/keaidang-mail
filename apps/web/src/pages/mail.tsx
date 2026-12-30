@@ -1455,7 +1455,7 @@ export function MailPage() {
           .includes(scheduledQuery)
       )
     : scheduledItems
-  const sendQueueItems = sendQueue.data?.items || []
+  const sendQueueItems = React.useMemo(() => sendQueue.data?.items || [], [sendQueue.data?.items])
   const sendQueueSenderOptions = React.useMemo(() => {
     const set = new Set<string>()
     for (const mbx of ownedRealMailboxes) {
