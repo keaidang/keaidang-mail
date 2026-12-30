@@ -11,14 +11,17 @@ import {
   LogOut,
   Mail,
   Mailbox,
+  Moon,
   Settings,
   ShieldCheck,
+  Sun,
   Users,
 } from "lucide-react"
 import { useMe } from "@/hooks/use-me"
 import { api } from "@/lib/api"
 import { useQuery } from "@tanstack/react-query"
 import { useLogout } from "@/hooks/use-logout"
+import { useTheme } from "@/lib/theme"
 import { AuthGuard } from "@/components/auth-guard"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -98,6 +101,7 @@ function ProtectedContent() {
   const publicSettings = useQuery({ queryKey: ["public-settings"], queryFn: api.publicSettings })
   const location = useLocation()
   const logout = useLogout()
+  const { darkMode, toggleTheme } = useTheme()
 
   const user = me.data!.user
   const pathname = location.pathname.toLowerCase()
@@ -148,6 +152,24 @@ function ProtectedContent() {
         <SidebarFooter>
           <SidebarMenu>
             <SidebarMenuItem>
+              <SidebarMenuButton
+                type="button"
+                aria-label={uiText(darkMode ? "切换浅色模式" : "切换深色模式")}
+                tooltip={uiText(darkMode ? "切换浅色模式" : "切换深色模式")}
+                className="h-10"
+                onClick={toggleTheme}
+              >
+                {darkMode ? (
+                  <Sun className="size-4 text-muted-foreground" aria-hidden />
+                ) : (
+                  <Moon className="size-4 text-muted-foreground" aria-hidden />
+                )}
+                <span className="flex-1 truncate">
+                  {uiText(darkMode ? "切换浅色模式" : "切换深色模式")}
+                </span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
               <LanguageSelector variant="sidebar" />
             </SidebarMenuItem>
             <SidebarMenuItem>
@@ -193,6 +215,16 @@ function ProtectedContent() {
                   )
                 : publicSettings.data?.siteTitle || "Keaidang Mail"}
             </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8 shrink-0 text-muted-foreground"
+              aria-label={uiText(darkMode ? "切换浅色模式" : "切换深色模式")}
+              onClick={toggleTheme}
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </Button>
           </div>
           <Outlet />
         </div>
