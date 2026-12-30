@@ -64,11 +64,7 @@ jobs:
         run: pnpm --dir apps/web run lint
 
       - name: Check formatting
-        run: |
-          pnpm --dir apps/web run format:check || {
-            diff -u apps/web/src/components/cluster-admin-panels.tsx <(pnpm --dir apps/web exec prettier src/components/cluster-admin-panels.tsx) || true
-            exit 1
-          }
+        run: pnpm --dir apps/web run format:check
 
       - name: Build web (edge gateway mode)
         env:

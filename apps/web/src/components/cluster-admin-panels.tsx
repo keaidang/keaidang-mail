@@ -173,7 +173,9 @@ export function ClusterNodesPanel({
                         : uiText("跨根域隐匿流式 · 零 CORS")}
                     </Badge>
                     {bkpTypes.map((t) => (
-                      <Badge key={t} variant="outline">{backupTypeLabel(t)}</Badge>
+                      <Badge key={t} variant="outline">
+                        {backupTypeLabel(t)}
+                      </Badge>
                     ))}
                   </div>
                 </CardHeader>
