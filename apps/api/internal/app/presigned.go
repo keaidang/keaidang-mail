@@ -125,7 +125,11 @@ func (a *App) handlePresignedSend(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "user unavailable")
 		return
 	}
-	if (mbx != "" || draftID != "") && r.Body != nil {
+	if mbx != "" || draftID != "" {
+		if r.Body == nil {
+			respondError(w, http.StatusForbidden, "presigned mailbox mismatch")
+			return
+		}
 		rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, gatewayMaxSignedBodyBytes+1))
 		if readErr != nil {
 			respondError(w, http.StatusBadRequest, "failed to read request body")
@@ -140,15 +144,17 @@ func (a *App) handlePresignedSend(w http.ResponseWriter, r *http.Request) {
 			MailboxID string `json:"mailboxId"`
 			DraftID   string `json:"draftId"`
 		}
-		if json.Unmarshal(rawBody, &meta) == nil {
-			if mbx != "" && strings.TrimSpace(meta.MailboxID) != "" && strings.TrimSpace(meta.MailboxID) != mbx {
-				respondError(w, http.StatusForbidden, "presigned mailbox mismatch")
-				return
-			}
-			if kind == "schedule_send" && draftID != "" && strings.TrimSpace(meta.DraftID) != "" && strings.TrimSpace(meta.DraftID) != draftID {
-				respondError(w, http.StatusForbidden, "presigned draft mismatch")
-				return
-			}
+		if err := json.Unmarshal(rawBody, &meta); err != nil {
+			respondError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if mbx != "" && strings.TrimSpace(meta.MailboxID) != mbx {
+			respondError(w, http.StatusForbidden, "presigned mailbox mismatch")
+			return
+		}
+		if kind == "schedule_send" && draftID != "" && strings.TrimSpace(meta.DraftID) != draftID {
+			respondError(w, http.StatusForbidden, "presigned draft mismatch")
+			return
 		}
 	}
 	ctx := context.WithValue(r.Context(), userContextKey, user)

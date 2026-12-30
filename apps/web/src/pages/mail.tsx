@@ -8075,6 +8075,9 @@ async function attachmentFilesFromMessage(message: MailMessage) {
       const response = await fetch(`/api/mail/attachments/${attachment.id}?inline=1`, {
         credentials: "include",
       })
+      if (!response.ok) {
+        throw new Error(`failed to load attachment (${response.status})`)
+      }
       const blob = await response.blob()
       return new File([blob], attachment.filename, {
         type: attachment.contentType || blob.type || "application/octet-stream",

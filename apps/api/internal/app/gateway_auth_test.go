@@ -34,6 +34,7 @@ func signGatewayTestReq(t *testing.T, req *http.Request, secret, actAs, actAsRol
 
 func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	const secret = "test-gateway-secret-32bytes-minimum!"
+	const relaySecret = "test-relay-sync-secret-32bytes-min!!"
 	dir := newTestDir(t)
 	a := newTestAppWithConfig(t, Config{
 		Addr:              ":0",
@@ -47,9 +48,10 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 		PublicBaseURL:     "http://localhost:5173",
 		AllowInsecureHTTP: true,
 		NodeID:            "us",
-		NodeName:          "US Buffalo",
+		NodeName:          "Node B",
 		NodeRegion:        "us-east",
 		GatewaySecret:     secret,
+		RelaySyncSecret:   relaySecret,
 		GatewayOnlyMode:   true,
 	})
 	router := a.Router()
@@ -238,5 +240,95 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 		if recAll.Code != http.StatusOK {
 			t.Fatalf("expected 200 for native %s, got %d: %s", ep, recAll.Code, recAll.Body.String())
 		}
+	}
+
+	// 15. RelaySyncSecret is strictly restricted to machine-only GET /api/internal/relay-map
+	reqRelayOK := httptest.NewRequest(http.MethodGet, "/api/internal/relay-map", nil)
+	signGatewayTestReq(t, reqRelayOK, relaySecret, "", "", nil)
+	recRelayOK := httptest.NewRecorder()
+	router.ServeHTTP(recRelayOK, reqRelayOK)
+	if recRelayOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 for relay secret on GET /api/internal/relay-map, got %d: %s", recRelayOK.Code, recRelayOK.Body.String())
+	}
+	reqRelayActAs := httptest.NewRequest(http.MethodGet, "/api/internal/relay-map", nil)
+	signGatewayTestReq(t, reqRelayActAs, relaySecret, "admin@keaidang.local", "admin", nil)
+	recRelayActAs := httptest.NewRecorder()
+	router.ServeHTTP(recRelayActAs, reqRelayActAs)
+	if recRelayActAs.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for relay secret with Act-As, got %d", recRelayActAs.Code)
+	}
+	reqRelayNode := httptest.NewRequest(http.MethodGet, "/api/internal/node-info", nil)
+	signGatewayTestReq(t, reqRelayNode, relaySecret, "", "", nil)
+	recRelayNode := httptest.NewRecorder()
+	router.ServeHTTP(recRelayNode, reqRelayNode)
+	if recRelayNode.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for relay secret on /api/internal/node-info, got %d", recRelayNode.Code)
+	}
+	reqRelayMe := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReq(t, reqRelayMe, relaySecret, "admin@keaidang.local", "admin", nil)
+	recRelayMe := httptest.NewRecorder()
+	router.ServeHTTP(recRelayMe, reqRelayMe)
+	if recRelayMe.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for relay secret on /api/me, got %d", recRelayMe.Code)
+	}
+
+	// 16. GatewayOnlyMode rejects loopback requests carrying proxy forwarding headers when TrustedProxyCount==0
+	reqSpoofLoopback := httptest.NewRequest(http.MethodGet, "/api/public/settings", nil)
+	reqSpoofLoopback.RemoteAddr = "127.0.0.1:43210"
+	reqSpoofLoopback.Header.Set("X-Forwarded-For", "203.0.113.99")
+	recSpoofLoopback := httptest.NewRecorder()
+	router.ServeHTTP(recSpoofLoopback, reqSpoofLoopback)
+	if recSpoofLoopback.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for proxied loopback with TrustedProxyCount=0, got %d", recSpoofLoopback.Code)
+	}
+	reqBareLoopback := httptest.NewRequest(http.MethodGet, "/api/public/settings", nil)
+	reqBareLoopback.RemoteAddr = "127.0.0.1:43210"
+	recBareLoopback := httptest.NewRecorder()
+	router.ServeHTTP(recBareLoopback, reqBareLoopback)
+	if recBareLoopback.Code != http.StatusOK {
+		t.Fatalf("expected 200 for bare loopback SSH tunnel access, got %d", recBareLoopback.Code)
+	}
+
+	// 17. Presigned send rejects omitted mailboxId when signed query binds mbx
+	reqOmittedMbx := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/send?exp=%s&uid=admin@keaidang.local&mbx=mbx_allowed&kind=send&draftId=&sig=%s", goodExp, boundSig), bytes.NewBufferString(`{}`))
+	recOmittedMbx := httptest.NewRecorder()
+	router.ServeHTTP(recOmittedMbx, reqOmittedMbx)
+	if recOmittedMbx.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for omitted mailboxId on presigned send, got %d: %s", recOmittedMbx.Code, recOmittedMbx.Body.String())
+	}
+
+	// 18. Zero-KV gateway session revocation rejects stale/missing X-Keaidang-Session-Iat
+	revokedMs := time.Now().UTC().UnixMilli()
+	revokeBody := []byte(fmt.Sprintf(`{"email":"alice@example.com","revokedAfterMs":%d}`, revokedMs))
+	reqRevoke := httptest.NewRequest(http.MethodPost, "/api/internal/users/revoke-sessions", bytes.NewReader(revokeBody))
+	reqRevoke.Header.Set("Content-Type", "application/json")
+	signGatewayTestReq(t, reqRevoke, secret, "", "", revokeBody)
+	recRevoke := httptest.NewRecorder()
+	router.ServeHTTP(recRevoke, reqRevoke)
+	if recRevoke.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/internal/users/revoke-sessions, got %d: %s", recRevoke.Code, recRevoke.Body.String())
+	}
+	reqStale := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	reqStale.Header.Set("X-Keaidang-Session-Iat", strconv.FormatInt(revokedMs-1000, 10))
+	signGatewayTestReq(t, reqStale, secret, "alice@example.com", "user", nil)
+	recStale := httptest.NewRecorder()
+	router.ServeHTTP(recStale, reqStale)
+	if recStale.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for stale gateway session iat, got %d", recStale.Code)
+	}
+	reqNoIat := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReq(t, reqNoIat, secret, "alice@example.com", "user", nil)
+	recNoIat := httptest.NewRecorder()
+	router.ServeHTTP(recNoIat, reqNoIat)
+	if recNoIat.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for missing gateway session iat after revocation, got %d", recNoIat.Code)
+	}
+	reqFresh := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	reqFresh.Header.Set("X-Keaidang-Session-Iat", strconv.FormatInt(revokedMs, 10))
+	signGatewayTestReq(t, reqFresh, secret, "alice@example.com", "user", nil)
+	recFresh := httptest.NewRecorder()
+	router.ServeHTTP(recFresh, reqFresh)
+	if recFresh.Code != http.StatusOK {
+		t.Fatalf("expected 200 for fresh gateway session iat, got %d: %s", recFresh.Code, recFresh.Body.String())
 	}
 }

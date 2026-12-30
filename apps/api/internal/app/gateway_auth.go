@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -86,6 +87,75 @@ func isGatewayOnlyExemptPath(path string) bool {
 	return !strings.HasPrefix(path, "/api/")
 }
 
+func hasProxyForwardingHeaders(r *http.Request) bool {
+	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "EO-Client-IP", "CF-Connecting-IP"} {
+		if strings.TrimSpace(r.Header.Get(h)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+const gatewaySessionRevokedPrefix = "gateway.session_revoked_after."
+
+func gatewaySessionRevokedKey(userID string) string {
+	return gatewaySessionRevokedPrefix + strings.TrimSpace(userID)
+}
+
+func (a *App) gatewaySessionRevokedAfter(ctx context.Context, userID string) (int64, error) {
+	col := keyColumnSQL(a.cfg.DBDriver)
+	var raw string
+	err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE `+col+`=?`, gatewaySessionRevokedKey(userID)).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	ms, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || ms < 0 {
+		return 0, nil
+	}
+	return ms, nil
+}
+
+type sqlExecQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (a *App) recordGatewaySessionRevokedAfter(ctx context.Context, q sqlExecQueryer, userID string, revokedAfterMs int64) (int64, error) {
+	if revokedAfterMs <= 0 {
+		revokedAfterMs = a.now().UTC().UnixMilli()
+	}
+	col := keyColumnSQL(a.cfg.DBDriver)
+	key := gatewaySessionRevokedKey(userID)
+	var existingRaw string
+	if err := q.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE `+col+`=?`, key).Scan(&existingRaw); err == nil {
+		if existingMs, parseErr := strconv.ParseInt(strings.TrimSpace(existingRaw), 10, 64); parseErr == nil && existingMs > revokedAfterMs {
+			revokedAfterMs = existingMs
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	query := upsertSQL(
+		a.cfg.DBDriver,
+		`INSERT INTO system_settings(`+col+`,value,updated_at) VALUES(?,?,?)`,
+		`(`+col+`)`,
+		`value=excluded.value, updated_at=excluded.updated_at`,
+		`value=VALUES(value), updated_at=VALUES(updated_at)`,
+	)
+	if _, err := q.ExecContext(ctx, query, key, strconv.FormatInt(revokedAfterMs, 10), now); err != nil {
+		return 0, err
+	}
+	return revokedAfterMs, nil
+}
+
 func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, error) {
 	sig := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature"))
 	if sig == "" {
@@ -152,7 +222,16 @@ func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hasSigHeader := strings.TrimSpace(r.Header.Get("X-Keaidang-Gateway-Signature")) != ""
 		if hasSigHeader {
-			verified, err := a.verifyGatewaySignature(r, a.cfg.GatewaySecret, a.cfg.RelaySyncSecret)
+			verified, err := a.verifyGatewaySignature(r, a.cfg.GatewaySecret)
+			if err != nil || !verified {
+				// RelaySyncSecret is strictly scoped to machine-only GET /api/internal/relay-map.
+				if strings.TrimSpace(a.cfg.RelaySyncSecret) != "" &&
+					r.Method == http.MethodGet &&
+					r.URL.Path == "/api/internal/relay-map" &&
+					strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As")) == "" {
+					verified, err = a.verifyGatewaySignature(r, a.cfg.RelaySyncSecret)
+				}
+			}
 			if err != nil || !verified {
 				respondError(w, http.StatusUnauthorized, "invalid gateway authentication")
 				return
@@ -178,13 +257,34 @@ func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 					respondError(w, http.StatusUnauthorized, err.Error())
 					return
 				}
+				revokedAfter, err := a.gatewaySessionRevokedAfter(ctx, user.ID)
+				if err != nil {
+					respondError(w, http.StatusInternalServerError, "failed to verify session state")
+					return
+				}
+				iatStr := strings.TrimSpace(r.Header.Get("X-Keaidang-Session-Iat"))
+				if iatStr != "" {
+					iatMs, parseErr := strconv.ParseInt(iatStr, 10, 64)
+					if parseErr != nil || iatMs <= 0 {
+						respondError(w, http.StatusUnauthorized, "invalid gateway session timestamp")
+						return
+					}
+					if revokedAfter > 0 && iatMs < revokedAfter {
+						respondError(w, http.StatusUnauthorized, "session revoked")
+						return
+					}
+				} else if revokedAfter > 0 {
+					respondError(w, http.StatusUnauthorized, "session revoked")
+					return
+				}
 				ctx = context.WithValue(ctx, gatewayUserContextKey, user)
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 
-		if a.cfg.GatewayOnlyMode && !isGatewayOnlyExemptPath(r.URL.Path) && !isLoopbackRemoteAddr(r.RemoteAddr) {
+		if a.cfg.GatewayOnlyMode && !isGatewayOnlyExemptPath(r.URL.Path) &&
+			(!isLoopbackRemoteAddr(r.RemoteAddr) || (a.cfg.TrustedProxyCount == 0 && hasProxyForwardingHeaders(r))) {
 			respondError(w, http.StatusForbidden, "direct access disabled; use the Keaidang Mail gateway")
 			return
 		}

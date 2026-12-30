@@ -172,7 +172,7 @@ async function request<T>(
   path: string,
   init: RequestInit & { timeoutMs?: number } = {}
 ): Promise<T> {
-  const { timeoutMs, ...requestInit } = init
+  const { timeoutMs, headers: initHeaders, ...requestInit } = init
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs || REQUEST_TIMEOUT_MS)
   const externalSignal = requestInit.signal
@@ -181,13 +181,14 @@ async function request<T>(
     else externalSignal.addEventListener("abort", () => controller.abort(), { once: true })
   }
   try {
+    const headers = new Headers(initHeaders)
+    if (!(requestInit.body instanceof FormData) && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json")
+    }
     const res = await fetch(path, {
       credentials: "include",
-      headers: {
-        ...(requestInit.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
-        ...(requestInit.headers || {}),
-      },
       ...requestInit,
+      headers,
       signal: controller.signal,
     })
     if (!res.ok) {

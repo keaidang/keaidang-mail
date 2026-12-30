@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,11 +28,13 @@ func (a *App) secureCookies() bool {
 func (a *App) issueSession(w http.ResponseWriter, r *http.Request, userID string) error {
 	token := randomToken()
 	sessionID := newID("ses")
-	expires := a.now().UTC().Add(time.Duration(a.cfg.SessionTTLHours) * time.Hour)
+	issuedAt := a.now().UTC()
+	expires := issuedAt.Add(time.Duration(a.cfg.SessionTTLHours) * time.Hour)
 	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO sessions(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)`,
-		sessionID, userID, hashToken(token), expires.Format(time.RFC3339Nano), a.now().UTC().Format(time.RFC3339Nano)); err != nil {
+		sessionID, userID, hashToken(token), expires.Format(time.RFC3339Nano), issuedAt.Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
+	w.Header().Set("X-Keaidang-Session-Issued-At", strconv.FormatInt(issuedAt.UnixMilli(), 10))
 	http.SetCookie(w, &http.Cookie{
 		Name:     a.cfg.CookieName,
 		Value:    token,

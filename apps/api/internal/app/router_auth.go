@@ -132,6 +132,7 @@ func (a *App) Router() http.Handler {
 				r.Use(a.requireGatewayMachineOnly)
 				r.Get("/node-info", a.handleInternalNodeInfo)
 				r.Post("/users/sync", a.handleInternalUserSync)
+				r.Post("/users/revoke-sessions", a.handleInternalRevokeUserSessions)
 				r.Get("/relay-map", a.handleInternalRelayMap)
 				r.Post("/backup/snapshot", a.handleInternalBackupSnapshot)
 			})

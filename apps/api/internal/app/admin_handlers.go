@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -338,10 +339,16 @@ func (a *App) handleResetUserPassword(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
 		return
 	}
+	revokedAtMs, err := a.recordGatewaySessionRevokedAfter(r.Context(), tx, id, a.now().UTC().UnixMilli())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke gateway sessions")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to save password")
 		return
 	}
+	w.Header().Set("X-Keaidang-Session-Issued-At", strconv.FormatInt(revokedAtMs, 10))
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

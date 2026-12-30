@@ -52,6 +52,7 @@ export interface EdgeSession {
   displayName: string
   role: "admin" | "user"
   twoFactorEnabled: boolean
+  issuedAt?: number
   expiresAt: number
 }
 
@@ -93,9 +94,9 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   if (env.NODE_SG_ORIGIN_URL && env.NODE_SG_GATEWAY_SECRET) {
     nodes.push({
       id: "sg",
-      name: String(env.NODE_SG_NAME || "新加坡节点"),
+      name: String(env.NODE_SG_NAME || "Node A"),
       region: String(env.NODE_SG_REGION || "SG"),
-      mxHost: String(env.NODE_SG_MX_HOST || "mail.9o.pw"),
+      mxHost: String(env.NODE_SG_MX_HOST || ""),
       originUrl: String(env.NODE_SG_ORIGIN_URL).replace(/\/+$/, ""),
       gatewaySecret: String(env.NODE_SG_GATEWAY_SECRET).trim(),
       presignSecret: globalPresign || String(env.NODE_SG_GATEWAY_SECRET).trim(),
@@ -105,9 +106,9 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   if (env.NODE_US_ORIGIN_URL && env.NODE_US_GATEWAY_SECRET) {
     nodes.push({
       id: "us",
-      name: String(env.NODE_US_NAME || "布法罗节点"),
-      region: String(env.NODE_US_REGION || "US-Buffalo"),
-      mxHost: String(env.NODE_US_MX_HOST || "mail.cg.ax"),
+      name: String(env.NODE_US_NAME || "Node B"),
+      region: String(env.NODE_US_REGION || ""),
+      mxHost: String(env.NODE_US_MX_HOST || ""),
       originUrl: String(env.NODE_US_ORIGIN_URL).replace(/\/+$/, ""),
       gatewaySecret: String(env.NODE_US_GATEWAY_SECRET).trim(),
       presignSecret: globalPresign || String(env.NODE_US_GATEWAY_SECRET).trim(),
