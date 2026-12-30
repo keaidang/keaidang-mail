@@ -74,6 +74,8 @@ import {
 import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { useToast } from "@/hooks/use-toast"
 
+type UserKeyKDFInfo = { s2kType?: string; s2kMemoryMiB?: number }
+
 function downloadTextFile(filename: string, content: string) {
   const blob = new Blob([content], { type: "text/plain;charset=utf-8" })
   const url = URL.createObjectURL(blob)
@@ -121,9 +123,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   const [searchContactOpen, setSearchContactOpen] = React.useState(false)
   const [contactFilter, setContactFilter] = React.useState("")
   const [reencryptTarget, setReencryptTarget] = React.useState<PGPUserKey | null>(null)
-  const [keyKdfInfo, setKeyKdfInfo] = React.useState<
-    Record<string, { s2kType?: string; s2kMemoryMiB?: number }>
-  >({})
+  const [keyKdfInfo, setKeyKdfInfo] = React.useState<Record<string, UserKeyKDFInfo>>({})
   const [unlockTarget, setUnlockTarget] = React.useState<PGPUserKey | null>(null)
   const [unlockPassphrase, setUnlockPassphrase] = React.useState("")
   const [qrKey, setQrKey] = React.useState<{
@@ -174,10 +174,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
     return Array.from(map.entries())
   }, [userKeys.data?.items])
 
-  const contactItems = React.useMemo(
-    () => contactKeys.data?.items || [],
-    [contactKeys.data?.items]
-  )
+  const contactItems = React.useMemo(() => contactKeys.data?.items || [], [contactKeys.data?.items])
   const existingContactFps = React.useMemo(
     () => new Set(contactItems.map((c) => c.fingerprint.toUpperCase())),
     [contactItems]
@@ -200,7 +197,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
     if (list.length === 0) return
     let cancelled = false
     void (async () => {
-      const next: Record<string, { s2kType?: string; s2kMemoryMiB?: number }> = {}
+      const next: Record<string, UserKeyKDFInfo> = {}
       for (const item of list) {
         try {
           const armored =

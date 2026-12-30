@@ -30,10 +30,9 @@ function base64ToUint8Array(b64: string): Uint8Array {
   return out
 }
 
-function inspectKeyS2K(key: openpgp.Key): Pick<
-  PGPKeyMetadata,
-  "s2kType" | "s2kMemoryMiB" | "s2kIterationByte"
-> {
+type KeyS2KInfo = Pick<PGPKeyMetadata, "s2kType" | "s2kMemoryMiB" | "s2kIterationByte">
+
+function inspectKeyS2K(key: openpgp.Key): KeyS2KInfo {
   if (!key.isPrivate()) return {}
   const priv = key as openpgp.PrivateKey
   if (priv.isDecrypted()) return { s2kType: "none" }

@@ -20,6 +20,9 @@ import type { PGPDiscoveredRemoteKey, PGPDiscoverSource, PGPKeySource } from "@/
 import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { useToast } from "@/hooks/use-toast"
 
+type SearchQueryType = "email" | "fingerprint" | "keyid" | ""
+type SourceError = { source: string; reason: string }
+
 const ALL_SOURCES: Array<{ id: PGPDiscoverSource; defaultOn: boolean }> = [
   { id: "wkd", defaultOn: true },
   { id: "openpgp", defaultOn: true },
@@ -49,7 +52,7 @@ function pickImportSource(sources: PGPDiscoverSource[]): PGPKeySource {
   return "manual"
 }
 
-export async function importDiscoveredContactKey(params: {
+async function importDiscoveredContactKey(params: {
   key: PGPDiscoveredRemoteKey
   preferredEmail?: string
   confirmDifferent?: boolean
@@ -99,11 +102,9 @@ export function PGPKeySearchDialog({
   )
   const [loading, setLoading] = React.useState(false)
   const [searchedQuery, setSearchedQuery] = React.useState("")
-  const [searchedType, setSearchedType] = React.useState<"email" | "fingerprint" | "keyid" | "">("")
+  const [searchedType, setSearchedType] = React.useState<SearchQueryType>("")
   const [results, setResults] = React.useState<PGPDiscoveredRemoteKey[]>([])
-  const [sourceErrors, setSourceErrors] = React.useState<Array<{ source: string; reason: string }>>(
-    []
-  )
+  const [sourceErrors, setSourceErrors] = React.useState<SourceError[]>([])
   const [expandedArmor, setExpandedArmor] = React.useState<Record<string, boolean>>({})
   const [importingFp, setImportingFp] = React.useState<string | null>(null)
   const [mismatchFp, setMismatchFp] = React.useState<string | null>(null)
