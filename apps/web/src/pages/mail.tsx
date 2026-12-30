@@ -1077,6 +1077,7 @@ export function MailPage() {
     onMutate: (item) => setSendQueuePendingId(item.id),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["send-queue"] })
+      await qc.invalidateQueries({ queryKey: ["send-queue-summary"] })
       await qc.invalidateQueries({ queryKey: ["send-queue-audit"] })
       toast({ title: "已重新加入发送队列" })
     },
@@ -1092,6 +1093,7 @@ export function MailPage() {
     onMutate: (item) => setSendQueuePendingId(item.id),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["send-queue"] })
+      await qc.invalidateQueries({ queryKey: ["send-queue-summary"] })
       await qc.invalidateQueries({ queryKey: ["send-queue-audit"] })
       toast({ title: "已取消发送任务" })
     },
@@ -1596,6 +1598,7 @@ export function MailPage() {
       qc.invalidateQueries({ queryKey: ["labels"] }),
       qc.invalidateQueries({ queryKey: ["scheduled-sends"] }),
       qc.invalidateQueries({ queryKey: ["send-queue"] }),
+      qc.invalidateQueries({ queryKey: ["send-queue-summary"] }),
     ])
   }
   async function runBulkAction(action: BulkAction) {
@@ -3009,6 +3012,7 @@ export function MailPage() {
           qc.invalidateQueries({ queryKey: ["labels"] })
           qc.invalidateQueries({ queryKey: ["scheduled-sends"] })
           qc.invalidateQueries({ queryKey: ["send-queue"] })
+          qc.invalidateQueries({ queryKey: ["send-queue-summary"] })
         }}
       />
       <SendQueueAuditDialog
@@ -6657,7 +6661,7 @@ function ComposeDialog({
         } satisfies SendPayload
       }
       const pgpWarnings = buildSendWarnings(decAttachments.length)
-      if (isEncrypted && bcc.length > 0 && !hideKeyIds) {
+      if (isEncrypted && !sendSeparately && bcc.length > 0 && !hideKeyIds) {
         pgpWarnings.push("已自动启用「隐藏接收者 Key ID」以保护密送收件人")
       }
       confirmOrRun({

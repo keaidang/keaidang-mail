@@ -1215,9 +1215,22 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   ) {
     const bodyBytes = await readBodyBytes(request)
     if (pathname === "/api/auth/register" && bodyBytes.length > 0) {
+      let regBody: unknown
       try {
-        const regBody = JSON.parse(new TextDecoder().decode(bodyBytes)) as { email?: string }
-        const regEmail = String(regBody.email || "").trim().toLowerCase()
+        regBody = JSON.parse(new TextDecoder().decode(bodyBytes))
+      } catch {
+        // Let backend validate malformed JSON.
+        regBody = null
+      }
+      if (regBody && typeof regBody === "object" && !Array.isArray(regBody)) {
+        const emailMatches = Object.entries(regBody as Record<string, unknown>).filter(
+          ([k]) => k.toLowerCase() === "email"
+        )
+        if (emailMatches.length > 1) {
+          return jsonResponse({ error: "duplicate email field" }, 400)
+        }
+        const regEmail =
+          emailMatches.length === 1 ? String(emailMatches[0][1] || "").trim().toLowerCase() : ""
         if (regEmail) {
           const mappedTargets = getAllMappedTargetEmails(identityMap)
           if (mappedTargets.has(regEmail)) {
@@ -1245,8 +1258,6 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             }
           }
         }
-      } catch {
-        // Let backend validate malformed JSON.
       }
     }
     const res = await fetchNode({
@@ -2306,7 +2317,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         displayName: session.displayName,
         role: session.role,
         twoFactorEnabled: session.twoFactorEnabled,
-        issuedAt: nextIssuedAt,
+        issuedAt: nextIssuedAt + 1,
       })
       return new Response(res.body, {
         status: res.status,

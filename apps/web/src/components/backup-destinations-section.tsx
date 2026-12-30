@@ -299,11 +299,18 @@ export function BackupDestinationsSection() {
           )}
         </div>
       )}
-      <BackupNodeWorkspace
-        key={activeNodeId || "primary"}
-        nodeId={activeNodeId}
-        nodeName={activeNode?.name}
-      />
+      {paramNode && nodesQuery.isLoading ? (
+        <div className="flex items-center gap-2 rounded-lg border bg-card p-6 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>{uiText("加载中")}</span>
+        </div>
+      ) : (
+        <BackupNodeWorkspace
+          key={activeNodeId || "primary"}
+          nodeId={activeNodeId}
+          nodeName={activeNode?.name}
+        />
+      )}
     </div>
   )
 }
@@ -311,6 +318,7 @@ export function BackupDestinationsSection() {
 function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: string }) {
   useLanguage()
   const me = useMe()
+  const qc = useQueryClient()
   const allowed = me.data?.user.role === "admin"
   const targetNode = nodeId || undefined
   const nodeKey = nodeId || "primary"
@@ -369,6 +377,7 @@ function BackupNodeWorkspace({ nodeId, nodeName }: { nodeId: string; nodeName?: 
       await action()
       closeEditor()
       setDeletion(null)
+      void qc.invalidateQueries({ queryKey: ["admin", "gateway-nodes"] })
       const refreshed = await destinations.refetch()
       if (selectNew) {
         const added = refreshed.data?.items.find((item) => !previousIds.has(item.id))

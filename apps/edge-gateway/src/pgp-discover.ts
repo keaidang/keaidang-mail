@@ -43,6 +43,8 @@ const PUBLISH_TIMEOUT_MS = 8000
 const PUBLISH_MAX_RESP_BYTES = 64 * 1024
 const OPENPGP_MANAGE_URL = "https://keys.openpgp.org/manage"
 const RATE_LIMIT_WINDOW_MS = 60_000
+const RATE_LIMIT_PRUNE_THRESHOLD = 1024
+const RATE_LIMIT_MAX_ENTRIES = 4096
 const DISCOVER_RATE_LIMIT = 30
 const PUBLISH_RATE_LIMIT = 5
 const pgpRateLimits = new Map<string, number[]>()
@@ -59,7 +61,7 @@ export function checkPGPRateLimit(
   const limit = action === "discover" ? DISCOVER_RATE_LIMIT : PUBLISH_RATE_LIMIT
   const key = `${action}:${userKey.trim().toLowerCase()}`
   const cutoff = nowMs - RATE_LIMIT_WINDOW_MS
-  if (pgpRateLimits.size > 1024) {
+  if (pgpRateLimits.size >= RATE_LIMIT_PRUNE_THRESHOLD) {
     for (const [k, stamps] of pgpRateLimits.entries()) {
       const kept = stamps.filter((t) => t > cutoff)
       if (kept.length === 0) pgpRateLimits.delete(k)
@@ -69,6 +71,9 @@ export function checkPGPRateLimit(
   const existing = (pgpRateLimits.get(key) || []).filter((t) => t > cutoff)
   if (existing.length >= limit) {
     pgpRateLimits.set(key, existing)
+    return false
+  }
+  if (!pgpRateLimits.has(key) && pgpRateLimits.size >= RATE_LIMIT_MAX_ENTRIES) {
     return false
   }
   existing.push(nowMs)
@@ -92,7 +97,7 @@ export function validatePublicArmor(text: string, mustStartWith = false): string
   if (beginIdx < 0 || endIdx <= beginIdx) return null
   const begins = trimmed.split(ARMOR_PUB_BEGIN).length - 1
   const ends = trimmed.split(ARMOR_PUB_END).length - 1
-  if (begins !== ends) return null
+  if (begins !== 1 || ends !== 1) return null
   return trimmed.slice(beginIdx, endIdx + ARMOR_PUB_END.length)
 }
 

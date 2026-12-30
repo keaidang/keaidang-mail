@@ -679,7 +679,11 @@ export function PGPKeySearchDialog({
                 <Input
                   type="email"
                   value={manualEmail}
-                  onChange={(e) => setManualEmail(e.target.value)}
+                  onChange={(e) => {
+                    setManualEmail(e.target.value)
+                    setManualMismatch(false)
+                    setManualConfirmReplace(false)
+                  }}
                   placeholder="alice@example.com"
                 />
               </div>

@@ -23,11 +23,34 @@ export function createRequestId(): string {
   ].join("-")
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
 export function safeRedirectUrl(raw?: string): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.startsWith("//")) return null
-  if (trimmed.startsWith("/")) return trimmed
+  if (!trimmed || hasControlChar(trimmed)) return null
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.startsWith("\\")) {
+    return null
+  }
+  const beforeQuery = trimmed.split(/[?#]/, 1)[0]
+  if (beforeQuery.includes("\\")) return null
+  if (trimmed.startsWith("/")) {
+    if (typeof window === "undefined") return trimmed
+    try {
+      const parsed = new URL(trimmed, window.location.origin)
+      if (parsed.origin !== window.location.origin) return null
+      if (parsed.username || parsed.password) return null
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    } catch {
+      return null
+    }
+  }
   try {
     const origin = typeof window !== "undefined" ? window.location.origin : ""
     const parsed = origin ? new URL(trimmed, origin) : new URL(trimmed)

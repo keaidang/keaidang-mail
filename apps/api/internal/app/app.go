@@ -60,6 +60,8 @@ type App struct {
 	backupSnapshotMu               sync.Mutex
 	gatewayNoncesMu                sync.Mutex
 	gatewayNonces                  map[string]time.Time
+	pgpDiscoverLimiter             pgpRateLimiter
+	pgpPublishLimiter              pgpRateLimiter
 }
 
 func (a *App) config() Config {

@@ -591,8 +591,14 @@ func (a *App) handleCreatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pub := strings.TrimSpace(req.PublicKeyArmored)
-	if err := isValidArmoredPublicKey(pub); err != nil {
+	primaryBody, err := extractPrimaryPublicKeyBody(pub)
+	if err != nil {
 		badRequest(w, err)
+		return
+	}
+	derivedFP, derivedKeyID, err := deriveOpenPGPFingerprintAndKeyID(primaryBody)
+	if err != nil || derivedFP != fp || derivedKeyID != keyID {
+		badRequest(w, errors.New("public key fingerprint or key id does not match armored public key"))
 		return
 	}
 	priv := strings.TrimSpace(req.EncryptedPrivateKeyArmored)
@@ -864,8 +870,14 @@ func (a *App) handleCreatePGPContactKey(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	pub := strings.TrimSpace(req.PublicKeyArmored)
-	if err := isValidArmoredPublicKey(pub); err != nil {
+	primaryBody, err := extractPrimaryPublicKeyBody(pub)
+	if err != nil {
 		badRequest(w, err)
+		return
+	}
+	derivedFP, derivedKeyID, err := deriveOpenPGPFingerprintAndKeyID(primaryBody)
+	if err != nil || derivedFP != fp || derivedKeyID != keyID {
+		badRequest(w, errors.New("public key fingerprint or key id does not match armored public key"))
 		return
 	}
 	trust := strings.TrimSpace(req.TrustStatus)

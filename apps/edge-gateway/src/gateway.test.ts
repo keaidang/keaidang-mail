@@ -4,6 +4,7 @@ import { handleGatewayRequest, resetGatewayCachesForTest } from "./router.ts"
 import {
   BACKUP_EXTERNAL_ID_FIELDS,
   BACKUP_MAP_KEY_FIELDS,
+  collectCompositeNodeIdsDeep,
   encodeCompositeId,
   parseCompositeId,
   prefixIdsDeep,
@@ -19,6 +20,8 @@ import {
   type KVNamespaceLike,
 } from "./types.ts"
 import {
+  checkPGPRateLimit,
+  resetPGPRateLimitsForTest,
   zBase32Encode,
   parseDiscoverQuery,
   discoverPGPPublicKeys,
@@ -1493,7 +1496,7 @@ test("security hardening: session cookie/secret guards, fresh admin recheck, dom
     assert.equal(mbxList.headers.get("X-Keaidang-Degraded-Nodes"), null)
     usMailboxes403 = false
 
-    // Password change calls /api/internal/users/revoke-sessions on secondary node and refreshes cookie iat
+    // Password change calls /api/internal/users/revoke-sessions on secondary node and refreshes cookie iat strictly > revokedAfterMs
     const pwdRes = await handleGatewayRequest({
       request: new Request("https://work.alpha.test/api/me/password", {
         method: "POST",
@@ -1503,14 +1506,24 @@ test("security hardening: session cookie/secret guards, fresh admin recheck, dom
       env,
     })
     assert.equal(pwdRes.status, 200)
-    assert.ok(pwdRes.headers.get("Set-Cookie")?.startsWith("__Host-keaidang_edge_session="))
-    assert.ok(
-      calls.some(
-        (c) =>
-          c.url === "https://us.example.test/api/internal/users/revoke-sessions" &&
-          c.body.includes('"email":"k@beta.test"')
-      )
+    const rotatedCookie = (pwdRes.headers.get("Set-Cookie") || "").split(";")[0]
+    assert.ok(rotatedCookie.startsWith("__Host-keaidang_edge_session="))
+    const revokeCall = calls.find(
+      (c) =>
+        c.url === "https://us.example.test/api/internal/users/revoke-sessions" &&
+        c.body.includes('"email":"k@beta.test"')
     )
+    assert.ok(revokeCall)
+    const revokedAfterMs = (JSON.parse(revokeCall.body) as { revokedAfterMs: number }).revokedAfterMs
+    assert.equal(revokedAfterMs, issuedMs + 6000)
+    const postPwdMe = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me", {
+        headers: { Cookie: rotatedCookie },
+      }),
+      env,
+    })
+    assert.equal(postPwdMe.status, 200)
+    assert.equal(calls.at(-1)?.iat, String(revokedAfterMs + 1))
 
     // Demoted admin with stale cookie gets 403 on /api/gateway/nodes, export-topology, and POST /api/admin/domains
     roleOnPrimary = "user"
@@ -2523,6 +2536,162 @@ test("security & PR #8 hardening: V2 HMAC, mixed-case identity map, insecure HTT
     assert.equal(sq3Json.nextCursor, undefined)
     const allSqIds = new Set([...sq1Json.items, ...sq2Json.items, ...sq3Json.items].map((x) => x.id))
     assert.equal(allSqIds.size, 61)
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test("round-2 audit fixes: register Email casing, CJK displayName header safety, multiple armor blocks, pgpRateLimits cap, and case-insensitive ID stripping", async () => {
+  resetGatewayCachesForTest()
+  resetPGPRateLimitsForTest()
+
+  // 1. Multiple concatenated public key blocks rejected by validatePublicArmor
+  const twoPubBlocks = [
+    "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+    "mQENBFfirst==",
+    "-----END PGP PUBLIC KEY BLOCK-----",
+    "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+    "mQENBFsecond==",
+    "-----END PGP PUBLIC KEY BLOCK-----",
+  ].join("\n")
+  assert.equal(validatePublicArmor(twoPubBlocks, false), null)
+  assert.equal(validatePublicArmor(twoPubBlocks, true), null)
+
+  // 2. pgpRateLimits hard cap fails closed at 4096 active entries and recovers after window expiry
+  const baseMs = 1_700_000_000_000
+  for (let i = 0; i < 4096; i++) {
+    assert.equal(checkPGPRateLimit(`user-${i}@example.test`, "discover", baseMs), true)
+  }
+  assert.equal(checkPGPRateLimit("overflow@example.test", "discover", baseMs), false)
+  assert.equal(checkPGPRateLimit("overflow@example.test", "discover", baseMs + 61_000), true)
+  resetPGPRateLimitsForTest()
+
+  // 3. Case-insensitive ID stripping & conflict detection (while prefixIdsDeep stays exact-case)
+  const known = new Set(["sg", "us"])
+  const foundNodes = collectCompositeNodeIdsDeep(
+    { MailboxId: "us~mbx_1", LABELIDS: ["sg~lbl_2"], subject: "us~ignore" },
+    known
+  )
+  assert.deepEqual(Array.from(foundNodes).sort(), ["sg", "us"])
+  const strippedVariant = stripIdsDeep(
+    { MailboxId: "us~mbx_1", LABELIDS: ["sg~lbl_2", "keep"], subject: "us~hello" },
+    known
+  )
+  assert.equal(strippedVariant.MailboxId, "mbx_1")
+  assert.deepEqual(strippedVariant.LABELIDS, ["lbl_2", "keep"])
+  assert.equal(strippedVariant.subject, "us~hello")
+  const untouchedPrefix = prefixIdsDeep({ MailboxId: "mbx_1" }, "us")
+  assert.equal(untouchedPrefix.MailboxId, "mbx_1")
+
+  // 4. signGatewayHeaders strips control chars and omits non-ASCII actAsName
+  const ctrlHeaders = await signGatewayHeaders({
+    secret: "s",
+    method: "GET",
+    path: "/api/me",
+    rawQuery: "",
+    bodyBytes: new Uint8Array(),
+    actAsName: " A\r\n\x00B ",
+    nowUnix: 1700000200,
+  })
+  assert.equal(ctrlHeaders["X-Keaidang-Act-As-Name"], "AB")
+
+  // 5. Register casing bypass + CJK displayName authenticated request
+  const env = makeEnv(false)
+  let capturedActAsName: string | null | undefined
+  let capturedSigV2 = ""
+  let capturedTs = ""
+  let capturedNonce = ""
+  let capturedIat = ""
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const headers = new Headers(init?.headers)
+    if (url === "https://sg.example.test/api/auth/login") {
+      return new Response(
+        JSON.stringify({
+          user: { id: "usr_cjk", email: "k@alpha.test", displayName: "测试管理员", role: "admin" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url === "https://sg.example.test/api/me") {
+      capturedActAsName = headers.get("X-Keaidang-Act-As-Name")
+      capturedSigV2 = headers.get("X-Keaidang-Gateway-Signature-V2") || ""
+      capturedTs = headers.get("X-Keaidang-Timestamp") || ""
+      capturedNonce = headers.get("X-Keaidang-Nonce") || ""
+      capturedIat = headers.get("X-Keaidang-Session-Iat") || ""
+      return new Response(
+        JSON.stringify({ user: { id: "usr_cjk", email: "k@alpha.test", displayName: "测试管理员", role: "admin" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  }) as typeof fetch
+
+  try {
+    const upperEmailReg = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ Email: "k@beta.test", password: "Password123!" }),
+      }),
+      env,
+    })
+    assert.equal(upperEmailReg.status, 403)
+
+    const dupEmailReg = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ Email: "k@beta.test", email: "ok@alpha.test", password: "Password123!" }),
+      }),
+      env,
+    })
+    assert.equal(dupEmailReg.status, 400)
+
+    const cjkLogin = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
+      }),
+      env,
+    })
+    assert.equal(cjkLogin.status, 200)
+    const cjkCookie = (cjkLogin.headers.get("Set-Cookie") || "").split(";")[0]
+
+    const cjkMe = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me", {
+        headers: { Cookie: cjkCookie },
+      }),
+      env,
+    })
+    assert.equal(cjkMe.status, 200)
+    assert.equal(capturedActAsName, null)
+    const emptyBodyHex = await sha256Hex(new Uint8Array())
+    const expectedV2 = await hmacSha256Hex(
+      "sg-secret-1234567890",
+      [
+        "v2",
+        "GET",
+        "/api/me",
+        "",
+        emptyBodyHex,
+        capturedTs,
+        capturedNonce,
+        "k@alpha.test",
+        "admin",
+        "",
+        "",
+        "",
+        capturedIat,
+        "1",
+      ].join("\n")
+    )
+    assert.equal(capturedSigV2, expectedV2)
   } finally {
     globalThis.fetch = origFetch
   }

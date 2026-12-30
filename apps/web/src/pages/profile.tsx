@@ -2416,9 +2416,12 @@ function ClientSettingsSection({
   )
   const nodeHost = matchedNode?.mxHost || matchedNode?.hostname || ""
   const hasMultipleNodes = distinctNodeIds.size > 1
+  const isKnownPrimary = Boolean(matchedNode?.isPrimary)
+  const unresolvedNodeHost =
+    !nodeHost && !isKnownPrimary && (hasMultipleNodes || Boolean(selected?.nodeId))
   const server = nodeHost
     ? nodeHost.trim()
-    : hasMultipleNodes
+    : unresolvedNodeHost
       ? clientServerHost(undefined, selected?.address)
       : clientServerHost(hostname, selected?.address)
   const rows = [
@@ -2498,9 +2501,11 @@ function ClientSettingsSection({
 
               <div className="rounded-lg bg-muted p-4 sm:p-5">
                 <div className="mb-4 font-medium">{uiText("客户端配置")}</div>
-                {hasMultipleNodes && !nodeHost && (
+                {unresolvedNodeHost && (
                   <div className="mb-3 rounded-md border bg-background px-3 py-2 text-xs text-muted-foreground">
-                    {uiText("多节点邮箱请使用对应节点的邮件服务器主机名")}
+                    {uiText(
+                      "多节点邮箱请使用对应节点的邮件服务器主机名，若使用共享 MX 请向管理员确认。"
+                    )}
                   </div>
                 )}
                 <div className="space-y-3">

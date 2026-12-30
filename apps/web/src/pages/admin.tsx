@@ -2670,6 +2670,7 @@ function SystemSettingsSection({
         <ClusterNodesPanel
           nodes={gatewayNodes}
           loading={nodesQuery.isFetching}
+          canManageBackups={isSuperAdmin}
           onRefresh={() => void nodesQuery.refetch()}
           onSelectSettingsNode={(nodeId, tab) => {
             setActiveNodeId(nodeId)
@@ -2829,7 +2830,11 @@ function SystemSettingsSection({
           <ExternalClientSettingsCard
             nodes={gatewayNodes}
             domains={domains}
-            fallbackHostname={settings?.publicHostname || ""}
+            fallbackHostname={
+              gatewayNodes.length === 0
+                ? settings?.publicHostname || ""
+                : primarySettings?.publicHostname || ""
+            }
           />
           <Card>
             <CardHeader>

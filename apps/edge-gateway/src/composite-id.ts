@@ -27,6 +27,8 @@ const ID_FIELDS = new Set([
   "runId",
 ])
 
+const ID_FIELDS_LOWER = new Set(Array.from(ID_FIELDS, (k) => k.toLowerCase()))
+
 export const BACKUP_EXTERNAL_ID_FIELDS: ReadonlySet<string> = new Set(["folderId"])
 export const BACKUP_MAP_KEY_FIELDS: ReadonlySet<string> = new Set(["transfers", "pruned"])
 
@@ -43,6 +45,7 @@ const ID_ARRAY_FIELDS = new Set([
   "destinationIds",
   "permissionGroupIds",
 ])
+const ID_ARRAY_FIELDS_LOWER = new Set(Array.from(ID_ARRAY_FIELDS, (k) => k.toLowerCase()))
 
 export function encodeCompositeId(nodeId: string, rawId: string): string {
   if (!rawId) return rawId
@@ -125,10 +128,11 @@ export function stripIdsDeep<T>(value: T, knownNodeIds: ReadonlySet<string>): T 
     const obj = v as Record<string, unknown>
     const out: Record<string, unknown> = {}
     for (const [k, val] of Object.entries(obj)) {
-      if (ID_FIELDS.has(k) && typeof val === "string") {
+      const lowerKey = k.toLowerCase()
+      if (ID_FIELDS_LOWER.has(lowerKey) && typeof val === "string") {
         const parsed = parseCompositeId(val, knownNodeIds)
         out[k] = parsed ? parsed.rawId : val
-      } else if (ID_ARRAY_FIELDS.has(k) && Array.isArray(val)) {
+      } else if (ID_ARRAY_FIELDS_LOWER.has(lowerKey) && Array.isArray(val)) {
         out[k] = val.map((item) => {
           if (typeof item === "string") {
             const parsed = parseCompositeId(item, knownNodeIds)
@@ -159,10 +163,11 @@ export function collectCompositeNodeIdsDeep(
     }
     if (!v || typeof v !== "object") return
     for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-      if (ID_FIELDS.has(k) && typeof val === "string") {
+      const lowerKey = k.toLowerCase()
+      if (ID_FIELDS_LOWER.has(lowerKey) && typeof val === "string") {
         const parsed = parseCompositeId(val, knownNodeIds)
         if (parsed) found.add(parsed.nodeId)
-      } else if (ID_ARRAY_FIELDS.has(k) && Array.isArray(val)) {
+      } else if (ID_ARRAY_FIELDS_LOWER.has(lowerKey) && Array.isArray(val)) {
         for (const item of val) {
           if (typeof item === "string") {
             const parsed = parseCompositeId(item, knownNodeIds)

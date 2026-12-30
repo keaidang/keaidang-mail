@@ -136,6 +136,10 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   } | null>(null)
   const [revokeTarget, setRevokeTarget] = React.useState<PGPUserKey | null>(null)
   const [revokeCertText, setRevokeCertText] = React.useState("")
+  const [revokePending, setRevokePending] = React.useState(false)
+  const revokeBusyRef = React.useRef(false)
+  const [backupToggleKeyId, setBackupToggleKeyId] = React.useState("")
+  const backupToggleBusyRef = React.useRef(false)
   const [deleteTarget, setDeleteTarget] = React.useState<{
     kind: "user" | "contact"
     id: string
@@ -293,14 +297,16 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
 
   async function handleRevokeSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!revokeTarget) return
+    if (!revokeTarget || revokeBusyRef.current) return
+    const cert = revokeCertText.trim() || undefined
+    const isUnlocked = unlocked.includes(revokeTarget.fingerprint.toUpperCase())
+    if (!cert && !isUnlocked) {
+      toast({ title: uiText("请粘贴吊销证书或先解锁私钥") })
+      return
+    }
+    revokeBusyRef.current = true
+    setRevokePending(true)
     try {
-      const cert = revokeCertText.trim() || undefined
-      const isUnlocked = unlocked.includes(revokeTarget.fingerprint.toUpperCase())
-      if (!cert && !isUnlocked) {
-        toast({ title: uiText("请粘贴吊销证书或先解锁私钥") })
-        return
-      }
       const res = await revokePGPPublicKey({
         publicKeyArmored: revokeTarget.publicKeyArmored,
         revocationCertificate: cert,
@@ -316,51 +322,62 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
       toast({ title: uiText("密钥已吊销") })
     } catch (err) {
       toast({ title: uiText("吊销失败"), description: errorMessage(err) })
+    } finally {
+      revokeBusyRef.current = false
+      setRevokePending(false)
     }
   }
 
   async function handleToggleCloudBackup(key: PGPUserKey) {
-    if (key.hasPrivateKeyBackup) {
-      const serverArmored = key.encryptedPrivateKeyArmored || ""
-      const localArmored = await getLocalEncryptedPrivateKey(
-        user.id,
-        key.mailboxAddress,
-        key.fingerprint
-      )
-      const armored = serverArmored || localArmored || ""
-      if (!armored) {
-        toast({ title: uiText("服务端未返回加密私钥且本地无副本，无法转为仅本地存储") })
-        return
-      }
-      if (serverArmored) {
-        await saveLocalEncryptedPrivateKey({
-          userId: user.id,
-          mailboxAddress: key.mailboxAddress,
-          fingerprint: key.fingerprint,
-          encryptedPrivateKeyArmored: serverArmored,
+    if (backupToggleBusyRef.current) return
+    backupToggleBusyRef.current = true
+    setBackupToggleKeyId(key.id)
+    try {
+      if (key.hasPrivateKeyBackup) {
+        const serverArmored = key.encryptedPrivateKeyArmored || ""
+        const localArmored = await getLocalEncryptedPrivateKey(
+          user.id,
+          key.mailboxAddress,
+          key.fingerprint
+        )
+        const armored = serverArmored || localArmored || ""
+        if (!armored) {
+          toast({ title: uiText("服务端未返回加密私钥且本地无副本，无法转为仅本地存储") })
+          return
+        }
+        if (serverArmored) {
+          await saveLocalEncryptedPrivateKey({
+            userId: user.id,
+            mailboxAddress: key.mailboxAddress,
+            fingerprint: key.fingerprint,
+            encryptedPrivateKeyArmored: serverArmored,
+          })
+        }
+        await updateKeyMutation.mutateAsync({
+          id: key.id,
+          payload: { encryptedPrivateKeyArmored: "" },
         })
+        await refreshLocalKeys()
+        toast({ title: uiText("已切换为仅本地存储，服务端密文备份已清空") })
+      } else {
+        const localArmored = await getLocalEncryptedPrivateKey(
+          user.id,
+          key.mailboxAddress,
+          key.fingerprint
+        )
+        if (!localArmored) {
+          toast({ title: uiText("当前设备未找到加密私钥，无法开启云同步") })
+          return
+        }
+        await updateKeyMutation.mutateAsync({
+          id: key.id,
+          payload: { encryptedPrivateKeyArmored: localArmored },
+        })
+        toast({ title: uiText("已同步加密私钥备份至主控节点") })
       }
-      await updateKeyMutation.mutateAsync({
-        id: key.id,
-        payload: { encryptedPrivateKeyArmored: "" },
-      })
-      await refreshLocalKeys()
-      toast({ title: uiText("已切换为仅本地存储，服务端密文备份已清空") })
-    } else {
-      const localArmored = await getLocalEncryptedPrivateKey(
-        user.id,
-        key.mailboxAddress,
-        key.fingerprint
-      )
-      if (!localArmored) {
-        toast({ title: uiText("当前设备未找到加密私钥，无法开启云同步") })
-        return
-      }
-      await updateKeyMutation.mutateAsync({
-        id: key.id,
-        payload: { encryptedPrivateKeyArmored: localArmored },
-      })
-      toast({ title: uiText("已同步加密私钥备份至主控节点") })
+    } finally {
+      backupToggleBusyRef.current = false
+      setBackupToggleKeyId("")
     }
   }
 
@@ -631,8 +648,12 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                               type="button"
                               variant="ghost"
                               size="sm"
+                              disabled={backupToggleKeyId !== ""}
                               onClick={() => void handleToggleCloudBackup(item)}
                             >
+                              {backupToggleKeyId === item.id && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              )}
                               {item.hasPrivateKeyBackup
                                 ? uiText("转为仅本地")
                                 : uiText("开启云同步")}
@@ -1023,7 +1044,12 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!revokeTarget} onOpenChange={(v) => !v && setRevokeTarget(null)}>
+      <Dialog
+        open={!!revokeTarget}
+        onOpenChange={(v) => {
+          if (!v && !revokePending) setRevokeTarget(null)
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <form className="space-y-4" onSubmit={handleRevokeSubmit}>
             <DialogHeader>
@@ -1040,10 +1066,16 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
               />
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setRevokeTarget(null)}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={revokePending}
+                onClick={() => setRevokeTarget(null)}
+              >
                 {uiText("取消")}
               </Button>
-              <Button type="submit" variant="destructive">
+              <Button type="submit" variant="destructive" disabled={revokePending}>
+                {revokePending && <Loader2 className="h-4 w-4 animate-spin" />}
                 {uiText("确认吊销")}
               </Button>
             </DialogFooter>
@@ -1309,6 +1341,7 @@ function ImportUserKeyDialog({
   const [mailboxAddress, setMailboxAddress] = React.useState("")
   const [armored, setArmored] = React.useState("")
   const [storageMode, setStorageMode] = React.useState<"cloud" | "local">(defaultStorageMode)
+  const [isPrivateKey, setIsPrivateKey] = React.useState(false)
   const [pending, setPending] = React.useState(false)
 
   React.useEffect(() => {
@@ -1316,8 +1349,28 @@ function ImportUserKeyDialog({
       setMailboxAddress((cur) => cur || mailboxes[0]?.address || "")
       setStorageMode(defaultStorageMode)
       setArmored("")
+      setIsPrivateKey(false)
     }
   }, [open, mailboxes, defaultStorageMode])
+
+  React.useEffect(() => {
+    const trimmed = armored.trim()
+    if (!trimmed || !trimmed.includes("-----END PGP ")) {
+      setIsPrivateKey(false)
+      return
+    }
+    let cancelled = false
+    inspectPGPKey(trimmed)
+      .then((meta) => {
+        if (!cancelled) setIsPrivateKey(meta.isPrivate)
+      })
+      .catch(() => {
+        if (!cancelled) setIsPrivateKey(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [armored])
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -1335,14 +1388,6 @@ function ImportUserKeyDialog({
         toast({ title: uiText("导入失败，无法从私钥提取公钥") })
         return
       }
-      if (meta.isPrivate && storageMode === "local") {
-        await saveLocalEncryptedPrivateKey({
-          userId,
-          mailboxAddress,
-          fingerprint: meta.fingerprint,
-          encryptedPrivateKeyArmored: trimmed,
-        })
-      }
       await api.createPGPUserKey({
         mailboxAddress,
         fingerprint: meta.fingerprint,
@@ -1352,6 +1397,14 @@ function ImportUserKeyDialog({
         encryptedPrivateKeyArmored: meta.isPrivate && storageMode === "cloud" ? trimmed : "",
         expiresAt: meta.expiresAt || undefined,
       })
+      if (meta.isPrivate && storageMode === "local") {
+        await saveLocalEncryptedPrivateKey({
+          userId,
+          mailboxAddress,
+          fingerprint: meta.fingerprint,
+          encryptedPrivateKeyArmored: trimmed,
+        })
+      }
       toast({ title: uiText("密钥已导入") })
       onImported()
     } catch (err) {
@@ -1394,21 +1447,23 @@ function ImportUserKeyDialog({
               required
             />
           </div>
-          <div className="space-y-2">
-            <Label>{uiText("私钥存储")}</Label>
-            <Select
-              value={storageMode}
-              onValueChange={(v) => setStorageMode(v as "cloud" | "local")}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="cloud">{uiText("加密云同步")}</SelectItem>
-                <SelectItem value="local">{uiText("仅本地")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+          {isPrivateKey && (
+            <div className="space-y-2">
+              <Label>{uiText("私钥存储")}</Label>
+              <Select
+                value={storageMode}
+                onValueChange={(v) => setStorageMode(v as "cloud" | "local")}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="cloud">{uiText("加密云同步")}</SelectItem>
+                  <SelectItem value="local">{uiText("仅本地")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               {uiText("取消")}

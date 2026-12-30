@@ -285,8 +285,26 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		next.MaildirRoot != strings.TrimSpace(currentCfg.MaildirRoot) ||
 		next.SMTPHost != strings.TrimSpace(currentCfg.SMTPHost) ||
 		next.SMTPPort != currentSMTPPort ||
+		next.SMTPRequireTLS != currentCfg.SMTPRequireTLS ||
+		next.SMTPUsername != strings.TrimSpace(currentCfg.SMTPUsername) ||
+		strings.TrimSpace(req.SMTPPassword) != "" ||
 		next.TwoFactorEnabled != currentCfg.TwoFactorEnabled ||
-		next.SessionTTLHours != currentSessionTTL
+		next.SessionTTLHours != currentSessionTTL ||
+		next.OpenRegistration != currentCfg.OpenRegistration ||
+		next.InviteRegistrationEnabled != currentCfg.InviteRegistrationEnabled ||
+		next.TurnstileEnabled != currentCfg.TurnstileEnabled ||
+		next.TurnstileSiteKey != strings.TrimSpace(currentCfg.TurnstileSiteKey) ||
+		strings.TrimSpace(req.TurnstileSecretKey) != "" ||
+		next.LinuxDoSSOEnabled != currentCfg.LinuxDoSSOEnabled ||
+		next.LinuxDoRegistrationEnabled != currentCfg.LinuxDoRegistrationEnabled ||
+		next.LinuxDoClientID != strings.TrimSpace(currentCfg.LinuxDoClientID) ||
+		strings.TrimSpace(req.LinuxDoClientSecret) != "" ||
+		next.ExternalIMAPEnabled != currentCfg.ExternalIMAPEnabled ||
+		strings.TrimSpace(req.ExternalIMAPSecretKey) != "" ||
+		next.ExternalIMAPGmailClientID != strings.TrimSpace(currentCfg.ExternalIMAPGmailClientID) ||
+		strings.TrimSpace(req.ExternalIMAPGmailClientSecret) != "" ||
+		next.ExternalIMAPOutlookClientID != strings.TrimSpace(currentCfg.ExternalIMAPOutlookClientID) ||
+		strings.TrimSpace(req.ExternalIMAPOutlookClientSecret) != ""
 	if securityFieldChanged {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {

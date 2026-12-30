@@ -6930,5 +6930,33 @@
   "多节点邮箱请使用对应节点的邮件服务器主机名": {
     "zh-TW": "多節點信箱請使用對應節點的郵件伺服器主機名稱",
     "en": "For multi-node mailboxes, use the mail server hostname for the corresponding node"
+  },
+  "多节点邮箱请使用对应节点的邮件服务器主机名，若使用共享 MX 请向管理员确认。": {
+    "zh-TW": "多節點信箱請使用對應節點的郵件伺服器主機名稱，若使用共享 MX 請向管理員確認。",
+    "en": "For multi-node mailboxes, use the mail server hostname for the corresponding node; confirm with the admin if shared MX is used."
+  },
+  "删除": {
+    "zh-TW": "刪除",
+    "en": "Delete"
+  },
+  "下载": {
+    "zh-TW": "下載",
+    "en": "Download"
+  },
+  "新建文件夹": {
+    "zh-TW": "新增資料夾",
+    "en": "New folder"
+  },
+  "只读": {
+    "zh-TW": "唯讀",
+    "en": "Read-only"
+  },
+  "重试": {
+    "zh-TW": "重試",
+    "en": "Retry"
+  },
+  "邮箱地址已复制": {
+    "zh-TW": "信箱位址已複製",
+    "en": "Mailbox address copied"
   }
 }

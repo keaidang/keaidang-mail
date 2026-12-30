@@ -61,8 +61,9 @@ func driveClientGeneration(clientID, secret string) string {
 // environment field is present, the environment owns this setting: a partial
 // environment is locked and unavailable, never a silent database fallback.
 func (a *App) backupDriveClient(ctx context.Context) (effectiveDriveClient, error) {
-	id := strings.TrimSpace(a.cfg.BackupDriveClientID)
-	secret := strings.TrimSpace(a.cfg.BackupDriveClientSecret)
+	cfg := a.config()
+	id := strings.TrimSpace(cfg.BackupDriveClientID)
+	secret := strings.TrimSpace(cfg.BackupDriveClientSecret)
 	if id != "" || secret != "" {
 		if id == "" || secret == "" || !backupDriveClientIDPattern.MatchString(id) || len(secret) > 4096 || strings.IndexFunc(secret, unicode.IsControl) >= 0 {
 			return effectiveDriveClient{Source: "environment", Editable: false}, errBackupDriveClientUnavailable
@@ -93,7 +94,7 @@ func backupDriveRedirectURI(base string) (string, error) {
 
 func (a *App) backupDriveClientView(ctx context.Context) (backupDriveClientView, error) {
 	current, err := a.backupDriveClient(ctx)
-	redirect, redirectErr := backupDriveRedirectURI(a.cfg.PublicBaseURL)
+	redirect, redirectErr := backupDriveRedirectURI(a.config().PublicBaseURL)
 	if redirectErr != nil {
 		return backupDriveClientView{}, redirectErr
 	}
@@ -107,7 +108,8 @@ func (a *App) backupDriveClientView(ctx context.Context) (backupDriveClientView,
 }
 
 func (a *App) saveBackupDriveClient(ctx context.Context, revision, id, secret string) error {
-	if strings.TrimSpace(a.cfg.BackupDriveClientID) != "" || strings.TrimSpace(a.cfg.BackupDriveClientSecret) != "" {
+	cfg := a.config()
+	if strings.TrimSpace(cfg.BackupDriveClientID) != "" || strings.TrimSpace(cfg.BackupDriveClientSecret) != "" {
 		return errBackupDriveClientConflict
 	}
 	if revision == "" || len(revision) > 128 || id != strings.TrimSpace(id) || !backupDriveClientIDPattern.MatchString(id) || len(secret) > 4096 || strings.IndexFunc(secret, unicode.IsControl) >= 0 {
@@ -162,7 +164,7 @@ func (a *App) handleBackupDriveClient(w http.ResponseWriter, r *http.Request) {
 			// locked, not-configured state so the administrator can fix env files.
 			current, _ := a.backupDriveClient(r.Context())
 			if current.Source == "environment" {
-				redirect, _ := backupDriveRedirectURI(a.cfg.PublicBaseURL)
+				redirect, _ := backupDriveRedirectURI(a.config().PublicBaseURL)
 				respondJSON(w, http.StatusOK, backupDriveClientView{Source: "environment", Configured: false, Editable: false, Revision: "environment", RedirectURI: redirect})
 				return
 			}
@@ -202,7 +204,7 @@ func (a *App) backupDriveOAuthConfigFor(ctx context.Context) (*oauth2.Config, st
 	if err != nil || client.ClientID == "" || client.ClientSecret == "" {
 		return nil, "", errBackupExecution
 	}
-	redirect, err := backupDriveRedirectURI(a.cfg.PublicBaseURL)
+	redirect, err := backupDriveRedirectURI(a.config().PublicBaseURL)
 	if err != nil {
 		return nil, "", errBackupExecution
 	}

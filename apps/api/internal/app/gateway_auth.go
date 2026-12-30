@@ -41,9 +41,11 @@ func gatewayMaxBodyBytesForPath(path string) int64 {
 	if path == "/api/mail/send" ||
 		path == "/api/mail/drafts" ||
 		strings.HasPrefix(path, "/api/mail/drafts/") ||
-		path == "/api/mail/schedule-send" ||
-		strings.HasPrefix(path, "/api/admin/backups/") {
+		path == "/api/mail/schedule-send" {
 		return gatewayMaxUploadBodyBytes
+	}
+	if strings.HasPrefix(path, "/api/admin/backups/") {
+		return 1 << 20
 	}
 	return gatewayMaxSignedBodyBytes
 }
@@ -130,7 +132,7 @@ func isGatewayOnlyExemptPath(path string) bool {
 }
 
 func hasProxyForwardingHeaders(r *http.Request) bool {
-	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "EO-Client-IP", "CF-Connecting-IP"} {
+	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "EO-Client-IP", "EO-Connecting-IP", "CF-Connecting-IP", "True-Client-IP"} {
 		if strings.TrimSpace(r.Header.Get(h)) != "" {
 			return true
 		}
@@ -248,6 +250,7 @@ func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, 
 	bodySum := sha256.Sum256(bodyBytes)
 	bodyHex := hex.EncodeToString(bodySum[:])
 
+	actAsRaw := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As")))
 	actAs := normalizeEmail(r.Header.Get("X-Keaidang-Act-As"))
 	actAsRole := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As-Role")))
 	actAsName := strings.TrimSpace(r.Header.Get("X-Keaidang-Act-As-Name"))
@@ -266,7 +269,7 @@ func (a *App) verifyGatewaySignature(r *http.Request, secrets ...string) (bool, 
 		}
 		var expected string
 		if useV2 {
-			expected = computeGatewaySignatureV2(secret, r.Method, r.URL.Path, r.URL.RawQuery, bodyHex, tsStr, nonce, actAs, actAsRole, actAsName, ensureUser, clientIP, sessionIat, version)
+			expected = computeGatewaySignatureV2(secret, r.Method, r.URL.Path, r.URL.RawQuery, bodyHex, tsStr, nonce, actAsRaw, actAsRole, actAsName, ensureUser, clientIP, sessionIat, version)
 		} else {
 			expected = computeGatewaySignature(secret, r.Method, r.URL.Path, r.URL.RawQuery, bodyHex, tsStr, nonce, actAs, actAsRole)
 		}
@@ -362,7 +365,7 @@ func (a *App) gatewayAuthMiddleware(next http.Handler) http.Handler {
 			rawRemoteAddr = r.RemoteAddr
 		}
 		if cfg.GatewayOnlyMode && !isGatewayOnlyExemptPath(r.URL.Path) &&
-			(!isLoopbackRemoteAddr(rawRemoteAddr) || (cfg.TrustedProxyCount == 0 && hasProxyForwardingHeaders(r))) {
+			(!isLoopbackRemoteAddr(rawRemoteAddr) || hasProxyForwardingHeaders(r)) {
 			respondError(w, http.StatusForbidden, "direct access disabled; use the Keaidang Mail gateway")
 			return
 		}

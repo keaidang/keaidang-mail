@@ -52,7 +52,8 @@ export async function signGatewayHeaders(params: {
   const bodyHex = await sha256Hex(params.bodyBytes)
   const actAs = (params.actAs || "").trim().toLowerCase()
   const actAsRole = (params.actAsRole || "").trim().toLowerCase()
-  const actAsName = (params.actAsName || "").trim()
+  const rawActAsName = (params.actAsName || "").replace(/[\x00-\x1F\x7F]+/g, "").trim()
+  const actAsName = /^[\x20-\x7E]*$/.test(rawActAsName) ? rawActAsName : ""
   const ensureUser = params.ensureUser ? "true" : ""
   const clientIP = (params.clientIP || "").trim()
   const sessionIat =

@@ -34,7 +34,60 @@ const (
 	pgpOpenPGPManageURL    = "https://keys.openpgp.org/manage"
 	pgpDiscoverMaxDoHBytes = 256 * 1024
 	pgpDiscoverMaxIdxBytes = 64 * 1024
+	pgpRateWindow          = time.Minute
+	pgpDiscoverRateLimit   = 30
+	pgpPublishRateLimit    = 5
+	pgpRateMaxKeys         = 4096
 )
+
+type pgpRateBucket struct {
+	windowStart time.Time
+	count       int
+}
+
+type pgpRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*pgpRateBucket
+}
+
+func (l *pgpRateLimiter) allow(key string, limit int, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buckets == nil {
+		l.buckets = make(map[string]*pgpRateBucket)
+	}
+	if b, ok := l.buckets[key]; ok {
+		if now.Sub(b.windowStart) >= pgpRateWindow {
+			b.windowStart = now
+			b.count = 1
+			return true
+		}
+		if b.count >= limit {
+			return false
+		}
+		b.count++
+		return true
+	}
+	if len(l.buckets) >= pgpRateMaxKeys {
+		for k, existing := range l.buckets {
+			if now.Sub(existing.windowStart) >= pgpRateWindow {
+				delete(l.buckets, k)
+			}
+		}
+		if len(l.buckets) >= pgpRateMaxKeys {
+			return false
+		}
+	}
+	l.buckets[key] = &pgpRateBucket{windowStart: now, count: 1}
+	return true
+}
+
+func (a *App) pgpNow() time.Time {
+	if a.now != nil {
+		return a.now().UTC()
+	}
+	return time.Now().UTC()
+}
 
 var (
 	pgpDiscoverDomainRE   = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
@@ -42,7 +95,7 @@ var (
 	pgpDiscoverHex16RE    = regexp.MustCompile(`^[0-9a-fA-F]{16}$`)
 	pgpDiscoverNumericRE  = regexp.MustCompile(`^\d+$`)
 	pgpDiscoverRFC3597RE  = regexp.MustCompile(`^\\#\s+(\d+)\s+([0-9a-fA-F\s]+)$`)
-	pgpDiscoverReserved   = []string{".local", ".internal", ".lan", ".localhost", ".arpa"}
+	pgpDiscoverReserved   = []string{".local", ".internal", ".lan", ".localhost", ".arpa", ".invalid", ".onion"}
 	pgpDiscoverHTTPClient = newPGPDiscoverHTTPClient()
 	pgpDiscoverVKSBase    = "https://keys.openpgp.org"
 	pgpDiscoverHKPBase    = "https://keyserver.ubuntu.com/pks/lookup"
@@ -535,8 +588,14 @@ func queryPGPDANE(ctx context.Context, q *parsedPGPDiscoverQuery) ([]pgpDiscover
 }
 
 func (a *App) handlePGPDiscover(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r) == nil {
+	user := currentUser(r)
+	if user == nil {
 		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !a.pgpDiscoverLimiter.allow(user.ID, pgpDiscoverRateLimit, a.pgpNow()) {
+		w.Header().Set("Retry-After", "60")
+		respondError(w, http.StatusTooManyRequests, "too many pgp discovery requests")
 		return
 	}
 	parsed, ok := parsePGPDiscoverQuery(r.URL.Query().Get("q"))
@@ -647,8 +706,14 @@ func normalizePublishStringList(raw []string, maxLen int, lower bool) []string {
 }
 
 func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r) == nil {
+	user := currentUser(r)
+	if user == nil {
 		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !a.pgpPublishLimiter.allow(user.ID, pgpPublishRateLimit, a.pgpNow()) {
+		w.Header().Set("Retry-After", "60")
+		respondError(w, http.StatusTooManyRequests, "too many pgp publish requests")
 		return
 	}
 	var req struct {
@@ -679,6 +744,39 @@ func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
 	filterAddrs := normalizePublishStringList(req.Addresses, 20, true)
 	locale := normalizePublishStringList(req.Locale, 5, false)
 
+	owned := map[string]bool{}
+	if requestVerify {
+		if a.db == nil {
+			respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
+			return
+		}
+		rows, err := a.db.QueryContext(r.Context(), `SELECT address FROM mailboxes WHERE user_id=? AND status='active'`, user.ID)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
+			return
+		}
+		for rows.Next() {
+			var addr string
+			if scanErr := rows.Scan(&addr); scanErr == nil {
+				if norm := normalizeEmail(addr); norm != "" {
+					owned[norm] = true
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
+			return
+		}
+		_ = rows.Close()
+		for _, addr := range filterAddrs {
+			if !owned[addr] {
+				respondError(w, http.StatusForbidden, "mailbox does not belong to user")
+				return
+			}
+		}
+	}
+
 	uploadStatus, uploadJSON, reason := pgpPostJSON(r.Context(), pgpDiscoverVKSBase+"/vks/v1/upload", map[string]any{
 		"keytext": armored,
 	})
@@ -693,21 +791,20 @@ func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if uploadStatus < 200 || uploadStatus >= 300 {
-		upstreamErr, _ := uploadJSON["error"].(string)
-		upstreamErr = strings.TrimSpace(upstreamErr)
-		if upstreamErr == "" {
-			upstreamErr = fmt.Sprintf("keyserver upload failed (http %d)", uploadStatus)
-		}
 		mapped := http.StatusBadGateway
+		msg := "keyserver upload failed"
 		switch uploadStatus {
 		case http.StatusTooManyRequests:
 			mapped = http.StatusTooManyRequests
+			msg = "keyserver rate limit exceeded"
 		case http.StatusServiceUnavailable:
 			mapped = http.StatusServiceUnavailable
+			msg = "keyserver temporarily unavailable"
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:
 			mapped = http.StatusBadRequest
+			msg = "keyserver rejected public key"
 		}
-		respondError(w, mapped, upstreamErr)
+		respondError(w, mapped, msg)
 		return
 	}
 
@@ -734,7 +831,11 @@ func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
 		}
 		var toVerify []string
 		for addr, state := range statusMap {
-			if len(filterSet) > 0 && !filterSet[strings.ToLower(addr)] {
+			lowerAddr := strings.ToLower(strings.TrimSpace(addr))
+			if !owned[lowerAddr] {
+				continue
+			}
+			if len(filterSet) > 0 && !filterSet[lowerAddr] {
 				continue
 			}
 			if state == "unpublished" || state == "none" {
@@ -765,13 +866,10 @@ func (a *App) handlePGPPublish(w http.ResponseWriter, r *http.Request) {
 				}
 				verificationRequested = true
 				requestedAddresses = toVerify
+			} else if vStatus == http.StatusTooManyRequests {
+				verifyError = "verification request rate limited"
 			} else {
-				errMsg, _ := vJSON["error"].(string)
-				errMsg = strings.TrimSpace(errMsg)
-				if errMsg == "" {
-					errMsg = fmt.Sprintf("verification request failed (http %d)", vStatus)
-				}
-				verifyError = errMsg
+				verifyError = "verification request failed"
 			}
 		}
 	}

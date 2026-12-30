@@ -63,12 +63,14 @@ function NodeMetric({ label, value, mono }: NodeMetricProps) {
 export function ClusterNodesPanel({
   nodes,
   loading,
+  canManageBackups = false,
   onRefresh,
   onSelectSettingsNode,
   onOpenNodeBackup,
 }: {
   nodes: GatewayNode[]
   loading: boolean
+  canManageBackups?: boolean
   onRefresh: () => void
   onSelectSettingsNode: (nodeId: string, tab: "base" | "smtp" | "storage") => void
   onOpenNodeBackup: (nodeId: string) => void
@@ -223,15 +225,17 @@ export function ClusterNodesPanel({
                         <Smartphone className="h-3.5 w-3.5" />
                         {uiText("客户端配置")}
                       </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onOpenNodeBackup(node.id)}
-                      >
-                        <HardDrive className="h-3.5 w-3.5" />
-                        {uiText("管理备份")}
-                      </Button>
+                      {canManageBackups && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => onOpenNodeBackup(node.id)}
+                        >
+                          <HardDrive className="h-3.5 w-3.5" />
+                          {uiText("管理备份")}
+                        </Button>
+                      )}
                     </div>
                   </div>
                 </CardContent>
@@ -269,7 +273,7 @@ export function ExternalClientSettingsCard({
       return nodes.map((n) => ({
         key: n.id,
         name: n.name,
-        host: n.mxHost || n.hostname || fallbackHostname || "",
+        host: n.mxHost || n.hostname || (n.isPrimary ? fallbackHostname : "") || "",
         healthy: n.healthy,
         domains: resolveNodeDomains(n, domains),
       }))
@@ -287,6 +291,10 @@ export function ExternalClientSettingsCard({
   }, [nodes, domains, fallbackHostname])
 
   const copyValue = (value: string, itemLabel: string) => {
+    if (!navigator.clipboard?.writeText) {
+      toast({ title: uiText("复制失败") })
+      return
+    }
     void navigator.clipboard
       .writeText(value)
       .then(() => toast({ title: uiMessage("已复制 {0}", [itemLabel]) }))

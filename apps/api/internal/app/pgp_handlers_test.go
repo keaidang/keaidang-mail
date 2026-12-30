@@ -234,8 +234,22 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	pubOther := buildTestArmor("PUBLIC KEY BLOCK", makeTestPacket(6, []byte{4, 0, 0, 0, 2, 22}))
 	encPriv1 := buildTestArmor("PRIVATE KEY BLOCK", makeTestPacket(5, makeV4Ed25519SecretBody(254)))
 	plainPriv := buildTestArmor("PRIVATE KEY BLOCK", makeTestPacket(5, makeV4Ed25519SecretBody(0)))
-	fp1 := strings.Repeat("A", 40)
-	fp2 := strings.Repeat("B", 40)
+	pub1Body, err := extractPrimaryPublicKeyBody(pub1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp1, keyID1, err := deriveOpenPGPFingerprintAndKeyID(pub1Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubOtherBody, err := extractPrimaryPublicKeyBody(pubOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp2, keyID2, err := deriveOpenPGPFingerprintAndKeyID(pubOtherBody)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Provision alice and her owned mailboxes k@alpha.test / k@beta.test.
 	if rec := call(http.MethodGet, "/api/me", "alice@alpha.test", nil); rec.Code != http.StatusOK {
@@ -263,7 +277,7 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	recPlain := call(http.MethodPost, "/api/me/pgp/keys", "alice@alpha.test", map[string]any{
 		"mailboxAddress":             "k@alpha.test",
 		"fingerprint":                fp1,
-		"keyId":                      "0123456789ABCDEF",
+		"keyId":                      keyID1,
 		"algorithm":                  "ecc_curve25519",
 		"publicKeyArmored":           pub1,
 		"encryptedPrivateKeyArmored": plainPriv,
@@ -272,11 +286,23 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 		t.Fatalf("expected 400 for plaintext private key, got %d: %s", recPlain.Code, recPlain.Body.String())
 	}
 
+	// 1a. Mismatched fingerprint metadata on create MUST be rejected with 400.
+	recBadMeta := call(http.MethodPost, "/api/me/pgp/keys", "alice@alpha.test", map[string]any{
+		"mailboxAddress":   "k@alpha.test",
+		"fingerprint":      strings.Repeat("A", 40),
+		"keyId":            keyID1,
+		"algorithm":        "ecc_curve25519",
+		"publicKeyArmored": pub1,
+	})
+	if recBadMeta.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for mismatched fingerprint metadata on create, got %d: %s", recBadMeta.Code, recBadMeta.Body.String())
+	}
+
 	// 1b. Binding a key to another user's mailbox MUST be rejected with 403.
 	recForeign := call(http.MethodPost, "/api/me/pgp/keys", "bob@alpha.test", map[string]any{
 		"mailboxAddress":   "k@alpha.test",
 		"fingerprint":      fp1,
-		"keyId":            "0123456789ABCDEF",
+		"keyId":            keyID1,
 		"algorithm":        "ecc_curve25519",
 		"publicKeyArmored": pub1,
 	})
@@ -286,13 +312,16 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 
 	// 2. Two mailboxes under the same user each keep their own independent default key.
 	var firstKeyID string
-	for idx, item := range []struct{ addr, fp string }{{"k@alpha.test", fp1}, {"k@beta.test", fp2}} {
+	for idx, item := range []struct{ addr, fp, keyID, pub string }{
+		{"k@alpha.test", fp1, keyID1, pub1},
+		{"k@beta.test", fp2, keyID2, pubOther},
+	} {
 		rec := call(http.MethodPost, "/api/me/pgp/keys", "alice@alpha.test", map[string]any{
 			"mailboxAddress":             item.addr,
 			"fingerprint":                item.fp,
-			"keyId":                      "0123456789ABCDEF",
+			"keyId":                      item.keyID,
 			"algorithm":                  "ecc_curve25519",
-			"publicKeyArmored":           pub1,
+			"publicKeyArmored":           item.pub,
 			"encryptedPrivateKeyArmored": encPriv1,
 			"isDefault":                  true,
 		})
@@ -332,7 +361,7 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	recC1 := call(http.MethodPost, "/api/me/pgp/contacts", "alice@alpha.test", map[string]any{
 		"email":            "peer@example.com",
 		"fingerprint":      fp1,
-		"keyId":            "0123456789ABCDEF",
+		"keyId":            keyID1,
 		"algorithm":        "ecc_curve25519",
 		"publicKeyArmored": pub1,
 	})
@@ -342,9 +371,9 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	recC2 := call(http.MethodPost, "/api/me/pgp/contacts", "alice@alpha.test", map[string]any{
 		"email":            "peer@example.com",
 		"fingerprint":      fp2,
-		"keyId":            "FEDCBA9876543210",
+		"keyId":            keyID2,
 		"algorithm":        "ecc_curve25519",
-		"publicKeyArmored": pub1,
+		"publicKeyArmored": pubOther,
 	})
 	if recC2.Code != http.StatusConflict || !strings.Contains(recC2.Body.String(), "fingerprint_mismatch") {
 		t.Fatalf("expected 409 fingerprint_mismatch, got %d: %s", recC2.Code, recC2.Body.String())
@@ -353,7 +382,7 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	// 5. Raw message endpoint returns exact Maildir bytes only to the owner.
 	mbID := newID("mbx")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := a.db.ExecContext(ctx, `INSERT INTO mailboxes(id,user_id,domain_id,local_part,address,display_name,password_hash,quota_mb,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, mbID, aliceID, domID, "alice", "alice@alpha.test", "Alice", "", 1024, "active", now, now)
+	_, err = a.db.ExecContext(ctx, `INSERT INTO mailboxes(id,user_id,domain_id,local_part,address,display_name,password_hash,quota_mb,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, mbID, aliceID, domID, "alice", "alice@alpha.test", "Alice", "", 1024, "active", now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,8 +436,8 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	// 6. Contact keys enforce the schema's source CHECK constraint (discovered keys save as "manual").
 	recBadSrc := call(http.MethodPost, "/api/me/pgp/contacts", "alice@alpha.test", map[string]any{
 		"email":            "peer-wkd@example.com",
-		"fingerprint":      strings.Repeat("A", 40),
-		"keyId":            strings.Repeat("A", 16),
+		"fingerprint":      fp1,
+		"keyId":            keyID1,
 		"algorithm":        "ecc_curve25519",
 		"publicKeyArmored": pub1,
 		"source":           "wkd",
@@ -430,7 +459,7 @@ func TestPGPDiscoverHelpersAndHandler(t *testing.T) {
 	}
 
 	// SSRF / query validation
-	for _, bad := range []string{"", "not-valid", "alice@localhost", "alice@127.0.0.1", "alice@foo.local", "alice@bar.internal", "1234"} {
+	for _, bad := range []string{"", "not-valid", "alice@localhost", "alice@127.0.0.1", "alice@foo.local", "alice@bar.internal", "alice@foo.invalid", "alice@bar.onion", "1234"} {
 		if _, ok := parsePGPDiscoverQuery(bad); ok {
 			t.Fatalf("expected invalid query to be rejected: %q", bad)
 		}
@@ -510,6 +539,23 @@ func TestPGPDiscoverHelpersAndHandler(t *testing.T) {
 			t.Fatalf("missing source %s in response: %+v", src, payload.Items)
 		}
 	}
+	// Rate limit: 30/min per user.
+	for i := 1; i < pgpDiscoverRateLimit; i++ {
+		r2 := httptest.NewRequest(http.MethodGet, "/api/me/pgp/discover?q=alice@example.test&sources=openpgp", nil)
+		r2 = r2.WithContext(context.WithValue(r2.Context(), userContextKey, &User{ID: "u1", Email: "alice@alpha.test"}))
+		w2 := httptest.NewRecorder()
+		a.handlePGPDiscover(w2, r2)
+		if w2.Code != http.StatusOK {
+			t.Fatalf("discover request %d failed: %d", i+1, w2.Code)
+		}
+	}
+	rOver := httptest.NewRequest(http.MethodGet, "/api/me/pgp/discover?q=alice@example.test&sources=openpgp", nil)
+	rOver = rOver.WithContext(context.WithValue(rOver.Context(), userContextKey, &User{ID: "u1", Email: "alice@alpha.test"}))
+	wOver := httptest.NewRecorder()
+	a.handlePGPDiscover(wOver, rOver)
+	if wOver.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after %d discover requests, got %d", pgpDiscoverRateLimit, wOver.Code)
+	}
 }
 
 func TestPGPPublishHandler(t *testing.T) {
@@ -520,16 +566,24 @@ func TestPGPPublishHandler(t *testing.T) {
 	samplePriv := buildTestArmor("PRIVATE KEY BLOCK", makeTestPacket(5, []byte{4, 0, 0, 0, 1, 22, 1, 2}))
 
 	verifyCalls := 0
+	var lastVerifiedAddrs []string
+	uploadStatus := http.StatusOK
+	uploadBody := `{"key_fpr":"0123456789abcdef0123456789abcdef01234567","token":"tok_1","status":{"alice@example.test":"unpublished","victim@example.test":"unpublished"}}`
 	pgpDiscoverHTTPClient = &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			rec := httptest.NewRecorder()
 			rec.Header().Set("Content-Type", "application/json")
 			switch r.URL.String() {
 			case "https://keys.openpgp.org/vks/v1/upload":
-				rec.WriteHeader(http.StatusOK)
-				_, _ = rec.WriteString(`{"key_fpr":"0123456789abcdef0123456789abcdef01234567","token":"tok_1","status":{"alice@example.test":"unpublished"}}`)
+				rec.WriteHeader(uploadStatus)
+				_, _ = rec.WriteString(uploadBody)
 			case "https://keys.openpgp.org/vks/v1/request-verify":
 				verifyCalls++
+				var p struct {
+					Addresses []string `json:"addresses"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&p)
+				lastVerifiedAddrs = p.Addresses
 				rec.WriteHeader(http.StatusOK)
 				_, _ = rec.WriteString(`{"key_fpr":"0123456789abcdef0123456789abcdef01234567","token":"tok_1","status":{"alice@example.test":"pending"}}`)
 			default:
@@ -539,7 +593,17 @@ func TestPGPPublishHandler(t *testing.T) {
 		}),
 	}
 
-	a := &App{}
+	a := newTestApp(t)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.db.Exec(`INSERT INTO users(id,email,display_name,role,password_hash,disabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, "u1", "alice@alpha.test", "Alice", "user", "x", 0, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO domains(id,name,status,dkim_selector,dkim_public_key,dkim_private_key,dns_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, "dom_pub", "example.test", "active", "lanqin", "", "", "unchecked", now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO mailboxes(id,user_id,domain_id,local_part,address,display_name,password_hash,quota_mb,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, "mbx_pub", "u1", "dom_pub", "alice", "alice@example.test", "Alice", "", 1024, "active", now, now); err != nil {
+		t.Fatal(err)
+	}
 	callPublish := func(body map[string]any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPost, "/api/me/pgp/publish", bytes.NewReader(raw))
@@ -554,15 +618,37 @@ func TestPGPPublishHandler(t *testing.T) {
 		t.Fatalf("expected 400 for private key, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Upload + auto request-verify
+	// Reject explicit unowned address with 403 before calling request-verify
+	if rec := callPublish(map[string]any{"publicKeyArmored": samplePub, "requestVerify": true, "addresses": []string{"victim@example.test"}}); rec.Code != http.StatusForbidden || verifyCalls != 0 {
+		t.Fatalf("expected 403 for unowned address, got code=%d verifyCalls=%d body=%s", rec.Code, verifyCalls, rec.Body.String())
+	}
+
+	// Upload + auto request-verify filters implicit status map to owned mailboxes only
 	rec := callPublish(map[string]any{"publicKeyArmored": samplePub, "requestVerify": true})
 	if rec.Code != http.StatusOK || verifyCalls != 1 || !strings.Contains(rec.Body.String(), `"pending"`) {
 		t.Fatalf("unexpected publish response: code=%d verifyCalls=%d body=%s", rec.Code, verifyCalls, rec.Body.String())
+	}
+	if len(lastVerifiedAddrs) != 1 || lastVerifiedAddrs[0] != "alice@example.test" {
+		t.Fatalf("expected only owned mailbox in request-verify, got %v", lastVerifiedAddrs)
 	}
 
 	// Upload without request-verify
 	rec2 := callPublish(map[string]any{"publicKeyArmored": samplePub, "requestVerify": false})
 	if rec2.Code != http.StatusOK || verifyCalls != 1 || !strings.Contains(rec2.Body.String(), `"unpublished"`) {
 		t.Fatalf("unexpected publish no-verify response: code=%d verifyCalls=%d body=%s", rec2.Code, verifyCalls, rec2.Body.String())
+	}
+
+	// Upstream error text is NOT echoed verbatim
+	uploadStatus = http.StatusBadRequest
+	uploadBody = `{"error":"SECRET_UPSTREAM_INTERNAL_DETAIL"}`
+	recErr := callPublish(map[string]any{"publicKeyArmored": samplePub, "requestVerify": false})
+	if recErr.Code != http.StatusBadRequest || strings.Contains(recErr.Body.String(), "SECRET_UPSTREAM_INTERNAL_DETAIL") {
+		t.Fatalf("expected sanitized 400 error, got code=%d body=%s", recErr.Code, recErr.Body.String())
+	}
+
+	// 6th publish call within 1 minute returns 429
+	recLimit := callPublish(map[string]any{"publicKeyArmored": samplePub, "requestVerify": false})
+	if recLimit.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after %d publish requests, got %d: %s", pgpPublishRateLimit, recLimit.Code, recLimit.Body.String())
 	}
 }

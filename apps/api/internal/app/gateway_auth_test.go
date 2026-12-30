@@ -438,7 +438,7 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 		t.Fatalf("expected 200 for scoped sync-cursor, got %d: %s", recCursorUser.Code, recCursorUser.Body.String())
 	}
 
-	// 22. GatewayOnlyMode checks original TCP peer even when TrustedProxyCount > 0
+	// 22. GatewayOnlyMode checks original TCP peer and rejects proxied loopback even when TrustedProxyCount > 0
 	prevCfg := a.config()
 	proxyCfg := prevCfg
 	proxyCfg.TrustedProxyCount = 1
@@ -454,11 +454,33 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	if recSpoofedXFF.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for spoofed X-Forwarded-For loopback bypass, got %d", recSpoofedXFF.Code)
 	}
+	for _, hdr := range []string{"X-Forwarded-For", "True-Client-IP", "EO-Connecting-IP"} {
+		reqProxiedLoop := httptest.NewRequest(http.MethodGet, "/api/public/settings", nil)
+		reqProxiedLoop.RemoteAddr = "127.0.0.1:43210"
+		reqProxiedLoop.Header.Set(hdr, "203.0.113.99")
+		recProxiedLoop := httptest.NewRecorder()
+		proxyRouter.ServeHTTP(recProxiedLoop, reqProxiedLoop)
+		if recProxiedLoop.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for loopback with %s and TrustedProxyCount=1, got %d", hdr, recProxiedLoop.Code)
+		}
+	}
 	reqV1Blocked := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	signGatewayTestReq(t, reqV1Blocked, secret, "alice@example.com", "user", nil)
 	recV1Blocked := httptest.NewRecorder()
 	proxyRouter.ServeHTTP(recV1Blocked, reqV1Blocked)
 	if recV1Blocked.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for V1 signature when GatewayRequireV2=true, got %d", recV1Blocked.Code)
+	}
+	// 23. V2 HMAC uses raw lower-trimmed actAs (parity with signer.ts); DB lookup still uses normalizeEmail
+	reqV2RawActAs := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	signGatewayTestReqV2(t, reqV2RawActAs, secret, "alice@example.com.", "user", "Alice Shadow", "", "198.51.100.7", strconv.FormatInt(revokedMs+5, 10), "2", nil)
+	recV2RawActAs := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recV2RawActAs, reqV2RawActAs)
+	if recV2RawActAs.Code != http.StatusOK {
+		t.Fatalf("expected 200 for V2 signature using raw lower-trimmed actAs, got %d: %s", recV2RawActAs.Code, recV2RawActAs.Body.String())
+	}
+	// 24. Backup body cap lowered to 1 MiB
+	if got := gatewayMaxBodyBytesForPath("/api/admin/backups/snapshots"); got != 1<<20 {
+		t.Fatalf("expected 1 MiB backup body cap, got %d", got)
 	}
 }
