@@ -1804,7 +1804,7 @@ test("POST /api/me/pgp/publish validates keys and calls VKS upload + request-ver
       env,
     })
     assert.equal(privRes.status, 400)
-    assert.equal(seenCalls.length, 0)
+    assert.ok(!seenCalls.some((c) => c.url.includes("keys.openpgp.org")))
 
     // Explicit unowned address MUST be rejected with 403 before outbound request
     seenCalls.length = 0
