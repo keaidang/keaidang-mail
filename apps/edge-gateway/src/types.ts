@@ -66,6 +66,12 @@ export function getKV(env: EdgeEnv): KVNamespaceLike | null {
   return null
 }
 
+function normalizeNodeLabel(raw: string | undefined, fallback: string): string {
+  const trimmed = String(raw || "").trim()
+  if (!trimmed || /[^\x20-\x7E]/.test(trimmed)) return fallback
+  return trimmed
+}
+
 export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   const globalPresign = String(env.PRESIGN_HMAC_KEY || "").trim()
   if (env.KEAIDANG_NODES_JSON) {
@@ -76,7 +82,10 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
           .filter((n) => n && n.id && n.originUrl && n.gatewaySecret)
           .map((n) => ({
             id: String(n.id).trim(),
-            name: String(n.name || n.id).trim(),
+            name: normalizeNodeLabel(
+              n.name,
+              n.id === "sg" ? "SGP" : n.id === "us" ? "BUF" : String(n.id).trim()
+            ),
             region: String(n.region || "").trim(),
             mxHost: String(n.mxHost || "").trim(),
             originUrl: String(n.originUrl).replace(/\/+$/, ""),
@@ -94,7 +103,7 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   if (env.NODE_SG_ORIGIN_URL && env.NODE_SG_GATEWAY_SECRET) {
     nodes.push({
       id: "sg",
-      name: String(env.NODE_SG_NAME || "SGP"),
+      name: normalizeNodeLabel(env.NODE_SG_NAME, "SGP"),
       region: String(env.NODE_SG_REGION || "SGP"),
       mxHost: String(env.NODE_SG_MX_HOST || ""),
       originUrl: String(env.NODE_SG_ORIGIN_URL).replace(/\/+$/, ""),
@@ -106,7 +115,7 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   if (env.NODE_US_ORIGIN_URL && env.NODE_US_GATEWAY_SECRET) {
     nodes.push({
       id: "us",
-      name: String(env.NODE_US_NAME || "BUF"),
+      name: normalizeNodeLabel(env.NODE_US_NAME, "BUF"),
       region: String(env.NODE_US_REGION || "BUF"),
       mxHost: String(env.NODE_US_MX_HOST || ""),
       originUrl: String(env.NODE_US_ORIGIN_URL).replace(/\/+$/, ""),

@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { handleGatewayRequest, resetGatewayCachesForTest } from "./router.ts"
 import { encodeCompositeId, parseCompositeId, prefixIdsDeep, stripIdsDeep } from "./composite-id.ts"
-import type { EdgeEnv, KVNamespaceLike } from "./types.ts"
+import { loadNodesFromEnv, type EdgeEnv, type KVNamespaceLike } from "./types.ts"
 
 function createMemoryKV(): KVNamespaceLike {
   const store = new Map<string, string>()
@@ -1490,4 +1490,28 @@ test("security hardening: session cookie/secret guards, fresh admin recheck, dom
   } finally {
     globalThis.fetch = origFetch
   }
+})
+
+test("loadNodesFromEnv normalizes non-ASCII or empty node labels to SGP and BUF", () => {
+  const localized = loadNodesFromEnv({
+    NODE_SG_ORIGIN_URL: "https://sg.example.test",
+    NODE_SG_GATEWAY_SECRET: "sg-secret-1234567890",
+    NODE_SG_NAME: "节点一",
+    NODE_US_ORIGIN_URL: "https://us.example.test",
+    NODE_US_GATEWAY_SECRET: "us-secret-1234567890",
+    NODE_US_NAME: "节点二",
+  })
+  assert.equal(localized.find((n) => n.id === "sg")?.name, "SGP")
+  assert.equal(localized.find((n) => n.id === "us")?.name, "BUF")
+
+  const ascii = loadNodesFromEnv({
+    NODE_SG_ORIGIN_URL: "https://sg.example.test",
+    NODE_SG_GATEWAY_SECRET: "sg-secret-1234567890",
+    NODE_SG_NAME: "Node A",
+    NODE_US_ORIGIN_URL: "https://us.example.test",
+    NODE_US_GATEWAY_SECRET: "us-secret-1234567890",
+    NODE_US_NAME: "Node B",
+  })
+  assert.equal(ascii.find((n) => n.id === "sg")?.name, "Node A")
+  assert.equal(ascii.find((n) => n.id === "us")?.name, "Node B")
 })
