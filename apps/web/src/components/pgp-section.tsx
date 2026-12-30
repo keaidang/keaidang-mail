@@ -80,7 +80,7 @@ import {
   setAutoLockMinutes,
   setDefaultStorageMode,
 } from "@/lib/pgp/vault"
-import { ApiError, errorMessage } from "@/lib/ui-errors"
+import { errorMessage } from "@/lib/ui-errors"
 import { useToast } from "@/hooks/use-toast"
 
 type UserKeyKDFInfo = { s2kType?: string; s2kMemoryMiB?: number }
