@@ -93,6 +93,10 @@ export function ClusterNodesPanel({
             const bkpCount = node.backupDestinationCount ?? 0
             const bkpActive = node.activeBackupDestinationCount ?? 0
             const bkpTypes = node.backupDestinationTypes || []
+            const bkpSummary =
+              bkpCount > 0
+                ? uiText("已配置 {0} 个（启用 {1}）", [String(bkpCount), String(bkpActive)])
+                : uiText("未配置")
             return (
               <Card key={node.id} className="flex flex-col">
                 <CardHeader className="space-y-3 pb-3">
@@ -158,14 +162,7 @@ export function ClusterNodesPanel({
                       </div>
                       <div className="rounded-md border bg-muted/15 p-2.5">
                         <div className="text-xs text-muted-foreground">{uiText("备份地点")}</div>
-                        <div className="mt-0.5 text-xs font-medium">
-                          {bkpCount > 0
-                            ? uiText("已配置 {0} 个（启用 {1}）", [
-                                String(bkpCount),
-                                String(bkpActive),
-                              ])
-                            : uiText("未配置")}
-                        </div>
+                        <div className="mt-0.5 text-xs font-medium">{bkpSummary}</div>
                       </div>
                     </div>
 

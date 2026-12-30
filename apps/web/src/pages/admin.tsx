@@ -3896,6 +3896,9 @@ function TestSMTPDialog({
 
   const { toast } = useToast()
   const [open, setOpen] = React.useState(false)
+  const dialogTitle = targetNodeName
+    ? uiText("SMTP 测试发送（{0}）", [targetNodeName])
+    : uiText("SMTP 测试发送")
   const test = useMutation({
     mutationFn: (form: FormData) =>
       api.testSMTPForNode(targetNodeId, { to: String(form.get("to") || "") }),
@@ -3914,11 +3917,7 @@ function TestSMTPDialog({
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>
-            {targetNodeName
-              ? uiText("SMTP 测试发送（{0}）", [targetNodeName])
-              : uiText("SMTP 测试发送")}
-          </DialogTitle>
+          <DialogTitle>{dialogTitle}</DialogTitle>
         </DialogHeader>
         <form
           className="space-y-4"
