@@ -15,8 +15,10 @@ import type {
   PGPDiscoveredPublicKey,
   PGPGeneratedKeyPair,
   PGPKeyAlgorithm,
+  PGPKeyKDF,
   PGPKeyMetadata,
   PGPLookupEntry,
+  PGPReencryptKeyResult,
   PGPSignatureStatus,
   PGPWorkerResponse,
 } from "./types"
@@ -123,8 +125,9 @@ export async function generatePGPKeyPair(params: {
   passphrase: string
   algorithm: PGPKeyAlgorithm
   expiryDays: number
+  kdf?: PGPKeyKDF
 }): Promise<PGPGeneratedKeyPair> {
-  const timeoutMs = params.algorithm === "rsa_4096" ? 120_000 : 45_000
+  const timeoutMs = params.algorithm === "rsa_4096" ? 120_000 : 60_000
   return callWorker<PGPGeneratedKeyPair>(
     "generateKey",
     {
@@ -133,13 +136,39 @@ export async function generatePGPKeyPair(params: {
       passphrase: params.passphrase,
       algorithm: params.algorithm,
       expirySeconds: params.expiryDays > 0 ? params.expiryDays * 86_400 : 0,
+      kdf: params.kdf || "argon2",
     },
     timeoutMs
   )
 }
 
+export async function reencryptPGPPrivateKey(params: {
+  armoredPrivateKey: string
+  currentPassphrase: string
+  newPassphrase: string
+  kdf?: PGPKeyKDF
+}): Promise<PGPReencryptKeyResult> {
+  return callWorker<PGPReencryptKeyResult>(
+    "reencryptKey",
+    {
+      armoredPrivateKey: params.armoredPrivateKey,
+      currentPassphrase: params.currentPassphrase,
+      newPassphrase: params.newPassphrase,
+      kdf: params.kdf || "argon2",
+    },
+    60_000
+  )
+}
+
 export async function inspectPGPKey(armoredKey: string): Promise<PGPKeyMetadata> {
   return callWorker<PGPKeyMetadata>("inspectKey", { armoredKey })
+}
+
+export async function inspectPGPPublicKeyBundle(input: {
+  armoredKeys?: string
+  keyDataBase64?: string
+}): Promise<Array<PGPKeyMetadata & { armored: string }>> {
+  return callWorker<Array<PGPKeyMetadata & { armored: string }>>("inspectKeys", input)
 }
 
 export async function unlockPGPPrivateKey(

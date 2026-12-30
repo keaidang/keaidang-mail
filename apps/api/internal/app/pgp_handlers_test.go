@@ -3,9 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -328,5 +330,115 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	recRawBob := call(http.MethodGet, "/api/mail/messages/"+msgID+"/raw", "bob@alpha.test", nil)
 	if recRawBob.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for non-owner raw fetch, got %d", recRawBob.Code)
+	}
+
+	// 6. Contact keys accept discovery sources ("wkd", "keyserver", "dane").
+	for i, src := range []string{"wkd", "keyserver", "dane"} {
+		fpSrc := strings.Repeat(string(rune('A'+i)), 40)
+		recSrc := call(http.MethodPost, "/api/me/pgp/contacts", "alice@alpha.test", map[string]any{
+			"email":            "peer-" + src + "@example.com",
+			"fingerprint":      fpSrc,
+			"keyId":            fpSrc[24:],
+			"algorithm":        "ecc_curve25519",
+			"publicKeyArmored": pub1,
+			"source":           src,
+		})
+		if recSrc.Code != http.StatusCreated {
+			t.Fatalf("create contact key with source %s failed: %d %s", src, recSrc.Code, recSrc.Body.String())
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPGPDiscoverHelpersAndHandler(t *testing.T) {
+	// GnuPG WKD vector for "joe.doe"
+	sum := sha1.Sum([]byte("joe.doe"))
+	if got := zBase32Encode(sum[:]); got != "iy9q119eutrkn8s1mk4r39qejnbu3n5q" {
+		t.Fatalf("unexpected zBase32 vector: %s", got)
+	}
+
+	// SSRF / query validation
+	for _, bad := range []string{"", "not-valid", "alice@localhost", "alice@127.0.0.1", "alice@foo.local", "alice@bar.internal", "1234"} {
+		if _, ok := parsePGPDiscoverQuery(bad); ok {
+			t.Fatalf("expected invalid query to be rejected: %q", bad)
+		}
+	}
+	if q, ok := parsePGPDiscoverQuery("Alice@Example.TEST"); !ok || q.QueryType != "email" || q.Query != "alice@example.test" {
+		t.Fatalf("unexpected email parse: %+v ok=%v", q, ok)
+	}
+	if q, ok := parsePGPDiscoverQuery("0x0123456789abcdef0123456789abcdef01234567"); !ok || q.QueryType != "fingerprint" {
+		t.Fatalf("unexpected fingerprint parse: %+v ok=%v", q, ok)
+	}
+	if q, ok := parsePGPDiscoverQuery("0123456789abcdef"); !ok || q.QueryType != "keyid" {
+		t.Fatalf("unexpected keyid parse: %+v ok=%v", q, ok)
+	}
+	for _, ip := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "100.64.0.1", "169.254.169.254", "::1"} {
+		if isPublicPGPDiscoverIP(net.ParseIP(ip)) {
+			t.Fatalf("expected non-public IP to be blocked: %s", ip)
+		}
+	}
+	if !isPublicPGPDiscoverIP(net.ParseIP("1.1.1.1")) {
+		t.Fatal("expected 1.1.1.1 to be allowed")
+	}
+
+	// Handler integration with mocked HTTP client
+	origClient := pgpDiscoverHTTPClient
+	t.Cleanup(func() { pgpDiscoverHTTPClient = origClient })
+	sampleArmor := buildTestArmor("PUBLIC KEY BLOCK", makeTestPacket(6, []byte{4, 0, 0, 0, 1, 22, 1, 2}))
+	binaryHex := "990104000102"
+	binaryBytes := []byte{0x99, 0x01, 0x04, 0x00, 0x01, 0x02}
+	pgpDiscoverHTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			u := r.URL.String()
+			resp := func(code int, body []byte) *http.Response {
+				rec := httptest.NewRecorder()
+				rec.WriteHeader(code)
+				_, _ = rec.Write(body)
+				return rec.Result()
+			}
+			switch {
+			case strings.HasPrefix(u, "https://openpgpkey.example.test/"):
+				return resp(http.StatusNotFound, nil), nil
+			case strings.HasPrefix(u, "https://example.test/.well-known/openpgpkey/hu/"):
+				return resp(http.StatusOK, binaryBytes), nil
+			case strings.HasPrefix(u, "https://keys.openpgp.org/vks/v1/by-email/"):
+				return resp(http.StatusOK, []byte(sampleArmor)), nil
+			case strings.Contains(u, "keyserver.ubuntu.com/pks/lookup?op=index"):
+				return resp(http.StatusOK, []byte("pub:0123456789ABCDEF:1:4096:1700000000::\n")), nil
+			case strings.Contains(u, "keyserver.ubuntu.com/pks/lookup?op=get"):
+				return resp(http.StatusOK, []byte(sampleArmor)), nil
+			case strings.HasPrefix(u, "https://cloudflare-dns.com/dns-query?"):
+				return resp(http.StatusOK, []byte(`{"Answer":[{"type":61,"data":"\\# 6 `+binaryHex+`"}]}`)), nil
+			default:
+				return resp(http.StatusNotFound, nil), nil
+			}
+		}),
+	}
+
+	a := &App{}
+	req := httptest.NewRequest(http.MethodGet, "/api/me/pgp/discover?q=alice@example.test&sources=wkd,openpgp,hkp,dane", nil)
+	req = req.WithContext(context.WithValue(req.Context(), userContextKey, &User{ID: "u1", Email: "alice@alpha.test"}))
+	rec := httptest.NewRecorder()
+	a.handlePGPDiscover(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Items []pgpDiscoverItem `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, it := range payload.Items {
+		found[it.Source] = true
+	}
+	for _, src := range []string{"wkd", "openpgp", "hkp", "dane"} {
+		if !found[src] {
+			t.Fatalf("missing source %s in response: %+v", src, payload.Items)
+		}
 	}
 }

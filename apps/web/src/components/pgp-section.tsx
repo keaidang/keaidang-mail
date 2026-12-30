@@ -10,11 +10,13 @@ import {
   LockOpen,
   Plus,
   QrCode,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Trash2,
   Upload,
 } from "lucide-react"
+import { PGPKeySearchDialog } from "@/components/pgp-key-search-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -47,12 +49,18 @@ import {
   inspectPGPKey,
   lockAllPGPKeys,
   lockPGPKey,
+  reencryptPGPPrivateKey,
   revokePGPPublicKey,
   subscribePGPUnlocked,
   unlockPGPPrivateKey,
 } from "@/lib/pgp/client"
 import { formatFingerprint } from "@/lib/pgp/mime"
-import type { PGPAutoLockMinutes, PGPGeneratedKeyPair, PGPKeyAlgorithm } from "@/lib/pgp/types"
+import type {
+  PGPAutoLockMinutes,
+  PGPGeneratedKeyPair,
+  PGPKeyAlgorithm,
+  PGPKeyKDF,
+} from "@/lib/pgp/types"
 import {
   deleteLocalEncryptedPrivateKey,
   getAutoLockMinutes,
@@ -110,6 +118,12 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   } | null>(null)
   const [importKeyOpen, setImportKeyOpen] = React.useState(false)
   const [importContactOpen, setImportContactOpen] = React.useState(false)
+  const [searchContactOpen, setSearchContactOpen] = React.useState(false)
+  const [contactFilter, setContactFilter] = React.useState("")
+  const [reencryptTarget, setReencryptTarget] = React.useState<PGPUserKey | null>(null)
+  const [keyKdfInfo, setKeyKdfInfo] = React.useState<
+    Record<string, { s2kType?: string; s2kMemoryMiB?: number }>
+  >({})
   const [unlockTarget, setUnlockTarget] = React.useState<PGPUserKey | null>(null)
   const [unlockPassphrase, setUnlockPassphrase] = React.useState("")
   const [qrKey, setQrKey] = React.useState<{
@@ -159,6 +173,54 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
     }
     return Array.from(map.entries())
   }, [userKeys.data?.items])
+
+  const contactItems = React.useMemo(
+    () => contactKeys.data?.items || [],
+    [contactKeys.data?.items]
+  )
+  const existingContactFps = React.useMemo(
+    () => new Set(contactItems.map((c) => c.fingerprint.toUpperCase())),
+    [contactItems]
+  )
+  const filteredContactKeys = React.useMemo(() => {
+    const q = contactFilter.trim().toLowerCase()
+    if (!q) return contactItems
+    return contactItems.filter(
+      (item) =>
+        item.email.toLowerCase().includes(q) ||
+        item.displayName.toLowerCase().includes(q) ||
+        item.fingerprint.toLowerCase().includes(q) ||
+        item.keyId.toLowerCase().includes(q) ||
+        item.source.toLowerCase().includes(q)
+    )
+  }, [contactItems, contactFilter])
+
+  React.useEffect(() => {
+    const list = userKeys.data?.items || []
+    if (list.length === 0) return
+    let cancelled = false
+    void (async () => {
+      const next: Record<string, { s2kType?: string; s2kMemoryMiB?: number }> = {}
+      for (const item of list) {
+        try {
+          const armored =
+            item.encryptedPrivateKeyArmored ||
+            (await getLocalEncryptedPrivateKey(user.id, item.mailboxAddress, item.fingerprint))
+          if (!armored) continue
+          const meta = await inspectPGPKey(armored)
+          if (meta.s2kType) {
+            next[item.id] = { s2kType: meta.s2kType, s2kMemoryMiB: meta.s2kMemoryMiB }
+          }
+        } catch {
+          // Ignore uninspectable private key blocks.
+        }
+      }
+      if (!cancelled) setKeyKdfInfo(next)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [userKeys.data?.items, localFps, user.id])
 
   const copyText = (value: string, label: string) => {
     void navigator.clipboard
@@ -447,6 +509,18 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                             <Badge variant="secondary">
                               {item.hasPrivateKeyBackup ? uiText("加密云同步") : uiText("仅本地")}
                             </Badge>
+                            {keyKdfInfo[item.id]?.s2kType === "argon2" && (
+                              <Badge variant="outline">
+                                {uiText("Argon2id · {0} MiB", [
+                                  String(keyKdfInfo[item.id]?.s2kMemoryMiB || 64),
+                                ])}
+                              </Badge>
+                            )}
+                            {keyKdfInfo[item.id]?.s2kType === "iterated" && (
+                              <Badge variant="secondary">
+                                {uiText("Iterated SHA-256 · 建议升级")}
+                              </Badge>
+                            )}
                             {isUnlocked && (
                               <Badge variant="outline">
                                 <LockOpen className="mr-1 h-3 w-3" />
@@ -571,6 +645,17 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                                 ? uiText("转为仅本地")
                                 : uiText("开启云同步")}
                             </Button>
+                            {!item.revokedAt && (item.hasPrivateKeyBackup || hasLocal) && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setReencryptTarget(item)}
+                              >
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                {uiText("升级保护")}
+                              </Button>
+                            )}
                             {!item.revokedAt && (
                               <Button
                                 type="button"
@@ -631,23 +716,49 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
             <CheckCircle2 className="h-5 w-5" />
             {uiText("联系人公钥簿")}
           </CardTitle>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setImportContactOpen(true)}
-          >
-            <Plus className="h-4 w-4" />
-            {uiText("导入联系人公钥")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setSearchContactOpen(true)}
+            >
+              <Search className="h-4 w-4" />
+              {uiText("在线搜索公钥")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setImportContactOpen(true)}
+            >
+              <Plus className="h-4 w-4" />
+              {uiText("导入联系人公钥")}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          {(contactKeys.data?.items || []).length === 0 ? (
+          {contactItems.length > 0 && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={contactFilter}
+                onChange={(e) => setContactFilter(e.target.value)}
+                placeholder={uiText("搜索已导入联系人（邮箱、备注、指纹、Key ID）")}
+                className="pl-9"
+              />
+            </div>
+          )}
+          {contactItems.length === 0 ? (
             <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
               {uiText("尚未导入任何联系人公钥")}
             </div>
+          ) : filteredContactKeys.length === 0 ? (
+            <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+              {uiText("未匹配到符合条件的联系人公钥")}
+            </div>
           ) : (
-            (contactKeys.data?.items || []).map((item: PGPContactKey) => (
+            filteredContactKeys.map((item: PGPContactKey) => (
               <div key={item.id} className="space-y-2 rounded-md border p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -846,6 +957,28 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
         }}
       />
 
+      <PGPKeySearchDialog
+        open={searchContactOpen}
+        onOpenChange={setSearchContactOpen}
+        existingFingerprints={existingContactFps}
+        onImported={() => {
+          qc.invalidateQueries({ queryKey: ["pgp-contact-keys"] })
+        }}
+      />
+
+      <ReencryptKeyDialog
+        target={reencryptTarget}
+        userId={user.id}
+        onOpenChange={(next) => {
+          if (!next) setReencryptTarget(null)
+        }}
+        onUpdated={() => {
+          setReencryptTarget(null)
+          void refreshLocalKeys()
+          qc.invalidateQueries({ queryKey: ["pgp-user-keys"] })
+        }}
+      />
+
       <Dialog open={!!unlockTarget} onOpenChange={(v) => !v && setUnlockTarget(null)}>
         <DialogContent className="sm:max-w-md">
           <form className="space-y-4" onSubmit={handleUnlockSubmit}>
@@ -975,6 +1108,7 @@ function GenerateKeyDialog({
   const [mailboxAddress, setMailboxAddress] = React.useState("")
   const [displayName, setDisplayName] = React.useState("")
   const [algorithm, setAlgorithm] = React.useState<PGPKeyAlgorithm>("ecc_curve25519")
+  const [kdf, setKdf] = React.useState<PGPKeyKDF>("argon2")
   const [expiryDays, setExpiryDays] = React.useState("730")
   const [storageMode, setStorageMode] = React.useState<"cloud" | "local">(defaultStorageMode)
   const [passphrase, setPassphrase] = React.useState("")
@@ -1011,6 +1145,7 @@ function GenerateKeyDialog({
         passphrase,
         algorithm,
         expiryDays: Number(expiryDays) || 0,
+        kdf,
       })
       if (storageMode === "local") {
         await saveLocalEncryptedPrivateKey({
@@ -1112,6 +1247,22 @@ function GenerateKeyDialog({
                 </SelectContent>
               </Select>
             </div>
+          </div>
+          <div className="space-y-2">
+            <Label>{uiText("私钥保护算法（慢哈希）")}</Label>
+            <Select value={kdf} onValueChange={(v) => setKdf(v as PGPKeyKDF)}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="argon2">
+                  {uiText("Argon2id 64 MiB（推荐，强抗 GPU 爆破）")}
+                </SelectItem>
+                <SelectItem value="iterated_compat">
+                  {uiText("高强度 Iterated SHA-256（兼容旧版 GPG）")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
           <div className="space-y-2">
             <Label>{uiText("密钥口令（不可找回）")}</Label>
@@ -1397,6 +1548,169 @@ function ImportContactKeyDialog({
             </Button>
             <Button type="submit" disabled={pending}>
               {uiText("导入公钥")}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ReencryptKeyDialog({
+  target,
+  userId,
+  onOpenChange,
+  onUpdated,
+}: {
+  target: PGPUserKey | null
+  userId: string
+  onOpenChange: (open: boolean) => void
+  onUpdated: () => void
+}) {
+  useUiLanguage()
+  const { toast } = useToast()
+  const [currentPassphrase, setCurrentPassphrase] = React.useState("")
+  const [newPassphrase, setNewPassphrase] = React.useState("")
+  const [confirm, setConfirm] = React.useState("")
+  const [kdf, setKdf] = React.useState<PGPKeyKDF>("argon2")
+  const [pending, setPending] = React.useState(false)
+
+  React.useEffect(() => {
+    if (target) {
+      setCurrentPassphrase("")
+      setNewPassphrase("")
+      setConfirm("")
+      setKdf("argon2")
+    }
+  }, [target])
+
+  const strength = evaluatePassphraseStrength(newPassphrase)
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!target) return
+    if (newPassphrase.length < 8) {
+      toast({ title: uiText("新口令至少 8 位") })
+      return
+    }
+    if (newPassphrase !== confirm) {
+      toast({ title: uiText("两次输入的新口令不一致") })
+      return
+    }
+    setPending(true)
+    try {
+      const localArmored = await getLocalEncryptedPrivateKey(
+        userId,
+        target.mailboxAddress,
+        target.fingerprint
+      )
+      const sourceArmored = target.encryptedPrivateKeyArmored || localArmored || ""
+      if (!sourceArmored) {
+        toast({ title: uiText("当前设备未找到加密私钥") })
+        return
+      }
+      const res = await reencryptPGPPrivateKey({
+        armoredPrivateKey: sourceArmored,
+        currentPassphrase,
+        newPassphrase,
+        kdf,
+      })
+      if (localArmored) {
+        await saveLocalEncryptedPrivateKey({
+          userId,
+          mailboxAddress: target.mailboxAddress,
+          fingerprint: target.fingerprint,
+          encryptedPrivateKeyArmored: res.encryptedPrivateKeyArmored,
+        })
+      }
+      if (target.hasPrivateKeyBackup) {
+        await api.updatePGPUserKey(target.id, {
+          encryptedPrivateKeyArmored: res.encryptedPrivateKeyArmored,
+        })
+      }
+      toast({ title: uiText("私钥保护已更新（公钥与指纹不变）") })
+      onUpdated()
+    } catch (err) {
+      toast({ title: uiText("更新私钥保护失败"), description: errorMessage(err) })
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <Dialog open={!!target} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <form className="space-y-4" onSubmit={submit}>
+          <DialogHeader>
+            <DialogTitle>{uiText("升级私钥保护 / 修改口令")}</DialogTitle>
+          </DialogHeader>
+          {target && (
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <div className="font-medium text-foreground">{target.mailboxAddress}</div>
+              <div className="font-mono">{formatFingerprint(target.fingerprint)}</div>
+            </div>
+          )}
+          <div className="space-y-2">
+            <Label>{uiText("当前口令")}</Label>
+            <PasswordInput
+              value={currentPassphrase}
+              onChange={(e) => setCurrentPassphrase(e.target.value)}
+              placeholder={uiText("输入当前私钥口令")}
+              required
+            />
+          </div>
+          <div className="space-y-2">
+            <Label>{uiText("私钥保护算法（慢哈希）")}</Label>
+            <Select value={kdf} onValueChange={(v) => setKdf(v as PGPKeyKDF)}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="argon2">
+                  {uiText("Argon2id 64 MiB（推荐，强抗 GPU 爆破）")}
+                </SelectItem>
+                <SelectItem value="iterated_compat">
+                  {uiText("高强度 Iterated SHA-256（兼容旧版 GPG）")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-2">
+            <Label>{uiText("新口令（不可找回）")}</Label>
+            <PasswordInput
+              value={newPassphrase}
+              onChange={(e) => setNewPassphrase(e.target.value)}
+              placeholder={uiText("至少 8 位，建议独立强口令")}
+              required
+            />
+            <div className="flex gap-1">
+              {[0, 1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className={
+                    i < strength
+                      ? "h-1.5 flex-1 rounded bg-foreground"
+                      : "h-1.5 flex-1 rounded bg-muted"
+                  }
+                />
+              ))}
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label>{uiText("确认新口令")}</Label>
+            <PasswordInput
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              placeholder={uiText("再次输入新口令")}
+              required
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              {uiText("取消")}
+            </Button>
+            <Button type="submit" disabled={pending}>
+              {pending ? uiText("正在重新加密...") : uiText("更新保护")}
             </Button>
           </DialogFooter>
         </form>

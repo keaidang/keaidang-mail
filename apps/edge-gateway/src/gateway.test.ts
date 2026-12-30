@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { handleGatewayRequest, resetGatewayCachesForTest } from "./router.ts"
 import { encodeCompositeId, parseCompositeId, prefixIdsDeep, stripIdsDeep } from "./composite-id.ts"
 import { loadNodesFromEnv, type EdgeEnv, type KVNamespaceLike } from "./types.ts"
+import { zBase32Encode, parseDiscoverQuery } from "./pgp-discover.ts"
 
 function createMemoryKV(): KVNamespaceLike {
   const store = new Map<string, string>()
@@ -1514,4 +1515,126 @@ test("loadNodesFromEnv normalizes non-ASCII or empty node labels to SGP and BUF"
   })
   assert.equal(ascii.find((n) => n.id === "sg")?.name, "Node A")
   assert.equal(ascii.find((n) => n.id === "us")?.name, "Node B")
+})
+
+test("GET /api/me/pgp/discover validates auth, SSRF, and queries enabled sources", async () => {
+  resetGatewayCachesForTest()
+  const env = makeEnv(false)
+  const sampleArmor = [
+    "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+    "mQENBFtest==",
+    "-----END PGP PUBLIC KEY BLOCK-----",
+  ].join("\n")
+  const binaryPacket = new Uint8Array([0x99, 0x01, 0x04, 0x00, 0x01, 0x02])
+  const binaryHex = "990104000102"
+
+  // Known GnuPG WKD vector: z-base-32(sha1("joe.doe"))
+  const sha1Buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode("joe.doe"))
+  assert.equal(zBase32Encode(new Uint8Array(sha1Buf)), "iy9q119eutrkn8s1mk4r39qejnbu3n5q")
+
+  assert.equal(parseDiscoverQuery("not-valid"), null)
+  assert.equal(parseDiscoverQuery("alice@localhost"), null)
+  assert.equal(parseDiscoverQuery("alice@127.0.0.1"), null)
+  assert.equal(parseDiscoverQuery("alice@internal.local"), null)
+
+  // Unauthenticated request returns 401
+  const unauthRes = await handleGatewayRequest({
+    request: new Request("https://work.alpha.test/api/me/pgp/discover?q=alice@example.test"),
+    env,
+  })
+  assert.equal(unauthRes.status, 401)
+
+  const seenUrls: string[] = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    seenUrls.push(url)
+    if (url === "https://sg.example.test/api/auth/login") {
+      return new Response(
+        JSON.stringify({ user: { id: "u1", email: "k@alpha.test", role: "user" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.startsWith("https://openpgpkey.example.test/.well-known/openpgpkey/")) {
+      return new Response("", { status: 404 })
+    }
+    if (url.startsWith("https://example.test/.well-known/openpgpkey/hu/")) {
+      return new Response(binaryPacket, { status: 200 })
+    }
+    if (url.startsWith("https://keys.openpgp.org/vks/v1/by-email/")) {
+      return new Response(sampleArmor, { status: 200 })
+    }
+    if (url.includes("keyserver.ubuntu.com/pks/lookup?op=index")) {
+      const idx = "info:1:1\npub:0123456789ABCDEF:1:4096:1700000000::\n"
+      return new Response(idx, { status: 200 })
+    }
+    if (url.includes("keyserver.ubuntu.com/pks/lookup?op=get")) {
+      return new Response(sampleArmor, { status: 200 })
+    }
+    if (url.startsWith("https://cloudflare-dns.com/dns-query?")) {
+      return new Response(
+        JSON.stringify({ Answer: [{ type: 61, data: `\\# 6 ${binaryHex}` }] }),
+        { status: 200, headers: { "Content-Type": "application/dns-json" } }
+      )
+    }
+    return new Response("not found", { status: 404 })
+  }) as typeof fetch
+
+  try {
+    const loginRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@alpha.test", password: "pw" }),
+      }),
+      env,
+    })
+    const cookie = (loginRes.headers.get("Set-Cookie") || "").split(";")[0]
+
+    const badRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/pgp/discover?q=alice@127.0.0.1", {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    })
+    assert.equal(badRes.status, 400)
+
+    const okRes = await handleGatewayRequest({
+      request: new Request(
+        "https://work.alpha.test/api/me/pgp/discover?q=alice@example.test&sources=wkd,openpgp,hkp,dane",
+        { headers: { Cookie: cookie } }
+      ),
+      env,
+    })
+    assert.equal(okRes.status, 200)
+    const body = (await okRes.json()) as {
+      query: string
+      queryType: string
+      items: Array<{ source: string; publicKeyArmored?: string; keyDataBase64?: string }>
+    }
+    assert.equal(body.query, "alice@example.test")
+    assert.equal(body.queryType, "email")
+    assert.ok(body.items.some((i) => i.source === "wkd" && Boolean(i.keyDataBase64)))
+    assert.ok(body.items.some((i) => i.source === "openpgp" && Boolean(i.publicKeyArmored)))
+    assert.ok(body.items.some((i) => i.source === "hkp" && Boolean(i.publicKeyArmored)))
+    assert.ok(body.items.some((i) => i.source === "dane" && Boolean(i.keyDataBase64)))
+    assert.ok(seenUrls.some((u) => u.startsWith("https://openpgpkey.example.test/")))
+    assert.ok(seenUrls.some((u) => u.startsWith("https://example.test/.well-known/openpgpkey/hu/")))
+
+    const fp = "0123456789ABCDEF0123456789ABCDEF01234567"
+    seenUrls.length = 0
+    const fpRes = await handleGatewayRequest({
+      request: new Request(
+        `https://work.alpha.test/api/me/pgp/discover?q=${fp}&sources=wkd,openpgp,dane`,
+        { headers: { Cookie: cookie } }
+      ),
+      env,
+    })
+    assert.equal(fpRes.status, 200)
+    assert.ok(seenUrls.some((u) => u === `https://keys.openpgp.org/vks/v1/by-fingerprint/${fp}`))
+    assert.ok(!seenUrls.some((u) => u.includes("openpgpkey")))
+    assert.ok(!seenUrls.some((u) => u.includes("cloudflare-dns.com")))
+  } finally {
+    globalThis.fetch = origFetch
+  }
 })

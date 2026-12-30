@@ -1,6 +1,8 @@
 export type PGPKeyAlgorithm = "ecc_curve25519" | "rsa_4096"
+export type PGPKeyKDF = "argon2" | "iterated_compat"
 export type PGPTrustStatus = "unverified" | "verified" | "revoked"
-export type PGPKeySource = "manual" | "attachment" | "autocrypt"
+export type PGPDiscoverSource = "wkd" | "openpgp" | "hkp" | "dane"
+export type PGPKeySource = "manual" | "attachment" | "autocrypt" | "wkd" | "keyserver" | "dane"
 export type PGPComposeMode =
   "none" | "mime_encrypted" | "mime_signed" | "inline_encrypted" | "inline_signed"
 export type PGPSignatureStatus =
@@ -62,6 +64,38 @@ export type PGPKeyMetadata = {
   isPrivate: boolean
   isEncryptedPrivate: boolean
   isRevoked: boolean
+  s2kType?: "argon2" | "iterated" | "none" | "unknown"
+  s2kMemoryMiB?: number
+  s2kIterationByte?: number
+}
+
+export type PGPDiscoveredRemoteKey = {
+  armored: string
+  fingerprint: string
+  keyId: string
+  algorithm: string
+  emails: string[]
+  name: string
+  expiresAt: string | null
+  isRevoked: boolean
+  sources: PGPDiscoverSource[]
+}
+
+export type PGPDiscoverApiResponse = {
+  query: string
+  queryType: "email" | "fingerprint" | "keyid"
+  items: Array<{
+    source: PGPDiscoverSource
+    publicKeyArmored?: string
+    keyDataBase64?: string
+  }>
+  errors: Array<{ source: PGPDiscoverSource; reason: string }>
+}
+
+export type PGPReencryptKeyResult = {
+  encryptedPrivateKeyArmored: string
+  s2kType: "argon2" | "iterated"
+  s2kMemoryMiB?: number
 }
 
 export type PGPGeneratedKeyPair = {
@@ -120,12 +154,28 @@ export type PGPWorkerRequest =
         passphrase: string
         algorithm: PGPKeyAlgorithm
         expirySeconds: number
+        kdf?: PGPKeyKDF
+      }
+    }
+  | {
+      id: number
+      type: "reencryptKey"
+      payload: {
+        armoredPrivateKey: string
+        currentPassphrase: string
+        newPassphrase: string
+        kdf: PGPKeyKDF
       }
     }
   | {
       id: number
       type: "inspectKey"
       payload: { armoredKey: string }
+    }
+  | {
+      id: number
+      type: "inspectKeys"
+      payload: { armoredKeys?: string; keyDataBase64?: string }
     }
   | {
       id: number

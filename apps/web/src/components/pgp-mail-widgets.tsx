@@ -7,10 +7,12 @@ import {
   Lock,
   LockOpen,
   Paperclip,
+  Search,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
+import { PGPKeySearchDialog } from "@/components/pgp-key-search-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -87,10 +89,12 @@ export function PGPComposeControls({
   }) => void
 }) {
   useUiLanguage()
+  const qc = useQueryClient()
   const { toast } = useToast()
   const [unlocked, setUnlocked] = React.useState<string[]>(() => getUnlockedFingerprints())
   const [unlockOpen, setUnlockOpen] = React.useState(false)
   const [passphrase, setPassphrase] = React.useState("")
+  const [searchEmail, setSearchEmail] = React.useState<string | null>(null)
 
   React.useEffect(() => subscribePGPUnlocked(() => setUnlocked(getUnlockedFingerprints())), [])
 
@@ -261,9 +265,19 @@ export function PGPComposeControls({
               )
               if (!found) {
                 return (
-                  <Badge key={email} variant="destructive">
-                    {uiText("{0}：缺公钥", [email])}
-                  </Badge>
+                  <div key={email} className="inline-flex items-center gap-1">
+                    <Badge variant="destructive">{uiText("{0}：缺公钥", [email])}</Badge>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-xs"
+                      onClick={() => setSearchEmail(email)}
+                    >
+                      <Search className="h-3 w-3" />
+                      {uiText("搜公钥")}
+                    </Button>
+                  </div>
                 )
               }
               return (
@@ -279,6 +293,18 @@ export function PGPComposeControls({
             })}
         </div>
       )}
+      <PGPKeySearchDialog
+        open={searchEmail !== null}
+        onOpenChange={(next) => {
+          if (!next) setSearchEmail(null)
+        }}
+        initialQuery={searchEmail || ""}
+        onImported={() => {
+          qc.invalidateQueries({ queryKey: ["pgp-lookup"] })
+          qc.invalidateQueries({ queryKey: ["pgp-contact-keys"] })
+          setSearchEmail(null)
+        }}
+      />
       <Dialog open={unlockOpen} onOpenChange={setUnlockOpen}>
         <DialogContent className="sm:max-w-md">
           <form className="space-y-4" onSubmit={submitUnlock}>

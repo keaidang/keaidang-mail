@@ -74,7 +74,14 @@ import type {
   BackupDriveClientConfiguration,
   BackupDriveClientPayload,
 } from "./api-types"
-import type { PGPContactKey, PGPLookupEntry, PGPUserKey } from "./pgp/types"
+import type {
+  PGPContactKey,
+  PGPDiscoverApiResponse,
+  PGPDiscoverSource,
+  PGPKeySource,
+  PGPLookupEntry,
+  PGPUserKey,
+} from "./pgp/types"
 import { lockAllPGPKeys } from "./pgp/client"
 export * from "./api-types"
 export type { PGPContactKey, PGPLookupEntry, PGPUserKey }
@@ -1084,7 +1091,7 @@ export const api = {
     algorithm: string
     publicKeyArmored: string
     trustStatus?: "unverified" | "verified" | "revoked"
-    source?: "manual" | "attachment" | "autocrypt"
+    source?: PGPKeySource
     expiresAt?: string
     confirmDifferent?: boolean
   }) =>
@@ -1106,4 +1113,9 @@ export const api = {
     request<ListResponse<PGPLookupEntry>>(
       `/api/me/pgp/lookup?emails=${encodeURIComponent(emails.join(","))}`
     ),
+  pgpDiscover: (query: string, sources?: PGPDiscoverSource[]) => {
+    const params = new URLSearchParams({ q: query })
+    if (sources && sources.length > 0) params.set("sources", sources.join(","))
+    return request<PGPDiscoverApiResponse>(`/api/me/pgp/discover?${params.toString()}`)
+  },
 }

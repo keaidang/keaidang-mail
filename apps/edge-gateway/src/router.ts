@@ -5,6 +5,7 @@ import {
   prefixIdsDeep,
   stripIdsDeep,
 } from "./composite-id.ts"
+import { discoverPGPPublicKeys } from "./pgp-discover.ts"
 import {
   createEdgeSession,
   destroyEdgeSession,
@@ -939,6 +940,14 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   }
 
   // 4. Gateway-native endpoints
+  if (pathname === "/api/me/pgp/discover" && method === "GET") {
+    const result = await discoverPGPPublicKeys(
+      url.searchParams.get("q") || "",
+      url.searchParams.get("sources")
+    )
+    return jsonResponse(result.body, result.status)
+  }
+
   if (pathname === "/api/gateway/nodes" && method === "GET") {
     const denied = await requireFreshAdminSession({ primaryNode, session, identityMap, clientIP })
     if (denied) return denied

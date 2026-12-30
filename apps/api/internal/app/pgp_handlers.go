@@ -749,7 +749,7 @@ func (a *App) handleCreatePGPContactKey(w http.ResponseWriter, r *http.Request) 
 	if source == "" {
 		source = "manual"
 	}
-	if source != "manual" && source != "attachment" && source != "autocrypt" {
+	if source != "manual" && source != "attachment" && source != "autocrypt" && source != "wkd" && source != "keyserver" && source != "dane" {
 		badRequest(w, errors.New("invalid source"))
 		return
 	}

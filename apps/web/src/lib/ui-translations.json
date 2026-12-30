@@ -6354,5 +6354,165 @@
   "未知发件人": {
     "zh-TW": "未知寄件者",
     "en": "Unknown sender"
+  },
+  "Argon2id · {0} MiB": {
+    "zh-TW": "Argon2id · {0} MiB",
+    "en": "Argon2id · {0} MiB"
+  },
+  "Argon2id 64 MiB（推荐，强抗 GPU 爆破）": {
+    "zh-TW": "Argon2id 64 MiB（推薦，強抗 GPU 暴力破解）",
+    "en": "Argon2id 64 MiB (recommended, GPU-resistant)"
+  },
+  "Iterated SHA-256 · 建议升级": {
+    "zh-TW": "Iterated SHA-256 · 建議升級",
+    "en": "Iterated SHA-256 · Upgrade recommended"
+  },
+  "部分来源查询异常：{0}": {
+    "zh-TW": "部分來源查詢異常：{0}",
+    "en": "Some sources failed: {0}"
+  },
+  "当前口令": {
+    "zh-TW": "目前口令",
+    "en": "Current passphrase"
+  },
+  "当前设备未找到加密私钥": {
+    "zh-TW": "目前裝置找不到加密私鑰",
+    "en": "No encrypted private key found on this device"
+  },
+  "该公钥缺少邮箱 UID，请手动导入": {
+    "zh-TW": "此公鑰缺少信箱 UID，請手動匯入",
+    "en": "This public key has no email UID; import manually"
+  },
+  "高强度 Iterated SHA-256（兼容旧版 GPG）": {
+    "zh-TW": "高強度 Iterated SHA-256（相容舊版 GPG）",
+    "en": "High-cost Iterated SHA-256 (legacy GPG compat)"
+  },
+  "更新保护": {
+    "zh-TW": "更新保護",
+    "en": "Update protection"
+  },
+  "更新私钥保护失败": {
+    "zh-TW": "更新私鑰保護失敗",
+    "en": "Failed to update private key protection"
+  },
+  "公钥来源：": {
+    "zh-TW": "公鑰來源：",
+    "en": "Key sources:"
+  },
+  "公钥搜索失败": {
+    "zh-TW": "公鑰搜尋失敗",
+    "en": "Public key search failed"
+  },
+  "警告：公钥 UID 与所搜邮箱不一致，请核对指纹": {
+    "zh-TW": "警告：公鑰 UID 與搜尋信箱不一致，請核對指紋",
+    "en": "Warning: Key UID does not match searched email; verify fingerprint"
+  },
+  "来源未验证邮箱归属，建议线下核对指纹": {
+    "zh-TW": "來源未驗證信箱歸屬，建議線下核對指紋",
+    "en": "Source does not verify email ownership; verify fingerprint out-of-band"
+  },
+  "两次输入的新口令不一致": {
+    "zh-TW": "兩次輸入的新口令不一致",
+    "en": "New passphrases do not match"
+  },
+  "请先勾选确认添加不同指纹的公钥": {
+    "zh-TW": "請先勾選確認新增不同指紋的公鑰",
+    "en": "Please confirm adding a key with a different fingerprint"
+  },
+  "请至少选择一个公钥来源": {
+    "zh-TW": "請至少選擇一個公鑰來源",
+    "en": "Please select at least one key source"
+  },
+  "确认新口令": {
+    "zh-TW": "確認新口令",
+    "en": "Confirm new passphrase"
+  },
+  "升级保护": {
+    "zh-TW": "升級保護",
+    "en": "Upgrade KDF"
+  },
+  "升级私钥保护 / 修改口令": {
+    "zh-TW": "升級私鑰保護 / 修改口令",
+    "en": "Upgrade key protection / Change passphrase"
+  },
+  "收起": {
+    "zh-TW": "收合",
+    "en": "Hide"
+  },
+  "输入当前私钥口令": {
+    "zh-TW": "輸入目前私鑰口令",
+    "en": "Enter current private key passphrase"
+  },
+  "输入邮箱、40 位指纹或 16 位 Key ID": {
+    "zh-TW": "輸入信箱、40 位指紋或 16 位 Key ID",
+    "en": "Enter email, 40-char fingerprint, or 16-char Key ID"
+  },
+  "私钥保护算法（慢哈希）": {
+    "zh-TW": "私鑰保護演算法（慢雜湊）",
+    "en": "Private key KDF (slow hash)"
+  },
+  "私钥保护已更新（公钥与指纹不变）": {
+    "zh-TW": "私鑰保護已更新（公鑰與指紋不變）",
+    "en": "Key protection updated (public key and fingerprint unchanged)"
+  },
+  "搜公钥": {
+    "zh-TW": "搜公鑰",
+    "en": "Find key"
+  },
+  "搜索已导入联系人（邮箱、备注、指纹、Key ID）": {
+    "zh-TW": "搜尋已匯入聯絡人（信箱、備註、指紋、Key ID）",
+    "en": "Filter saved contacts (email, name, fingerprint, Key ID)"
+  },
+  "未匹配到符合条件的联系人公钥": {
+    "zh-TW": "未找到符合條件的聯絡人公鑰",
+    "en": "No saved contact keys match your filter"
+  },
+  "未找到匹配的 PGP 公钥": {
+    "zh-TW": "找不到相符的 PGP 公鑰",
+    "en": "No matching PGP public keys found"
+  },
+  "无邮箱 UID": {
+    "zh-TW": "無信箱 UID",
+    "en": "No email UID"
+  },
+  "新口令（不可找回）": {
+    "zh-TW": "新口令（不可找回）",
+    "en": "New passphrase (unrecoverable)"
+  },
+  "新口令至少 8 位": {
+    "zh-TW": "新口令至少 8 位",
+    "en": "New passphrase must be at least 8 characters"
+  },
+  "已导入": {
+    "zh-TW": "已匯入",
+    "en": "Imported"
+  },
+  "已在公钥簿中": {
+    "zh-TW": "已在公鑰簿中",
+    "en": "Already saved"
+  },
+  "预览": {
+    "zh-TW": "預覽",
+    "en": "Preview"
+  },
+  "再次输入新口令": {
+    "zh-TW": "再次輸入新口令",
+    "en": "Re-enter new passphrase"
+  },
+  "在线搜索 PGP 公钥": {
+    "zh-TW": "線上搜尋 PGP 公鑰",
+    "en": "Search PGP public keys online"
+  },
+  "在线搜索公钥": {
+    "zh-TW": "線上搜尋公鑰",
+    "en": "Search online"
+  },
+  "正在查询公钥来源...": {
+    "zh-TW": "正在查詢公鑰來源...",
+    "en": "Querying key sources..."
+  },
+  "正在重新加密...": {
+    "zh-TW": "正在重新加密...",
+    "en": "Re-encrypting..."
   }
 }

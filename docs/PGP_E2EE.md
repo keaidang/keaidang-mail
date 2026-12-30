@@ -5,6 +5,11 @@ Keaidang Mail supports browser-side, zero-knowledge **OpenPGP end-to-end encrypt
 ## 1. Zero-Knowledge Security Model
 
 - **Browser-side Web Worker**: Crypto operations run off the main thread in `apps/web/src/lib/pgp/worker.ts` using bundled `openpgp@6.4.0` (compatible with `default-src 'self'` CSP and zero initial bundle overhead until PGP is used).
+- **Private Key Protection (Slow Hash / KDF)**:
+  - Newly generated private keys default to RFC 9580 **Argon2id** (`passes: 3`, `parallelism: 4`, `memoryExponent: 16` = **64 MiB** memory-hard derivation) to resist offline GPU/ASIC brute-force attacks against weak passphrases.
+  - A high-cost **Iterated SHA-256** mode (`s2kIterationCountByte: 255`) remains selectable for legacy GnuPG 2.2/2.3 compatibility.
+  - Existing keys display their detected S2K protection badge and can be upgraded in-place to Argon2id via **升级保护** without changing the public key or fingerprint.
+  - CSP (`edgeone.json` and `deploy/all-in-one/nginx.conf`) includes `'wasm-unsafe-eval'` in `script-src` exclusively for `openpgp@6.4.0`'s bundled Argon2id WebAssembly module (never `'unsafe-eval'`).
 - **Private Key Storage Modes**:
   - **Encrypted cloud sync** (optional): private keys are passphrase-encrypted before upload to `encryptedPrivateKeyArmored`, letting you unlock them across browsers/devices.
   - **Local-only vault**: private keys remain in browser `IndexedDB` and are never sent to the server.
@@ -36,7 +41,10 @@ Keaidang Mail supports browser-side, zero-knowledge **OpenPGP end-to-end encrypt
 ### Contact Public Keybook
 - Import recipients' public keys by pasting ASCII armor or uploading `.asc` files.
 - Track trust status (`unverified`, `verified`, `revoked`).
-- Discover public keys automatically from inbound `Autocrypt` headers and `.asc` message attachments.
+- **Discover Public Keys Online**: Search by email, 40-char fingerprint, or 16-char Key ID across **WKD** and **`keys.openpgp.org`** (enabled by default), plus optional **Ubuntu HKP** and **DANE `OPENPGPKEY` (DoH)**. External keys are always parsed and verified locally in the Web Worker (private keys rejected, UID mismatch warned) and imported as `unverified` with anti-substitution confirmation if a different fingerprint already exists.
+- **Contact Keybook Filter**: Filter saved contacts locally by email, display name, fingerprint, Key ID, or source.
+- **Compose One-Click Lookup**: Missing recipient badges (`缺公钥`) include a **搜公钥** button to search and import directly from the compose dialog.
+- **Discover automatically** from inbound `Autocrypt` headers and `.asc` message attachments.
 
 ### Composing & Reading Encrypted Mail
 - **PGP/MIME (default)**: Full RFC 3156 support including encrypted attachments and Protected Headers.
@@ -60,6 +68,7 @@ All endpoints require an authenticated user session (with `mail.access`; message
 | `POST /api/me/pgp/contacts/{id}` | Update contact display name, trust status, or key block. |
 | `DELETE /api/me/pgp/contacts/{id}` | Delete a contact public key. |
 | `GET /api/me/pgp/lookup?emails=a@example.com,b@example.com` | Lookup matching public keys across own keys and contact keybook. |
+| `GET /api/me/pgp/discover?q=<email\|fpr\|keyid>&sources=wkd,openpgp,hkp,dane` | Proxy public key discovery (EdgeOne edge node in distributed mode, Go API with SSRF IP guard in standalone mode; 128 KiB / 3.5s limit per source). |
 | `GET /api/mail/messages/{id}/raw` | Fetch raw RFC 822 message bytes (`message/rfc822`, `Content-Disposition` preserved, up to 30 MB). |
 
 ### `POST /api/mail/send` PGP Fields

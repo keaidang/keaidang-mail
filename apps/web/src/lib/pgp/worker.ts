@@ -1,9 +1,55 @@
 import * as openpgp from "openpgp"
-import type { PGPKeyMetadata, PGPWorkerRequest, PGPWorkerResponse } from "./types"
+import type { PGPKeyKDF, PGPKeyMetadata, PGPWorkerRequest, PGPWorkerResponse } from "./types"
 
 const unlockedPrivateKeys = new Map<string, openpgp.PrivateKey>()
 
 const MAX_DECRYPT_BYTES = 25 * 1024 * 1024
+
+function buildS2KConfig(kdf: PGPKeyKDF = "argon2"): openpgp.PartialConfig {
+  if (kdf === "iterated_compat") {
+    return {
+      s2kType: openpgp.enums.s2k.iterated,
+      s2kIterationCountByte: 255,
+    }
+  }
+  return {
+    s2kType: openpgp.enums.s2k.argon2,
+    s2kArgon2Params: {
+      passes: 3,
+      parallelism: 4,
+      memoryExponent: 16,
+    },
+  }
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const cleaned = b64.replace(/\s+/g, "")
+  const binary = atob(cleaned)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+  return out
+}
+
+function inspectKeyS2K(key: openpgp.Key): Pick<
+  PGPKeyMetadata,
+  "s2kType" | "s2kMemoryMiB" | "s2kIterationByte"
+> {
+  if (!key.isPrivate()) return {}
+  const priv = key as openpgp.PrivateKey
+  if (priv.isDecrypted()) return { s2kType: "none" }
+  const pkt = priv.keyPacket as unknown as {
+    s2k?: { type?: string; memoryExponent?: number; c?: number }
+  }
+  const s2k = pkt?.s2k
+  if (s2k?.type === "argon2") {
+    const exp = typeof s2k.memoryExponent === "number" ? s2k.memoryExponent : 16
+    return { s2kType: "argon2", s2kMemoryMiB: Math.max(1, Math.round(2 ** (exp - 10))) }
+  }
+  if (s2k?.type === "iterated") {
+    return { s2kType: "iterated", s2kIterationByte: s2k.c }
+  }
+  return { s2kType: "unknown" }
+}
 
 function formatAlgo(key: openpgp.Key): string {
   const info = key.getAlgorithmInfo()
@@ -50,6 +96,7 @@ async function readMetadata(key: openpgp.Key): Promise<PGPKeyMetadata> {
     isPrivate,
     isEncryptedPrivate,
     isRevoked,
+    ...inspectKeyS2K(key),
   }
 }
 
@@ -92,10 +139,11 @@ async function verifySignatureResults(
 async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
   switch (req.type) {
     case "generateKey": {
-      const { name, email, passphrase, algorithm, expirySeconds } = req.payload
+      const { name, email, passphrase, algorithm, expirySeconds, kdf } = req.payload
       if (!passphrase || passphrase.length < 8) {
         throw new Error("passphrase must be at least 8 characters")
       }
+      const config = buildS2KConfig(kdf)
       const keyOptions =
         algorithm === "rsa_4096"
           ? {
@@ -105,6 +153,7 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
               passphrase,
               keyExpirationTime: expirySeconds > 0 ? expirySeconds : 0,
               format: "armored" as const,
+              config,
             }
           : {
               type: "ecc" as const,
@@ -113,6 +162,7 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
               passphrase,
               keyExpirationTime: expirySeconds > 0 ? expirySeconds : 0,
               format: "armored" as const,
+              config,
             }
       const generated = await openpgp.generateKey(keyOptions)
       const parsedPub = await openpgp.readKey({ armoredKey: generated.publicKey })
@@ -128,6 +178,31 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
       }
     }
 
+    case "reencryptKey": {
+      const { armoredPrivateKey, currentPassphrase, newPassphrase, kdf } = req.payload
+      if (!newPassphrase || newPassphrase.length < 8) {
+        throw new Error("passphrase must be at least 8 characters")
+      }
+      const priv = await openpgp.readPrivateKey({ armoredKey: armoredPrivateKey })
+      const decrypted = priv.isDecrypted()
+        ? priv
+        : await openpgp.decryptKey({ privateKey: priv, passphrase: currentPassphrase })
+      const reencrypted = await openpgp.encryptKey({
+        privateKey: decrypted,
+        passphrase: newPassphrase,
+        config: buildS2KConfig(kdf),
+      })
+      const fp = decrypted.getFingerprint().toUpperCase()
+      if (unlockedPrivateKeys.has(fp)) {
+        unlockedPrivateKeys.set(fp, decrypted)
+      }
+      return {
+        encryptedPrivateKeyArmored: reencrypted.armor(),
+        s2kType: kdf === "iterated_compat" ? "iterated" : "argon2",
+        s2kMemoryMiB: kdf === "iterated_compat" ? undefined : 64,
+      }
+    }
+
     case "inspectKey": {
       const armored = req.payload.armoredKey.trim()
       if (armored.includes("BEGIN PGP PRIVATE KEY BLOCK")) {
@@ -136,6 +211,21 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
       }
       const pub = await openpgp.readKey({ armoredKey: armored })
       return readMetadata(pub)
+    }
+
+    case "inspectKeys": {
+      const keys = req.payload.keyDataBase64
+        ? await openpgp.readKeys({ binaryKeys: base64ToUint8Array(req.payload.keyDataBase64) })
+        : req.payload.armoredKeys
+          ? await openpgp.readKeys({ armoredKeys: req.payload.armoredKeys })
+          : []
+      const results: Array<PGPKeyMetadata & { armored: string }> = []
+      for (const key of keys) {
+        if (key.isPrivate()) continue
+        const meta = await readMetadata(key)
+        results.push({ ...meta, armored: key.armor() })
+      }
+      return results
     }
 
     case "unlockKey": {
