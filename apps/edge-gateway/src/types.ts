@@ -94,8 +94,8 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   if (env.NODE_SG_ORIGIN_URL && env.NODE_SG_GATEWAY_SECRET) {
     nodes.push({
       id: "sg",
-      name: String(env.NODE_SG_NAME || "Node A"),
-      region: String(env.NODE_SG_REGION || "SG"),
+      name: String(env.NODE_SG_NAME || "SGP"),
+      region: String(env.NODE_SG_REGION || "SGP"),
       mxHost: String(env.NODE_SG_MX_HOST || ""),
       originUrl: String(env.NODE_SG_ORIGIN_URL).replace(/\/+$/, ""),
       gatewaySecret: String(env.NODE_SG_GATEWAY_SECRET).trim(),
@@ -106,8 +106,8 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   if (env.NODE_US_ORIGIN_URL && env.NODE_US_GATEWAY_SECRET) {
     nodes.push({
       id: "us",
-      name: String(env.NODE_US_NAME || "Node B"),
-      region: String(env.NODE_US_REGION || ""),
+      name: String(env.NODE_US_NAME || "BUF"),
+      region: String(env.NODE_US_REGION || "BUF"),
       mxHost: String(env.NODE_US_MX_HOST || ""),
       originUrl: String(env.NODE_US_ORIGIN_URL).replace(/\/+$/, ""),
       gatewaySecret: String(env.NODE_US_GATEWAY_SECRET).trim(),

@@ -37,13 +37,13 @@ Connect your GitHub repository in **Tencent Cloud EdgeOne Pages**:
 | `PRIMARY_AUTH_NODE` | `node-a` (Primary Identity Node for multi-user auth, optional TOTP 2FA, RBAC, and PGP keybook) |
 | `NODE_SG_ORIGIN_URL` | `https://mail-a.example.com` (same root domain as `work.example.com`) |
 | `NODE_SG_GATEWAY_SECRET` | `<SECRET_NODE_A>` (matches `KEAIDANG_GATEWAY_SECRET` on Node A) |
-| `NODE_SG_NAME` | `Node A` |
-| `NODE_SG_REGION` | `SG` |
+| `NODE_SG_NAME` | `SGP` |
+| `NODE_SG_REGION` | `SGP` |
 | `NODE_SG_MX_HOST` | `mail-a.example.com` |
 | `NODE_US_ORIGIN_URL` | `https://mail-b.other-domain.example` (cross-root-domain stealth node) |
 | `NODE_US_GATEWAY_SECRET` | `<SECRET_NODE_B>` (matches `KEAIDANG_GATEWAY_SECRET` on Node B) |
-| `NODE_US_NAME` | `Node B` |
-| `NODE_US_REGION` | `US` |
+| `NODE_US_NAME` | `BUF` |
+| `NODE_US_REGION` | `BUF` |
 | `NODE_US_MX_HOST` | `mail-b.other-domain.example` |
 | `EDGE_SESSION_SECRET` | `<RANDOM_32B_HEX>` (KV session hashing & Zero-KV AES-256-GCM cookie encryption) |
 | `PRESIGN_HMAC_KEY` | `<PRESIGN_SECRET>` (matches `KEAIDANG_GATEWAY_PRESIGN_SECRET` on all nodes) |
@@ -73,8 +73,8 @@ Example `deploy/.env` additions per backend node:
 
 ```env
 KEAIDANG_NODE_ID=us
-KEAIDANG_NODE_NAME=Node B
-KEAIDANG_NODE_REGION=US
+KEAIDANG_NODE_NAME=BUF
+KEAIDANG_NODE_REGION=BUF
 KEAIDANG_GATEWAY_SECRET=<SECRET_NODE_B>
 KEAIDANG_GATEWAY_PRESIGN_SECRET=<PRESIGN_SECRET>
 
