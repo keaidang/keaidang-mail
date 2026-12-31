@@ -303,19 +303,21 @@ async function fetchWithLimit(
       await res.body?.cancel().catch(() => undefined)
       return { status: res.status, bytes: new Uint8Array(0) }
     }
-    const resClone = typeof res.clone === "function" ? res.clone() : null
-    const bytes = await readStreamWithLimit(
-      res.body,
-      res.headers.get("Content-Length"),
-      maxBytes,
-      () => res.arrayBuffer()
-    )
-    if (bytes.byteLength === 0 && resClone && res.headers.get("Content-Length") !== "0") {
-      const fb = new Uint8Array(await resClone.arrayBuffer())
-      if (fb.byteLength > maxBytes) throw new Error("response_too_large")
-      return { status: res.status, bytes: fb }
+    const contentLength = Number(res.headers.get("Content-Length") || 0)
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await res.body?.cancel().catch(() => undefined)
+      throw new Error("response_too_large")
     }
-    if (resClone) await resClone.body?.cancel().catch(() => undefined)
+    const bytes =
+      maxBytes <= 512 * 1024
+        ? new Uint8Array(await res.arrayBuffer())
+        : await readStreamWithLimit(
+            res.body,
+            res.headers.get("Content-Length"),
+            maxBytes,
+            () => res.arrayBuffer()
+          )
+    if (bytes.byteLength > maxBytes) throw new Error("response_too_large")
     return { status: res.status, bytes }
   } finally {
     clearTimeout(timer)
@@ -617,20 +619,21 @@ async function postJSONWithLimit(
       redirect: "error",
       signal: controller.signal,
     })
-    const resClone = typeof res.clone === "function" ? res.clone() : null
-    let buf = await readStreamWithLimit(
-      res.body,
-      res.headers.get("Content-Length"),
-      maxBytes,
-      () => res.arrayBuffer()
-    )
-    if (buf.byteLength === 0 && resClone && res.headers.get("Content-Length") !== "0") {
-      const fb = new Uint8Array(await resClone.arrayBuffer())
-      if (fb.byteLength > maxBytes) throw new Error("response_too_large")
-      buf = fb
-    } else if (resClone) {
-      await resClone.body?.cancel().catch(() => undefined)
+    const contentLength = Number(res.headers.get("Content-Length") || 0)
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await res.body?.cancel().catch(() => undefined)
+      throw new Error("response_too_large")
     }
+    const buf =
+      maxBytes <= 512 * 1024
+        ? new Uint8Array(await res.arrayBuffer())
+        : await readStreamWithLimit(
+            res.body,
+            res.headers.get("Content-Length"),
+            maxBytes,
+            () => res.arrayBuffer()
+          )
+    if (buf.byteLength > maxBytes) throw new Error("response_too_large")
     if (buf.byteLength === 0) return { status: res.status, json: null }
     try {
       const parsed = JSON.parse(decodeUTF8(buf)) as Record<string, unknown>
