@@ -6958,5 +6958,65 @@
   "邮箱地址已复制": {
     "zh-TW": "信箱位址已複製",
     "en": "Mailbox address copied"
+  },
+  "已上传": {
+    "zh-TW": "已上傳",
+    "en": "Uploaded"
+  },
+  "待验证邮箱": {
+    "zh-TW": "待驗證信箱",
+    "en": "Pending verification"
+  },
+  "已上传 · 待验证": {
+    "zh-TW": "已上傳 · 待驗證",
+    "en": "Uploaded · Pending"
+  },
+  "已上传 · 去验证": {
+    "zh-TW": "已上傳 · 去驗證",
+    "en": "Uploaded · Verify"
+  },
+  "已上传（未验证）": {
+    "zh-TW": "已上傳（未驗證）",
+    "en": "Uploaded (unverified)"
+  },
+  "吊销已同步": {
+    "zh-TW": "撤銷已同步",
+    "en": "Revocation synced"
+  },
+  "同步吊销": {
+    "zh-TW": "同步撤銷",
+    "en": "Sync revocation"
+  },
+  "重新上传": {
+    "zh-TW": "重新上傳",
+    "en": "Re-upload"
+  },
+  "重发验证邮件": {
+    "zh-TW": "重寄驗證郵件",
+    "en": "Resend verification"
+  },
+  "重新同步吊销": {
+    "zh-TW": "重新同步撤銷",
+    "en": "Re-sync revocation"
+  },
+  "该公钥已上传并完成邮箱验证，他人可通过邮箱搜索到你。": {
+    "zh-TW": "該公鑰已上傳並完成信箱驗證，他人可透過信箱搜尋到你。",
+    "en": "This public key is uploaded and email-verified. Others can find you by email."
+  },
+  "公钥已上传，验证邮件已发送，请查收收件箱并点击确认链接。": {
+    "zh-TW": "公鑰已上傳，驗證郵件已發送，請查收收件匣並點擊確認連結。",
+    "en": "Public key uploaded and verification email sent. Check your inbox and click the link."
+  },
+  "公钥已上传，但尚未完成邮箱验证；完成验证后他人才能按邮箱搜到你。": {
+    "zh-TW": "公鑰已上傳，但尚未完成信箱驗證；完成驗證後他人才能按信箱搜尋到你。",
+    "en": "Public key uploaded, but email verification is incomplete. Verify to be searchable by email."
+  },
+  "该密钥的吊销状态已同步到 keys.openpgp.org。": {
+    "zh-TW": "該金鑰的撤銷狀態已同步至 keys.openpgp.org。",
+    "en": "This key's revocation status has been synced to keys.openpgp.org."
+  },
+  "管理公开绑定": {
+    "zh-TW": "管理公開綁定",
+    "en": "Manage binding"
   }
 }

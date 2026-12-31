@@ -100,6 +100,160 @@ function algoLabel(algo: string) {
   return algo || "OpenPGP"
 }
 
+type PublishKeyStatusValue = "published" | "pending" | "unpublished" | "revoked"
+
+type PublishKeyState = {
+  state: PublishKeyStatusValue
+  updatedAt: number
+  checkedAt?: number
+  manageUrl?: string
+}
+
+const PUBLISH_STATUS_PREFIX = "keaidang:pgp-publish-status:"
+const PUBLISH_SYNC_TTL_MS = 10 * 60 * 1000
+const PUBLISH_PENDING_TTL_MS = 60 * 1000
+const PUBLISH_RECENT_GRACE_MS = 2 * 60 * 1000
+const DEFAULT_OPENPGP_MANAGE_URL = "https://keys.openpgp.org/manage"
+const PUBLISHED_BADGE_CLASS =
+  "border-transparent bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+const PENDING_BADGE_CLASS =
+  "border-transparent bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+const PUBLISHED_ICON_CLASS = "h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+
+function isPublishStateValue(value: unknown): value is PublishKeyStatusValue {
+  return (
+    value === "published" || value === "pending" || value === "unpublished" || value === "revoked"
+  )
+}
+
+function readPublishStates(userId: string): Record<string, PublishKeyState> {
+  if (!userId) return {}
+  try {
+    const raw = window.localStorage.getItem(`${PUBLISH_STATUS_PREFIX}${userId}`)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    const out: Record<string, PublishKeyState> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!v || typeof v !== "object" || Array.isArray(v)) continue
+      const rec = v as Record<string, unknown>
+      if (!isPublishStateValue(rec.state) || typeof rec.updatedAt !== "number") continue
+      out[k.toUpperCase()] = {
+        state: rec.state,
+        updatedAt: rec.updatedAt,
+        checkedAt: typeof rec.checkedAt === "number" ? rec.checkedAt : undefined,
+        manageUrl: typeof rec.manageUrl === "string" ? rec.manageUrl : undefined,
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writePublishStates(userId: string, next: Record<string, PublishKeyState>) {
+  if (!userId) return
+  try {
+    window.localStorage.setItem(`${PUBLISH_STATUS_PREFIX}${userId}`, JSON.stringify(next))
+  } catch {
+    // ignore storage quota or privacy errors
+  }
+}
+
+function renderPublishButtonContent(item: PGPUserKey, pubState?: PublishKeyState) {
+  if (item.revokedAt) {
+    if (pubState?.state === "revoked") {
+      return (
+        <>
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          {uiText("吊销已同步")}
+        </>
+      )
+    }
+    return (
+      <>
+        <Upload className="h-3.5 w-3.5" />
+        {uiText("同步吊销")}
+      </>
+    )
+  }
+  if (pubState?.state === "published") {
+    return (
+      <>
+        <CheckCircle2 className={PUBLISHED_ICON_CLASS} />
+        {uiText("已上传")}
+      </>
+    )
+  }
+  if (pubState?.state === "pending") {
+    return (
+      <>
+        <Upload className="h-3.5 w-3.5" />
+        {uiText("已上传 · 待验证")}
+      </>
+    )
+  }
+  if (pubState?.state === "unpublished") {
+    return (
+      <>
+        <Upload className="h-3.5 w-3.5" />
+        {uiText("已上传 · 去验证")}
+      </>
+    )
+  }
+  return (
+    <>
+      <Upload className="h-3.5 w-3.5" />
+      {uiText("上传公钥")}
+    </>
+  )
+}
+
+function existingPublishNotice(state: PublishKeyStatusValue) {
+  if (state === "published") {
+    return {
+      variant: "outline" as const,
+      className: PUBLISHED_BADGE_CLASS,
+      badge: uiText("已验证公开"),
+      message: uiText("该公钥已上传并完成邮箱验证，他人可通过邮箱搜索到你。"),
+      actionLabel: uiText("重新上传"),
+      actionVariant: "outline" as const,
+      sendVerify: false,
+    }
+  }
+  if (state === "pending") {
+    return {
+      variant: "outline" as const,
+      className: PENDING_BADGE_CLASS,
+      badge: uiText("待验证邮箱"),
+      message: uiText("公钥已上传，验证邮件已发送，请查收收件箱并点击确认链接。"),
+      actionLabel: uiText("重发验证邮件"),
+      actionVariant: "default" as const,
+      sendVerify: true,
+    }
+  }
+  if (state === "revoked") {
+    return {
+      variant: "destructive" as const,
+      className: undefined,
+      badge: uiText("吊销已同步"),
+      message: uiText("该密钥的吊销状态已同步到 keys.openpgp.org。"),
+      actionLabel: uiText("重新同步吊销"),
+      actionVariant: "outline" as const,
+      sendVerify: false,
+    }
+  }
+  return {
+    variant: "secondary" as const,
+    className: undefined,
+    badge: uiText("已上传（未验证）"),
+    message: uiText("公钥已上传，但尚未完成邮箱验证；完成验证后他人才能按邮箱搜到你。"),
+    actionLabel: uiText("发送验证邮件"),
+    actionVariant: "default" as const,
+    sendVerify: true,
+  }
+}
+
 export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: User }) {
   useUiLanguage()
   const qc = useQueryClient()
@@ -116,6 +270,10 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   const [storageMode, setStorageMode] = React.useState<"cloud" | "local">(() =>
     getDefaultStorageMode()
   )
+  const [publishStates, setPublishStates] = React.useState<Record<string, PublishKeyState>>(() =>
+    readPublishStates(user.id)
+  )
+  const syncedKeyCheckRef = React.useRef<Set<string>>(new Set())
 
   const [genOpen, setGenOpen] = React.useState(false)
   const [generatedBackup, setGeneratedBackup] = React.useState<{
@@ -177,6 +335,96 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
     queryKey: ["pgp-contact-keys"],
     queryFn: () => api.pgpContactKeys(),
   })
+
+  React.useEffect(() => {
+    setPublishStates(readPublishStates(user.id))
+    syncedKeyCheckRef.current = new Set()
+  }, [user.id])
+
+  const setPublishState = React.useCallback(
+    (fingerprint: string, nextState: PublishKeyState | null) => {
+      const fp = fingerprint.toUpperCase()
+      setPublishStates((prev) => {
+        const next = { ...prev }
+        if (nextState) {
+          next[fp] = nextState
+        } else {
+          delete next[fp]
+        }
+        writePublishStates(user.id, next)
+        return next
+      })
+    },
+    [user.id]
+  )
+
+  const userKeyItems = userKeys.data?.items
+  React.useEffect(() => {
+    if (!userKeyItems || userKeyItems.length === 0) return
+    let cancelled = false
+    const syncKeys = async () => {
+      const current = readPublishStates(user.id)
+      const now = Date.now()
+      for (const item of userKeyItems) {
+        if (cancelled || item.revokedAt) continue
+        const fp = item.fingerprint.toUpperCase()
+        if (syncedKeyCheckRef.current.has(fp)) continue
+        const entry = current[fp]
+        const ttl = entry?.state === "pending" ? PUBLISH_PENDING_TTL_MS : PUBLISH_SYNC_TTL_MS
+        if (entry?.checkedAt && now - entry.checkedAt < ttl) {
+          syncedKeyCheckRef.current.add(fp)
+          continue
+        }
+        syncedKeyCheckRef.current.add(fp)
+        try {
+          const byFpr = await api.pgpDiscover(fp, ["openpgp"])
+          if (cancelled) return
+          if (byFpr.errors.length > 0) continue
+          if (byFpr.items.length === 0) {
+            if (entry && now - entry.updatedAt > PUBLISH_RECENT_GRACE_MS) {
+              setPublishState(fp, null)
+            }
+            continue
+          }
+          const byEmail = await api.pgpDiscover(item.mailboxAddress, ["openpgp"])
+          if (cancelled) return
+          if (byEmail.errors.length > 0) continue
+          let verified = false
+          for (const found of byEmail.items) {
+            if (!found.publicKeyArmored) continue
+            try {
+              const meta = await inspectPGPKey(found.publicKeyArmored)
+              if (meta.fingerprint.toUpperCase() === fp) {
+                verified = true
+                break
+              }
+            } catch {
+              // ignore unparseable remote key
+            }
+          }
+          if (cancelled) return
+          const checkedAt = Date.now()
+          const nextState: PublishKeyStatusValue = verified
+            ? "published"
+            : entry?.state === "pending"
+              ? "pending"
+              : "unpublished"
+          setPublishState(fp, {
+            state: nextState,
+            updatedAt: entry?.updatedAt || checkedAt,
+            checkedAt,
+            manageUrl: entry?.manageUrl || DEFAULT_OPENPGP_MANAGE_URL,
+          })
+        } catch {
+          // silent background sync failure
+        }
+      }
+    }
+    void syncKeys()
+    return () => {
+      cancelled = true
+    }
+  }, [user.id, userKeyItems, setPublishState])
 
   const groupedUserKeys = React.useMemo(() => {
     const map = new Map<string, PGPUserKey[]>()
@@ -240,7 +488,8 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
       ).catch(() => undefined)
       await lockPGPKey(target.fingerprint)
     },
-    onSuccess: () => {
+    onSuccess: (_data, target) => {
+      setPublishState(target.fingerprint, null)
       void refreshLocalKeys()
       qc.invalidateQueries({ queryKey: ["pgp-user-keys"] })
       toast({ title: uiText("已删除密钥") })
@@ -317,6 +566,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
         id: revokeTarget.id,
         payload: { publicKeyArmored: res.publicKeyArmored, revoked: true },
       })
+      setPublishState(revokeTarget.fingerprint, null)
       setRevokeTarget(null)
       setRevokeCertText("")
       toast({ title: uiText("密钥已吊销") })
@@ -498,8 +748,10 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                 <Separator />
                 <div className="space-y-3">
                   {keys.map((item) => {
-                    const isUnlocked = unlocked.includes(item.fingerprint.toUpperCase())
-                    const hasLocal = localFps.has(item.fingerprint.toUpperCase())
+                    const fp = item.fingerprint.toUpperCase()
+                    const isUnlocked = unlocked.includes(fp)
+                    const hasLocal = localFps.has(fp)
+                    const pubState = publishStates[fp]
                     const isExpired =
                       item.expiresAt !== undefined &&
                       new Date(item.expiresAt).getTime() < Date.now()
@@ -519,6 +771,19 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                             <Badge variant="secondary">
                               {item.hasPrivateKeyBackup ? uiText("加密云同步") : uiText("仅本地")}
                             </Badge>
+                            {!item.revokedAt && pubState?.state === "published" && (
+                              <Badge variant="outline" className={PUBLISHED_BADGE_CLASS}>
+                                {uiText("已验证公开")}
+                              </Badge>
+                            )}
+                            {!item.revokedAt && pubState?.state === "pending" && (
+                              <Badge variant="outline" className={PENDING_BADGE_CLASS}>
+                                {uiText("待验证邮箱")}
+                              </Badge>
+                            )}
+                            {!item.revokedAt && pubState?.state === "unpublished" && (
+                              <Badge variant="secondary">{uiText("已上传（未验证）")}</Badge>
+                            )}
                             {isUnlocked && (
                               <Badge variant="outline">
                                 <LockOpen className="mr-1 h-3 w-3" />
@@ -601,8 +866,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
                               size="sm"
                               onClick={() => setPublishTarget(item)}
                             >
-                              <Upload className="h-3.5 w-3.5" />
-                              {uiText("上传公钥")}
+                              {renderPublishButtonContent(item, pubState)}
                             </Button>
                             <Button
                               type="button"
@@ -979,6 +1243,10 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
 
       <PublishKeyDialog
         target={publishTarget}
+        existingState={
+          publishTarget ? publishStates[publishTarget.fingerprint.toUpperCase()] : undefined
+        }
+        onPublished={setPublishState}
         onOpenChange={(next) => {
           if (!next) setPublishTarget(null)
         }}
@@ -1629,9 +1897,13 @@ function ReencryptKeyDialog({
 
 function PublishKeyDialog({
   target,
+  existingState,
+  onPublished,
   onOpenChange,
 }: {
   target: PGPUserKey | null
+  existingState?: PublishKeyState
+  onPublished: (fingerprint: string, state: PublishKeyState) => void
   onOpenChange: (open: boolean) => void
 }) {
   const [language] = useUiLanguage()
@@ -1663,6 +1935,25 @@ function PublishKeyDialog({
         locale: localePrefs,
       })
       setResult(res)
+      const lowerAddr = target.mailboxAddress.trim().toLowerCase()
+      const entries = Object.entries(res.status || {})
+      const matched = entries.find(([addr]) => addr.trim().toLowerCase() === lowerAddr)
+      const rawStatus = matched?.[1] ?? entries[0]?.[1]
+      const nextState: PublishKeyStatusValue =
+        target.revokedAt || rawStatus === "revoked"
+          ? "revoked"
+          : rawStatus === "published"
+            ? "published"
+            : rawStatus === "pending" || res.verificationRequested
+              ? "pending"
+              : "unpublished"
+      const now = Date.now()
+      onPublished(target.fingerprint.toUpperCase(), {
+        state: nextState,
+        updatedAt: now,
+        checkedAt: now,
+        manageUrl: res.manageUrl || DEFAULT_OPENPGP_MANAGE_URL,
+      })
       if (res.verificationRequested) {
         toast({ title: uiText("验证邮件已请求发送，请查收收件箱并点击确认链接。") })
       } else {
@@ -1678,6 +1969,13 @@ function PublishKeyDialog({
   const statusEntries = React.useMemo(() => Object.entries(result?.status || {}), [result])
   const hasUnpublished = statusEntries.some(([, st]) => st === "unpublished" || st === "none")
   const safeManageUrl = safeRedirectUrl(result?.manageUrl)
+  const safeExistingManageUrl = safeRedirectUrl(
+    existingState?.manageUrl || DEFAULT_OPENPGP_MANAGE_URL
+  )
+  const showExistingState =
+    !result && !!existingState && (!target?.revokedAt || existingState.state === "revoked")
+  const existingNotice =
+    showExistingState && existingState ? existingPublishNotice(existingState.state) : null
 
   return (
     <Dialog open={!!target} onOpenChange={onOpenChange}>
@@ -1702,7 +2000,20 @@ function PublishKeyDialog({
                 <span>{uiText("该密钥已吊销，上传后可将吊销状态同步给公众。")}</span>
               </div>
             )}
-            {!result && !target.revokedAt && (
+            {existingNotice && (
+              <div className="space-y-2 rounded-md border p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono">{target.mailboxAddress}</span>
+                  <Badge variant={existingNotice.variant} className={existingNotice.className}>
+                    {existingNotice.badge}
+                  </Badge>
+                </div>
+                <div className="leading-relaxed text-muted-foreground">
+                  {existingNotice.message}
+                </div>
+              </div>
+            )}
+            {!result && !showExistingState && !target.revokedAt && (
               <div className="flex items-start gap-2">
                 <Checkbox
                   id="pgp-publish-verify"
@@ -1757,6 +2068,14 @@ function PublishKeyDialog({
                   </a>
                 </Button>
               )}
+              {existingNotice && safeExistingManageUrl && (
+                <Button type="button" variant="outline" size="sm" asChild>
+                  <a href={safeExistingManageUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    {uiText("管理公开绑定")}
+                  </a>
+                </Button>
+              )}
               {result && hasUnpublished && !target.revokedAt && (
                 <Button
                   type="button"
@@ -1768,7 +2087,23 @@ function PublishKeyDialog({
                   {uiText("发送验证邮件")}
                 </Button>
               )}
-              {!result && (
+              {existingNotice && (
+                <Button
+                  type="button"
+                  variant={existingNotice.actionVariant}
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => void doPublish(existingNotice.sendVerify)}
+                >
+                  {pending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  {pending ? uiText("正在上传...") : existingNotice.actionLabel}
+                </Button>
+              )}
+              {!result && !showExistingState && (
                 <Button
                   type="button"
                   disabled={pending}
