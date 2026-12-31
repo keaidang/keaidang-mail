@@ -256,6 +256,20 @@ export async function readRequestBytesWithLimit(
   request: Request,
   maxBytes: number
 ): Promise<Uint8Array | null> {
+  const contentLength = Number(request.headers.get("Content-Length") || 0)
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    if (request.body) {
+      await request.body.cancel().catch(() => undefined)
+    }
+    return null
+  }
+  // EdgeOne Pages Functions may yield empty chunks from incoming request.body.getReader(),
+  // while arrayBuffer() returns the full payload reliably.
+  if (maxBytes <= 1024 * 1024) {
+    const buf = new Uint8Array(await request.arrayBuffer())
+    if (buf.byteLength > maxBytes) return null
+    return buf
+  }
   try {
     return await readStreamWithLimit(
       request.body,
@@ -289,12 +303,19 @@ async function fetchWithLimit(
       await res.body?.cancel().catch(() => undefined)
       return { status: res.status, bytes: new Uint8Array(0) }
     }
+    const resClone = typeof res.clone === "function" ? res.clone() : null
     const bytes = await readStreamWithLimit(
       res.body,
       res.headers.get("Content-Length"),
       maxBytes,
       () => res.arrayBuffer()
     )
+    if (bytes.byteLength === 0 && resClone && res.headers.get("Content-Length") !== "0") {
+      const fb = new Uint8Array(await resClone.arrayBuffer())
+      if (fb.byteLength > maxBytes) throw new Error("response_too_large")
+      return { status: res.status, bytes: fb }
+    }
+    if (resClone) await resClone.body?.cancel().catch(() => undefined)
     return { status: res.status, bytes }
   } finally {
     clearTimeout(timer)
@@ -596,12 +617,20 @@ async function postJSONWithLimit(
       redirect: "error",
       signal: controller.signal,
     })
-    const buf = await readStreamWithLimit(
+    const resClone = typeof res.clone === "function" ? res.clone() : null
+    let buf = await readStreamWithLimit(
       res.body,
       res.headers.get("Content-Length"),
       maxBytes,
       () => res.arrayBuffer()
     )
+    if (buf.byteLength === 0 && resClone && res.headers.get("Content-Length") !== "0") {
+      const fb = new Uint8Array(await resClone.arrayBuffer())
+      if (fb.byteLength > maxBytes) throw new Error("response_too_large")
+      buf = fb
+    } else if (resClone) {
+      await resClone.body?.cancel().catch(() => undefined)
+    }
     if (buf.byteLength === 0) return { status: res.status, json: null }
     try {
       const parsed = JSON.parse(decodeUTF8(buf)) as Record<string, unknown>
