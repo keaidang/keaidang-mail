@@ -49,6 +49,7 @@ import type {
   MaildirSyncHealth,
   SystemSettings,
   SystemSettingsPayload,
+  PublicDomain,
   PublicSettings,
   LoginPayload,
   LoginResponse,

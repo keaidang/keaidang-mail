@@ -268,7 +268,7 @@ export function RegisterPage() {
                   ) : verifiedInviteCode ? (
                     <p className="text-xs text-emerald-600 dark:text-emerald-400">
                       {unlockedDomains.length > 0
-                        ? uiMessage("邀请码有效，已解锁 {0} 个更多邮箱后缀", [
+                        ? uiText("邀请码有效，已解锁 {0} 个更多邮箱后缀", [
                             unlockedDomains.length,
                           ])
                         : uiText("邀请码有效")}
