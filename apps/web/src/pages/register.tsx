@@ -1,6 +1,6 @@
 import { errorMessage } from "@/lib/ui-errors"
 import { LanguageSelector } from "@/components/language-selector"
-import { uiText, useLanguage as useUiLanguage } from "@/lib/language"
+import { uiMessage, uiText, useLanguage as useUiLanguage } from "@/lib/language"
 import * as React from "react"
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -41,10 +41,65 @@ export function RegisterPage() {
   })
   const [turnstileToken, setTurnstileToken] = React.useState("")
   const [domainId, setDomainId] = React.useState("")
-  const domains: PublicDomain[] = linuxDoRegistration
-    ? pendingLinuxDo.data?.domains || []
-    : publicSettings.data?.mailboxDomains || []
+  const [inviteCode, setInviteCode] = React.useState("")
+  const [verifiedInviteCode, setVerifiedInviteCode] = React.useState("")
+  const [unlockedDomains, setUnlockedDomains] = React.useState<PublicDomain[]>([])
+  const [inviteError, setInviteError] = React.useState("")
+  const primaryDomains = React.useMemo(
+    () => publicSettings.data?.mailboxDomains || [],
+    [publicSettings.data?.mailboxDomains]
+  )
+  const domains: PublicDomain[] = React.useMemo(() => {
+    if (linuxDoRegistration) return pendingLinuxDo.data?.domains || []
+    const merged = new Map<string, PublicDomain>()
+    for (const d of primaryDomains) merged.set(d.id, d)
+    for (const d of unlockedDomains) merged.set(d.id, d)
+    return Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name))
+  }, [linuxDoRegistration, pendingLinuxDo.data?.domains, primaryDomains, unlockedDomains])
   const selectedDomain = domains.find((d) => d.id === domainId)
+
+  const inviteUnlock = useMutation({
+    mutationFn: (code: string) => api.verifyInviteDomains(code),
+    onSuccess: (res, code) => {
+      const normalized = code.trim().toUpperCase()
+      setVerifiedInviteCode(normalized)
+      setUnlockedDomains(res.domains || [])
+      setInviteError("")
+      const extraCount = (res.domains || []).length
+      toast({
+        title:
+          extraCount > 0
+            ? uiMessage("邀请码有效，已解锁 {0} 个更多邮箱后缀", [extraCount])
+            : uiText("邀请码有效"),
+      })
+    },
+    onError: (e) => {
+      setVerifiedInviteCode("")
+      setUnlockedDomains([])
+      setInviteError(errorMessage(e))
+    },
+  })
+
+  const handleInviteChange = (nextVal: string) => {
+    setInviteCode(nextVal)
+    setInviteError("")
+    if (verifiedInviteCode && nextVal.trim().toUpperCase() !== verifiedInviteCode) {
+      setVerifiedInviteCode("")
+      setUnlockedDomains([])
+      if (domainId && !primaryDomains.some((d) => d.id === domainId)) {
+        setDomainId("")
+      }
+    }
+  }
+
+  const handleUnlockClick = () => {
+    const trimmed = inviteCode.trim()
+    if (trimmed.length < 4) {
+      setInviteError(uiText("请输入至少 4 位邀请码"))
+      return
+    }
+    inviteUnlock.mutate(trimmed)
+  }
 
   const register = useMutation({
     mutationFn: (form: FormData) => {
@@ -176,12 +231,61 @@ export function RegisterPage() {
                   </span>
                 </div>
               )}
+              {!linuxDoRegistration && publicSettings.data?.inviteRegistrationEnabled && (
+                <div className="space-y-2">
+                  <Label htmlFor="inviteCode" className="text-sm font-medium">
+                    {uiText("邀请码")}
+                  </Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="inviteCode"
+                      name="inviteCode"
+                      autoComplete="off"
+                      required={!publicSettings.data.openRegistration}
+                      value={inviteCode}
+                      onChange={(e) => handleInviteChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && inviteCode.trim().length >= 4) {
+                          e.preventDefault()
+                          handleUnlockClick()
+                        }
+                      }}
+                      className="h-11 font-mono text-base uppercase"
+                      placeholder={uiText("请输入邀请码")}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-11 shrink-0"
+                      disabled={inviteUnlock.isPending || inviteCode.trim().length < 4}
+                      onClick={handleUnlockClick}
+                    >
+                      {inviteUnlock.isPending ? uiText("验证中...") : uiText("验证解锁")}
+                    </Button>
+                  </div>
+                  {inviteError ? (
+                    <p className="text-xs text-destructive">{inviteError}</p>
+                  ) : verifiedInviteCode ? (
+                    <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                      {unlockedDomains.length > 0
+                        ? uiMessage("邀请码有效，已解锁 {0} 个更多邮箱后缀", [
+                            unlockedDomains.length,
+                          ])
+                        : uiText("邀请码有效")}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      {uiText("先验证邀请码可解锁全部可用邮箱后缀")}
+                    </p>
+                  )}
+                </div>
+              )}
               {domains.length > 0 ? (
                 <div className="space-y-2">
                   <Label htmlFor="localPart" className="text-sm font-medium">
                     {uiText("邮箱地址")}
                   </Label>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_150px]">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_165px]">
                     <Input
                       id="localPart"
                       name="localPart"
@@ -230,23 +334,6 @@ export function RegisterPage() {
                   className="h-11 text-base"
                 />
               </div>
-              {!linuxDoRegistration &&
-                publicSettings.data?.inviteRegistrationEnabled &&
-                !publicSettings.data.openRegistration && (
-                  <div className="space-y-2">
-                    <Label htmlFor="inviteCode" className="text-sm font-medium">
-                      {uiText("邀请码")}
-                    </Label>
-                    <Input
-                      id="inviteCode"
-                      name="inviteCode"
-                      autoComplete="off"
-                      required
-                      className="h-11 font-mono text-base uppercase"
-                      placeholder={uiText("请输入邀请码")}
-                    />
-                  </div>
-                )}
               <div className="space-y-2">
                 <Label htmlFor="password" className="text-sm font-medium">
                   {uiText("密码")}

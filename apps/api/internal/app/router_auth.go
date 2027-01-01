@@ -137,6 +137,10 @@ func (a *App) Router() http.Handler {
 				r.Post("/users/revoke-sessions", a.handleInternalRevokeUserSessions)
 				r.Get("/relay-map", a.handleInternalRelayMap)
 				r.Post("/backup/snapshot", a.handleInternalBackupSnapshot)
+				r.Post("/registration-invites/verify", a.handleInternalRegistrationInviteVerify)
+				r.Post("/registration/domains", a.handleInternalRegistrationDomains)
+				r.Post("/registration/check-availability", a.handleInternalRegistrationCheck)
+				r.Post("/registration/provision-mailbox", a.handleInternalRegistrationProvisionMailbox)
 			})
 		})
 

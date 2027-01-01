@@ -229,6 +229,11 @@ async function request<T>(
 
 export const api = {
   publicSettings: () => request<PublicSettings>("/api/public/settings"),
+  verifyInviteDomains: (inviteCode: string) =>
+    request<{ valid: boolean; domains: PublicDomain[] }>("/api/public/invite-domains", {
+      method: "POST",
+      body: JSON.stringify({ inviteCode }),
+    }),
   register: (payload: RegisterPayload) =>
     request<{ user: User }>("/api/auth/register", {
       method: "POST",

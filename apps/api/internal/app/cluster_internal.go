@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func (a *App) handleInternalNodeInfo(w http.ResponseWriter, r *http.Request) {
@@ -232,5 +236,216 @@ func (a *App) handleInternalBackupSnapshot(w http.ResponseWriter, r *http.Reques
 		"sizeBytes": sizeBytes,
 		"sha256":    hex.EncodeToString(hasher.Sum(nil)),
 		"createdAt": now.Format(time.RFC3339),
+	})
+}
+
+type registrationAvailabilityResult struct {
+	DomainID  string
+	LocalPart string
+	Address   string
+}
+
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (a *App) validateExternalMailboxAvailability(ctx context.Context, q queryRower, domainID, localPart, email string) (*registrationAvailabilityResult, int, string) {
+	cfg := a.config()
+	domainID = strings.TrimSpace(domainID)
+	if domainID == "" {
+		return nil, http.StatusBadRequest, "所选域名不可用，请选择其他域名"
+	}
+	var domainName, domainStatus string
+	if err := q.QueryRowContext(ctx, `SELECT name, status FROM domains WHERE id=?`, domainID).Scan(&domainName, &domainStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, http.StatusBadRequest, "所选域名不可用，请选择其他域名"
+		}
+		return nil, http.StatusInternalServerError, "无法校验域名状态"
+	}
+	if domainStatus != "active" {
+		return nil, http.StatusBadRequest, "所选域名不可用，请选择其他域名"
+	}
+	cleaned, err := requireCleanLocalPart(localPart)
+	if err != nil {
+		return nil, http.StatusBadRequest, err.Error()
+	}
+	for _, reserved := range parseReservedPrefixes(cfg.ReservedMailboxPrefixes) {
+		if cleaned == reserved {
+			return nil, http.StatusForbidden, "该前缀已被保留，请使用其他前缀"
+		}
+	}
+	address := cleaned + "@" + strings.ToLower(strings.TrimSpace(domainName))
+	if normalized := normalizeEmail(email); normalized != "" && normalized != address {
+		return nil, http.StatusBadRequest, "邮箱地址与所选域名或前缀不匹配"
+	}
+	var exists int
+	if err := q.QueryRowContext(ctx, `SELECT 1 FROM users WHERE email=?`, address).Scan(&exists); err == nil {
+		return nil, http.StatusConflict, "该邮箱已被注册"
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, http.StatusInternalServerError, "无法校验邮箱可用性"
+	}
+	if err := q.QueryRowContext(ctx, `SELECT 1 FROM mailboxes WHERE address=?`, address).Scan(&exists); err == nil {
+		return nil, http.StatusConflict, "该邮箱前缀已被使用，请换一个前缀"
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, http.StatusInternalServerError, "无法校验邮箱可用性"
+	}
+	if err := q.QueryRowContext(ctx, `SELECT 1 FROM aliases WHERE source=?`, address).Scan(&exists); err == nil {
+		return nil, http.StatusConflict, "该邮箱前缀已被别名占用，请换一个前缀"
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, http.StatusInternalServerError, "无法校验邮箱可用性"
+	}
+	return &registrationAvailabilityResult{
+		DomainID:  domainID,
+		LocalPart: cleaned,
+		Address:   address,
+	}, http.StatusOK, ""
+}
+
+func (a *App) handleInternalRegistrationInviteVerify(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		InviteCode string `json:"inviteCode"`
+	}
+	if err := decodeJSONWithLimit(r, &req, 4<<10); err != nil {
+		badRequest(w, err)
+		return
+	}
+	// Always validate against registration_invites directly so secondary domains
+	// stay hidden unless a valid, unexhausted invite code is presented.
+	if err := a.validateRegistrationInvite(r.Context(), req.InviteCode); err != nil {
+		if errors.Is(err, errRegistrationInviteInvalid) {
+			respondError(w, http.StatusForbidden, "邀请码无效或可用次数已耗尽")
+		} else {
+			respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+		}
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"valid": true})
+}
+
+func (a *App) handleInternalRegistrationDomains(w http.ResponseWriter, r *http.Request) {
+	rows, err := a.db.QueryContext(r.Context(), `SELECT id, name FROM domains WHERE status='active' ORDER BY name ASC`)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load domains")
+		return
+	}
+	defer rows.Close()
+	domains := []PublicDomain{}
+	for rows.Next() {
+		var d PublicDomain
+		if err := rows.Scan(&d.ID, &d.Name); err == nil && strings.TrimSpace(d.Name) != "" {
+			domains = append(domains, d)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load domains")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"domains": domains})
+}
+
+func (a *App) handleInternalRegistrationCheck(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email     string `json:"email"`
+		DomainID  string `json:"domainId"`
+		LocalPart string `json:"localPart"`
+	}
+	if err := decodeJSONWithLimit(r, &req, 4<<10); err != nil {
+		badRequest(w, err)
+		return
+	}
+	checked, status, msg := a.validateExternalMailboxAvailability(r.Context(), a.db, req.DomainID, req.LocalPart, req.Email)
+	if status != http.StatusOK {
+		respondError(w, status, msg)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"domainId":  checked.DomainID,
+		"localPart": checked.LocalPart,
+		"address":   checked.Address,
+	})
+}
+
+func (a *App) handleInternalRegistrationProvisionMailbox(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email       string `json:"email"`
+		DisplayName string `json:"displayName"`
+		DomainID    string `json:"domainId"`
+		LocalPart   string `json:"localPart"`
+		Password    string `json:"password"`
+		QuotaMB     int    `json:"quotaMb"`
+	}
+	if err := decodeJSONWithLimit(r, &req, 8<<10); err != nil {
+		badRequest(w, err)
+		return
+	}
+	if err := validatePasswordLength(req.Password); err != nil {
+		badRequest(w, err)
+		return
+	}
+	displayName := strings.TrimSpace(req.DisplayName)
+	if len([]rune(displayName)) > 80 {
+		badRequest(w, errors.New("显示名称不能超过 80 个字符"))
+		return
+	}
+	quotaMB := req.QuotaMB
+	if quotaMB <= 0 {
+		quotaMB = 1024
+	}
+	if quotaMB > 10240 {
+		quotaMB = 10240
+	}
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to hash password")
+		return
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to start transaction")
+		return
+	}
+	defer tx.Rollback()
+
+	checked, status, msg := a.validateExternalMailboxAvailability(r.Context(), tx, req.DomainID, req.LocalPart, req.Email)
+	if status != http.StatusOK {
+		respondError(w, status, msg)
+		return
+	}
+	if displayName == "" {
+		displayName = checked.LocalPart
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	userID := newID("usr")
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO users(id,email,display_name,role,password_hash,disabled,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?)`, userID, checked.Address, displayName, "user", string(passwordHash), 0, now, now); err != nil {
+		if isUniqueViolation(err) {
+			respondError(w, http.StatusConflict, "该邮箱已被注册")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to create user")
+		return
+	}
+	mailboxID, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, checked.DomainID, checked.LocalPart, displayName, string(passwordHash), quotaMB, "active", nil)
+	if err != nil {
+		switch {
+		case errors.Is(err, errInactiveDomain):
+			respondError(w, http.StatusBadRequest, "所选域名不可用，请选择其他域名")
+		case isUniqueViolation(err):
+			respondError(w, http.StatusConflict, "该邮箱前缀已被使用，请换一个前缀")
+		default:
+			respondError(w, http.StatusInternalServerError, "failed to provision mailbox")
+		}
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to commit provisioned mailbox")
+		return
+	}
+	respondJSON(w, http.StatusCreated, map[string]any{
+		"ok":        true,
+		"userId":    userID,
+		"mailboxId": mailboxID,
+		"address":   checked.Address,
 	})
 }

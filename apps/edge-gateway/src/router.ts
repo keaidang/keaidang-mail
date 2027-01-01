@@ -47,6 +47,74 @@ const SEND_QUEUE_PAGE_LIMIT = 30
 const MAX_SEND_QUEUE_TARGET_PAGES = 10
 const MAX_SEND_QUEUE_OFFSET = 270
 const PGP_PUBLISH_MAX_BODY_BYTES = 256 * 1024
+const INVITE_RATE_LIMIT_WINDOW_MS = 60_000
+const INVITE_RATE_LIMIT_MAX = 10
+const INVITE_RATE_LIMIT_MAX_ENTRIES = 4096
+const inviteRateLimits = new Map<string, number[]>()
+
+function checkInviteRateLimit(clientIP: string, nowMs = Date.now()): boolean {
+  const key = (clientIP || "unknown").trim().toLowerCase()
+  const cutoff = nowMs - INVITE_RATE_LIMIT_WINDOW_MS
+  if (inviteRateLimits.size >= 1024) {
+    for (const [k, stamps] of inviteRateLimits.entries()) {
+      const kept = stamps.filter((t) => t > cutoff)
+      if (kept.length === 0) inviteRateLimits.delete(k)
+      else inviteRateLimits.set(k, kept)
+    }
+  }
+  const existing = (inviteRateLimits.get(key) || []).filter((t) => t > cutoff)
+  if (existing.length >= INVITE_RATE_LIMIT_MAX) {
+    inviteRateLimits.set(key, existing)
+    return false
+  }
+  if (!inviteRateLimits.has(key) && inviteRateLimits.size >= INVITE_RATE_LIMIT_MAX_ENTRIES) {
+    return false
+  }
+  existing.push(nowMs)
+  inviteRateLimits.set(key, existing)
+  return true
+}
+
+function isValidInviteSyntax(code: string): boolean {
+  return /^[A-Za-z0-9_-]{4,64}$/.test(code)
+}
+
+async function issueAuthSessionResponse(
+  request: Request,
+  env: EdgeEnv,
+  res: Response,
+  text: string
+): Promise<Response> {
+  try {
+    const parsed = JSON.parse(text) as {
+      user?: {
+        id: string
+        email: string
+        displayName?: string
+        role?: string
+        twoFactorEnabled?: boolean
+      }
+      twoFactorRequired?: boolean
+      requiresTwoFactor?: boolean
+    }
+    if (parsed.user && !parsed.twoFactorRequired && !parsed.requiresTwoFactor) {
+      const issuedAtHeader = Number(res.headers.get("X-Keaidang-Session-Issued-At") || 0)
+      const issuedAt =
+        Number.isFinite(issuedAtHeader) && issuedAtHeader > 0
+          ? Math.floor(issuedAtHeader)
+          : Date.now()
+      const { setCookieHeader } = await createEdgeSession(request, env, {
+        ...parsed.user,
+        issuedAt,
+      })
+      return jsonResponse(parsed, res.status, { "Set-Cookie": setCookieHeader })
+    }
+    return jsonResponse(parsed, res.status)
+  } catch {
+    return new Response(text, { status: res.status })
+  }
+}
+
 const CURSOR_DONE_SENTINEL = "__DONE__"
 const encoder = new TextEncoder()
 
@@ -1206,6 +1274,84 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     })
   }
 
+  // 1b. Invite-gated secondary domain discovery (keeps secondary domains hidden from anonymous visitors)
+  if (pathname === "/api/public/invite-domains") {
+    if (method !== "POST") {
+      return jsonResponse({ error: "method not allowed" }, 405, { Allow: "POST" })
+    }
+    if (!checkInviteRateLimit(clientIP)) {
+      return jsonResponse({ error: "rate limit exceeded" }, 429)
+    }
+    const bodyBytes = await readRequestBytesWithLimit(request, 4096)
+    if (bodyBytes === null) {
+      return jsonResponse({ error: "request body too large" }, 413)
+    }
+    let inviteCode = ""
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(bodyBytes)) as { inviteCode?: unknown }
+      if (parsed && typeof parsed === "object" && typeof parsed.inviteCode === "string") {
+        inviteCode = parsed.inviteCode.trim().toUpperCase()
+      }
+    } catch {
+      return jsonResponse({ error: "邀请码无效或可用次数已耗尽" }, 403)
+    }
+    if (!isValidInviteSyntax(inviteCode)) {
+      return jsonResponse({ error: "邀请码无效或可用次数已耗尽" }, 403)
+    }
+    const verifyRes = await fetchNode({
+      node: primaryNode,
+      method: "POST",
+      path: "/api/internal/registration-invites/verify",
+      bodyBytes: encoder.encode(JSON.stringify({ inviteCode })),
+      identityMap,
+      clientIP,
+    })
+    if (!verifyRes.ok) {
+      await cancelBody(verifyRes)
+      if (verifyRes.status === 403 || verifyRes.status === 400) {
+        return jsonResponse({ error: "邀请码无效或可用次数已耗尽" }, 403)
+      }
+      return jsonResponse({ error: "验证服务暂不可用，请稍后重试" }, 503)
+    }
+    await cancelBody(verifyRes)
+    const secondaryNodes = activeNodes.filter((n) => n.id !== primaryNode.id)
+    const extraDomains: Array<{ id: string; name: string }> = []
+    await Promise.all(
+      secondaryNodes.map(async (node) => {
+        try {
+          const domRes = await fetchNode({
+            node,
+            method: "POST",
+            path: "/api/internal/registration/domains",
+            bodyBytes: encoder.encode("{}"),
+            identityMap,
+          })
+          if (!domRes.ok) {
+            await cancelBody(domRes)
+            return
+          }
+          const domData = (await domRes.json()) as {
+            domains?: Array<{ id?: string; name?: string }>
+          }
+          for (const d of domData.domains || []) {
+            if (typeof d.id === "string" && d.id && typeof d.name === "string" && d.name.trim()) {
+              extraDomains.push({
+                id: encodeCompositeId(node.id, d.id),
+                name: d.name.trim().toLowerCase(),
+              })
+            }
+          }
+        } catch {
+          // Skip unreachable secondary node without leaking topology details.
+        }
+      })
+    )
+    extraDomains.sort((a, b) => a.name.localeCompare(b.name))
+    return jsonResponse({ valid: true, domains: extraDomains }, 200, {
+      "Cache-Control": "no-store",
+    })
+  }
+
   // 2. Authentication endpoints (multi-user + optional TOTP 2FA on Primary Identity Node)
   if (
     pathname === "/api/auth/login" ||
@@ -1213,7 +1359,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     pathname === "/api/auth/linuxdo/register" ||
     pathname === "/api/auth/linuxdo/2fa"
   ) {
-    const bodyBytes = await readBodyBytes(request)
+    let bodyBytes = await readBodyBytes(request)
     if (pathname === "/api/auth/register" && bodyBytes.length > 0) {
       let regBody: unknown
       try {
@@ -1223,14 +1369,17 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         regBody = null
       }
       if (regBody && typeof regBody === "object" && !Array.isArray(regBody)) {
-        const emailMatches = Object.entries(regBody as Record<string, unknown>).filter(
-          ([k]) => k.toLowerCase() === "email"
-        )
+        const regObj = regBody as Record<string, unknown>
+        const emailMatches = Object.entries(regObj).filter(([k]) => k.toLowerCase() === "email")
         if (emailMatches.length > 1) {
           return jsonResponse({ error: "duplicate email field" }, 400)
         }
         const regEmail =
           emailMatches.length === 1 ? String(emailMatches[0][1] || "").trim().toLowerCase() : ""
+        const rawDomainId = typeof regObj.domainId === "string" ? regObj.domainId.trim() : ""
+        const parsedDom = rawDomainId ? parseCompositeId(rawDomainId, knownNodeIds) : null
+        let ownerNode: string | undefined
+        let regDomain = ""
         if (regEmail) {
           const mappedTargets = getAllMappedTargetEmails(identityMap)
           if (mappedTargets.has(regEmail)) {
@@ -1238,7 +1387,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           }
           const atIdx = regEmail.lastIndexOf("@")
           if (atIdx > 0) {
-            const regDomain = regEmail.slice(atIdx + 1)
+            regDomain = regEmail.slice(atIdx + 1)
             const { map: knownMap, failedNodes } = await loadDomainIndexWithStatus(
               env,
               activeNodes,
@@ -1252,11 +1401,163 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
                 503
               )
             }
-            const ownerNode = knownMap[regDomain]
-            if (ownerNode && ownerNode !== primaryNode.id) {
-              return jsonResponse({ error: "registration email domain is not allowed" }, 403)
-            }
+            ownerNode = knownMap[regDomain]
           }
+        }
+        if (ownerNode && parsedDom && parsedDom.nodeId !== ownerNode) {
+          return jsonResponse({ error: "domain does not match email node" }, 400)
+        }
+        const targetNodeId =
+          ownerNode || (parsedDom && parsedDom.nodeId !== primaryNode.id ? parsedDom.nodeId : "")
+        if (targetNodeId && targetNodeId !== primaryNode.id) {
+          const inviteCode =
+            typeof regObj.inviteCode === "string" ? regObj.inviteCode.trim().toUpperCase() : ""
+          if (!isValidInviteSyntax(inviteCode)) {
+            return jsonResponse({ error: "注册该邮箱后缀需要有效邀请码" }, 403)
+          }
+          const verifyRes = await fetchNode({
+            node: primaryNode,
+            method: "POST",
+            path: "/api/internal/registration-invites/verify",
+            bodyBytes: encoder.encode(JSON.stringify({ inviteCode })),
+            identityMap,
+            clientIP,
+          })
+          if (!verifyRes.ok) {
+            await cancelBody(verifyRes)
+            if (verifyRes.status === 403 || verifyRes.status === 400) {
+              return jsonResponse({ error: "邀请码无效或可用次数已耗尽" }, 403)
+            }
+            return jsonResponse({ error: "验证服务暂不可用，请稍后重试" }, 503)
+          }
+          await cancelBody(verifyRes)
+          const targetNode = nodeById.get(targetNodeId)
+          if (!targetNode) {
+            return jsonResponse({ error: "registration email domain is not allowed" }, 403)
+          }
+          const atIdx = regEmail.lastIndexOf("@")
+          const emailLocal = atIdx > 0 ? regEmail.slice(0, atIdx) : ""
+          const localPart =
+            typeof regObj.localPart === "string" && regObj.localPart.trim()
+              ? regObj.localPart.trim().toLowerCase()
+              : emailLocal
+          if (!localPart || !emailLocal || localPart !== emailLocal) {
+            return jsonResponse({ error: "邮箱地址与所选前缀不匹配" }, 400)
+          }
+          let nodeDomainId = parsedDom ? parsedDom.rawId : ""
+          if (!nodeDomainId) {
+            const domRes = await fetchNode({
+              node: targetNode,
+              method: "POST",
+              path: "/api/internal/registration/domains",
+              bodyBytes: encoder.encode("{}"),
+              identityMap,
+            })
+            if (!domRes.ok) {
+              await cancelBody(domRes)
+              return jsonResponse({ error: "无法验证目标域名，请稍后重试" }, 503)
+            }
+            const domData = (await domRes.json()) as {
+              domains?: Array<{ id?: string; name?: string }>
+            }
+            const matched = (domData.domains || []).find(
+              (d) => typeof d.name === "string" && d.name.trim().toLowerCase() === regDomain
+            )
+            if (!matched?.id) {
+              return jsonResponse({ error: "所选域名不可用，请选择其他域名" }, 400)
+            }
+            nodeDomainId = matched.id
+          }
+          const checkRes = await fetchNode({
+            node: targetNode,
+            method: "POST",
+            path: "/api/internal/registration/check-availability",
+            bodyBytes: encoder.encode(
+              JSON.stringify({ email: regEmail, domainId: nodeDomainId, localPart })
+            ),
+            identityMap,
+          })
+          if (!checkRes.ok) {
+            const checkText = await checkRes.text()
+            return new Response(checkText, {
+              status: checkRes.status,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+                ...SECURITY_HEADERS,
+              },
+            })
+          }
+          await cancelBody(checkRes)
+          const normalizedPrimaryObj: Record<string, unknown> = {}
+          for (const [k, v] of Object.entries(regObj)) {
+            if (k.toLowerCase() === "email") continue
+            normalizedPrimaryObj[k] = v
+          }
+          normalizedPrimaryObj.email = regEmail
+          normalizedPrimaryObj.inviteCode = inviteCode
+          normalizedPrimaryObj.domainId = ""
+          normalizedPrimaryObj.localPart = ""
+          normalizedPrimaryObj.skipMailbox = true
+          const primaryRegRes = await fetchNode({
+            node: primaryNode,
+            method: "POST",
+            path: "/api/auth/register",
+            bodyBytes: encoder.encode(JSON.stringify(normalizedPrimaryObj)),
+            contentType: "application/json",
+            identityMap,
+            clientIP,
+          })
+          const primaryText = await primaryRegRes.text()
+          if (!primaryRegRes.ok) {
+            return new Response(primaryText, {
+              status: primaryRegRes.status,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+                ...SECURITY_HEADERS,
+              },
+            })
+          }
+          let createdDisplayName =
+            typeof regObj.displayName === "string" ? regObj.displayName.trim() : ""
+          try {
+            const parsedCreated = JSON.parse(primaryText) as { user?: { displayName?: string } }
+            if (parsedCreated.user?.displayName) {
+              createdDisplayName = parsedCreated.user.displayName
+            }
+          } catch {
+            // Keep requested displayName fallback.
+          }
+          const provRes = await fetchNode({
+            node: targetNode,
+            method: "POST",
+            path: "/api/internal/registration/provision-mailbox",
+            bodyBytes: encoder.encode(
+              JSON.stringify({
+                email: regEmail,
+                displayName: createdDisplayName || localPart,
+                domainId: nodeDomainId,
+                localPart,
+                password: typeof regObj.password === "string" ? regObj.password : "",
+                quotaMb: 1024,
+              })
+            ),
+            identityMap,
+          })
+          if (!provRes.ok) {
+            await cancelBody(provRes)
+            return jsonResponse(
+              { error: "账号已创建，但副节点邮箱开通失败，请联系管理员" },
+              502
+            )
+          }
+          await cancelBody(provRes)
+          return issueAuthSessionResponse(request, env, primaryRegRes, primaryText)
+        }
+        if (parsedDom && parsedDom.nodeId === primaryNode.id) {
+          regObj.domainId = parsedDom.rawId
+          bodyBytes = encoder.encode(JSON.stringify(regObj))
         }
       }
     }
@@ -1281,34 +1582,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         },
       })
     }
-    try {
-      const parsed = JSON.parse(text) as {
-        user?: {
-          id: string
-          email: string
-          displayName?: string
-          role?: string
-          twoFactorEnabled?: boolean
-        }
-        twoFactorRequired?: boolean
-        requiresTwoFactor?: boolean
-      }
-      if (parsed.user && !parsed.twoFactorRequired && !parsed.requiresTwoFactor) {
-        const issuedAtHeader = Number(res.headers.get("X-Keaidang-Session-Issued-At") || 0)
-        const issuedAt =
-          Number.isFinite(issuedAtHeader) && issuedAtHeader > 0
-            ? Math.floor(issuedAtHeader)
-            : Date.now()
-        const { setCookieHeader } = await createEdgeSession(request, env, {
-          ...parsed.user,
-          issuedAt,
-        })
-        return jsonResponse(parsed, res.status, { "Set-Cookie": setCookieHeader })
-      }
-      return jsonResponse(parsed, res.status)
-    } catch {
-      return new Response(text, { status: res.status })
-    }
+    return issueAuthSessionResponse(request, env, res, text)
   }
 
   if (pathname === "/api/auth/logout") {

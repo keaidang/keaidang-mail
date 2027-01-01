@@ -2696,3 +2696,210 @@ test("round-2 audit fixes: register Email casing, CJK displayName header safety,
     globalThis.fetch = origFetch
   }
 })
+
+test("invite-gated secondary domains discovery and cross-node registration", async () => {
+  const env = makeEnv(false)
+  const origFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = []
+  let failUsAvailability = false
+  let sgRegisterCalled = false
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const method = (init?.method || "GET").toUpperCase()
+    const rawBody =
+      typeof init?.body === "string"
+        ? init.body
+        : init?.body instanceof Uint8Array
+          ? new TextDecoder().decode(init.body)
+          : init?.body instanceof ArrayBuffer
+            ? new TextDecoder().decode(new Uint8Array(init.body))
+            : ""
+    let body: Record<string, unknown> = {}
+    try {
+      body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {}
+    } catch {
+      body = {}
+    }
+    calls.push({ url, method, body })
+
+    if (url.endsWith("/api/internal/relay-map")) {
+      const domains = url.includes("sg.example.test") ? ["alpha.test"] : ["beta.test", "gamma.test"]
+      return new Response(JSON.stringify({ domains }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("sg.example.test/api/internal/registration-invites/verify")) {
+      const code = String(body.inviteCode || "").toUpperCase()
+      return code === "INV-OK"
+        ? new Response(JSON.stringify({ valid: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        : new Response(JSON.stringify({ error: "邀请码无效或可用次数已耗尽" }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" },
+          })
+    }
+    if (url.includes("us.example.test/api/internal/registration/domains")) {
+      return new Response(
+        JSON.stringify({
+          domains: [
+            { id: "dom_beta", name: "beta.test" },
+            { id: "dom_gamma", name: "gamma.test" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.includes("us.example.test/api/internal/registration/check-availability")) {
+      return failUsAvailability
+        ? new Response(JSON.stringify({ error: "该邮箱前缀已被使用，请换一个前缀" }), {
+            status: 409,
+            headers: { "Content-Type": "application/json" },
+          })
+        : new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+    }
+    if (url.includes("sg.example.test/api/auth/register")) {
+      sgRegisterCalled = true
+      assert.equal(body.skipMailbox, true)
+      assert.equal(body.domainId, "")
+      assert.equal(body.localPart, "")
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: "usr_new",
+            email: body.email,
+            displayName: body.displayName || "alice",
+            role: "user",
+          },
+        }),
+        {
+          status: 201,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Keaidang-Session-Issued-At": String(Date.now()),
+          },
+        }
+      )
+    }
+    if (url.includes("us.example.test/api/internal/registration/provision-mailbox")) {
+      assert.equal(body.domainId, "dom_beta")
+      assert.equal(body.localPart, "alice")
+      assert.equal(body.email, "alice@beta.test")
+      return new Response(
+        JSON.stringify({ ok: true, userId: "usr_us", mailboxId: "mbx_us", address: "alice@beta.test" }),
+        { status: 201, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    return new Response(JSON.stringify({ error: "not found" }), { status: 404 })
+  }) as typeof fetch
+
+  try {
+    // 1. GET rejected with 405
+    const getRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/public/invite-domains", { method: "GET" }),
+      env,
+    })
+    assert.equal(getRes.status, 405)
+
+    // 2. Invalid invite code returns 403 and leaks no secondary domains
+    const badRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/public/invite-domains", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.10" },
+        body: JSON.stringify({ inviteCode: "NOPE" }),
+      }),
+      env,
+    })
+    assert.equal(badRes.status, 403)
+    const badText = await badRes.text()
+    assert.equal(badText.includes("beta.test"), false)
+
+    // 3. Valid invite code unlocks secondary domains with composite IDs
+    const okRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/public/invite-domains", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.10" },
+        body: JSON.stringify({ inviteCode: "inv-ok" }),
+      }),
+      env,
+    })
+    assert.equal(okRes.status, 200)
+    const okJson = (await okRes.json()) as { valid: boolean; domains: Array<{ id: string; name: string }> }
+    assert.equal(okJson.valid, true)
+    assert.deepEqual(okJson.domains, [
+      { id: "us~dom_beta", name: "beta.test" },
+      { id: "us~dom_gamma", name: "gamma.test" },
+    ])
+
+    // 4. Cross-node mismatch (sg~ domainId with beta.test email) -> 400
+    const mismatchRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "alice@beta.test",
+          domainId: "sg~dom_alpha",
+          localPart: "alice",
+          inviteCode: "INV-OK",
+          password: "Password123!",
+        }),
+      }),
+      env,
+    })
+    assert.equal(mismatchRes.status, 400)
+
+    // 5. Conflict on secondary node aborts BEFORE calling primary register
+    failUsAvailability = true
+    sgRegisterCalled = false
+    const conflictRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "alice@beta.test",
+          domainId: "us~dom_beta",
+          localPart: "alice",
+          inviteCode: "INV-OK",
+          password: "Password123!",
+        }),
+      }),
+      env,
+    })
+    assert.equal(conflictRes.status, 409)
+    assert.equal(sgRegisterCalled, false)
+
+    // 6. Valid secondary registration provisions primary (skipMailbox) + secondary mailbox
+    failUsAvailability = false
+    sgRegisterCalled = false
+    const regRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "alice@beta.test",
+          displayName: "Alice",
+          domainId: "us~dom_beta",
+          localPart: "alice",
+          inviteCode: "INV-OK",
+          password: "Password123!",
+        }),
+      }),
+      env,
+    })
+    assert.equal(regRes.status, 201)
+    assert.equal(sgRegisterCalled, true)
+    assert.equal((regRes.headers.get("Set-Cookie") || "").includes("keaidang_edge_session"), true)
+    assert.equal(
+      calls.some((c) => c.url.includes("us.example.test/api/internal/registration/provision-mailbox")),
+      true
+    )
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})

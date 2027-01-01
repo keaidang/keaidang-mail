@@ -7018,5 +7018,29 @@
   "管理公开绑定": {
     "zh-TW": "管理公開綁定",
     "en": "Manage binding"
+  },
+  "验证中...": {
+    "zh-TW": "驗證中...",
+    "en": "Verifying..."
+  },
+  "验证解锁": {
+    "zh-TW": "驗證解鎖",
+    "en": "Verify"
+  },
+  "邀请码有效": {
+    "zh-TW": "邀請碼有效",
+    "en": "Invite code valid"
+  },
+  "邀请码有效，已解锁 {0} 个更多邮箱后缀": {
+    "zh-TW": "邀請碼有效，已解鎖 {0} 個更多信箱後綴",
+    "en": "Invite verified, {0} more domains unlocked"
+  },
+  "先验证邀请码可解锁全部可用邮箱后缀": {
+    "zh-TW": "先驗證邀請碼可解鎖全部可用信箱後綴",
+    "en": "Verify your invite code first to unlock all available email domains"
+  },
+  "请输入至少 4 位邀请码": {
+    "zh-TW": "請輸入至少 4 位邀請碼",
+    "en": "Enter at least 4 characters for the invite code"
   }
 }

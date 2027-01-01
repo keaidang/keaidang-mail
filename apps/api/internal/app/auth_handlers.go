@@ -213,11 +213,14 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		DomainID       string `json:"domainId"`
 		LocalPart      string `json:"localPart"`
 		InviteCode     string `json:"inviteCode"`
+		SkipMailbox    bool   `json:"skipMailbox"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
+	gatewayVerified, _ := r.Context().Value(gatewayVerifiedContextKey).(bool)
+	skipMailbox := req.SkipMailbox && gatewayVerified
 	if err := a.verifyTurnstile(r.Context(), req.TurnstileToken, r.RemoteAddr); err != nil {
 		respondError(w, http.StatusUnauthorized, "人机验证失败，请重试")
 		return
@@ -251,29 +254,31 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	var mailboxDomainID string
 	var mailboxLocalPart string
-	if strings.TrimSpace(req.DomainID) != "" && strings.TrimSpace(req.LocalPart) != "" {
-		mailboxDomainID = strings.TrimSpace(req.DomainID)
-		cleaned, err := requireCleanLocalPart(req.LocalPart)
-		if err != nil {
-			badRequest(w, err)
-			return
-		}
-		mailboxLocalPart = cleaned
-	} else {
-		if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM domains WHERE status='active' ORDER BY created_at ASC LIMIT 1`).Scan(&mailboxDomainID); err != nil {
-			mailboxDomainID = ""
-		}
-		if mailboxDomainID != "" {
-			// Self-registration creates the mailbox from the address local part.
-			// Admin-created accounts may use the RFC 5322 set, but self-service
-			// prefixes stay on the narrower allow-list, so reject rather than
-			// silently creating a different address.
-			cleaned, err := requireCleanLocalPart(strings.SplitN(email, "@", 2)[0])
+	if !skipMailbox {
+		if strings.TrimSpace(req.DomainID) != "" && strings.TrimSpace(req.LocalPart) != "" {
+			mailboxDomainID = strings.TrimSpace(req.DomainID)
+			cleaned, err := requireCleanLocalPart(req.LocalPart)
 			if err != nil {
 				badRequest(w, err)
 				return
 			}
 			mailboxLocalPart = cleaned
+		} else {
+			if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM domains WHERE status='active' ORDER BY created_at ASC LIMIT 1`).Scan(&mailboxDomainID); err != nil {
+				mailboxDomainID = ""
+			}
+			if mailboxDomainID != "" {
+				// Self-registration creates the mailbox from the address local part.
+				// Admin-created accounts may use the RFC 5322 set, but self-service
+				// prefixes stay on the narrower allow-list, so reject rather than
+				// silently creating a different address.
+				cleaned, err := requireCleanLocalPart(strings.SplitN(email, "@", 2)[0])
+				if err != nil {
+					badRequest(w, err)
+					return
+				}
+				mailboxLocalPart = cleaned
+			}
 		}
 	}
 	if mailboxDomainID != "" && mailboxLocalPart != "" {
