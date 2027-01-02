@@ -328,11 +328,20 @@ func TestInternalRegistrationFlow(t *testing.T) {
 		newID("ses"), freshUserID, hashToken("ses-secret-1"), expStr, nowStr); err != nil {
 		t.Fatalf("insert session: %v", err)
 	}
-	syncOK := callInternal("POST", "/api/internal/users/sync-password", map[string]string{
-		"email": "fresh@" + domName, "password": "RotatedPassword123!",
+	const requestedRevokedAt int64 = 1700000005000
+	syncOK := callInternal("POST", "/api/internal/users/sync-password", map[string]any{
+		"email": "fresh@" + domName, "password": "RotatedPassword123!", "revokedAfterMs": requestedRevokedAt,
 	})
 	if syncOK.Code != http.StatusOK {
 		t.Fatalf("sync-password existing code=%d body=%s", syncOK.Code, syncOK.Body.String())
+	}
+	var syncOKResp struct {
+		OK             bool  `json:"ok"`
+		Found          bool  `json:"found"`
+		RevokedAfterMs int64 `json:"revokedAfterMs"`
+	}
+	if err := json.Unmarshal(syncOK.Body.Bytes(), &syncOKResp); err != nil || !syncOKResp.OK || !syncOKResp.Found || syncOKResp.RevokedAfterMs != requestedRevokedAt {
+		t.Fatalf("unexpected sync-password response: err=%v resp=%+v", err, syncOKResp)
 	}
 	var newUserHash, newMbxHash string
 	if err := a.db.QueryRow(`SELECT password_hash FROM users WHERE id=?`, freshUserID).Scan(&newUserHash); err != nil {

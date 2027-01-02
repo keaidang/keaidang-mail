@@ -265,9 +265,6 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
           revocationCertificate: req.payload.revocationCertificate,
           format: "armored",
         })
-        if (req.payload.privateKeyFingerprint) {
-          unlockedPrivateKeys.delete(req.payload.privateKeyFingerprint.toUpperCase())
-        }
         return { publicKeyArmored: revoked.publicKey }
       }
       if (req.payload.privateKeyFingerprint) {
@@ -277,7 +274,6 @@ async function handleRequest(req: PGPWorkerRequest): Promise<unknown> {
           key: priv,
           format: "armored",
         })
-        unlockedPrivateKeys.delete(req.payload.privateKeyFingerprint.toUpperCase())
         return { publicKeyArmored: revoked.publicKey }
       }
       throw new Error("revocation certificate or unlocked private key required")

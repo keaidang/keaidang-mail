@@ -245,15 +245,7 @@ export async function revokePGPPublicKey(params: {
   revocationCertificate?: string
   privateKeyFingerprint?: string
 }): Promise<{ publicKeyArmored: string }> {
-  const res = await callWorker<{ publicKeyArmored: string }>("revokeKey", params)
-  if (params.privateKeyFingerprint) {
-    const next = new Set(unlockedFingerprints)
-    next.delete(params.privateKeyFingerprint.toUpperCase())
-    unlockedFingerprints = next
-    resetAutoLockTimer()
-    emitChange()
-  }
-  return res
+  return callWorker<{ publicKeyArmored: string }>("revokeKey", params)
 }
 
 function refineSignatureTrust(

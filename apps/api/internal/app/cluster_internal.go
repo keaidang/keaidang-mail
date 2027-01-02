@@ -108,8 +108,9 @@ func (a *App) handleInternalUserSync(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleInternalSyncPassword(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email          string `json:"email"`
+		Password       string `json:"password"`
+		RevokedAfterMs int64  `json:"revokedAfterMs"`
 	}
 	if err := decodeJSONWithLimit(r, &req, 8<<10); err != nil {
 		badRequest(w, err)
@@ -138,8 +139,7 @@ func (a *App) handleInternalSyncPassword(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to hash password")
 		return
 	}
-	nowTime := a.now().UTC()
-	now := nowTime.Format(time.RFC3339Nano)
+	now := a.now().UTC().Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to start transaction")
@@ -158,7 +158,8 @@ func (a *App) handleInternalSyncPassword(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
 		return
 	}
-	if _, err := a.recordGatewaySessionRevokedAfter(r.Context(), tx, user.ID, nowTime.UnixMilli()); err != nil {
+	revokedAfterMs, err := a.recordGatewaySessionRevokedAfter(r.Context(), tx, user.ID, req.RevokedAfterMs)
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to revoke gateway sessions")
 		return
 	}
@@ -166,7 +167,11 @@ func (a *App) handleInternalSyncPassword(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to commit password sync")
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "found": true})
+	respondJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"found":          true,
+		"revokedAfterMs": revokedAfterMs,
+	})
 }
 
 func (a *App) handleInternalRevokeUserSessions(w http.ResponseWriter, r *http.Request) {

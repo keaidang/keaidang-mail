@@ -175,8 +175,9 @@ export function RegisterPage() {
         inviteCode: String(form.get("inviteCode") || ""),
       })
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       registeredRef.current = true
+      qc.setQueryData(["me"], data)
       toast({ title: linuxDoRegistration ? "Linux.do 账号注册成功" : "注册成功" })
       navigate("/profile", { replace: true })
       void qc.invalidateQueries({ queryKey: ["me"] })

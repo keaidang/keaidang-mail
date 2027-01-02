@@ -1358,6 +1358,15 @@ test("security hardening: session cookie/secret guards, fresh admin recheck, dom
         },
       })
     }
+    if (url === "https://us.example.test/api/internal/users/sync-password" && method === "POST") {
+      return new Response(
+        JSON.stringify({ ok: true, found: true, revokedAfterMs: issuedMs + 6250 }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
+    }
     if (url === "https://sg.example.test/api/admin/domains" && method === "GET") {
       return new Response(JSON.stringify({ items: [{ id: "dom_s1", name: "alpha.test" }] }), {
         status: 200,
@@ -1525,6 +1534,7 @@ test("security hardening: session cookie/secret guards, fresh admin recheck, dom
     assert.deepEqual(JSON.parse(syncPwdCall.body), {
       email: "k@beta.test",
       password: "NewPassword123!",
+      revokedAfterMs: issuedMs + 6000,
     })
     const postPwdMe = await handleGatewayRequest({
       request: new Request("https://work.alpha.test/api/me", {
@@ -1533,7 +1543,7 @@ test("security hardening: session cookie/secret guards, fresh admin recheck, dom
       env,
     })
     assert.equal(postPwdMe.status, 200)
-    assert.equal(calls.at(-1)?.iat, String(issuedMs + 6000 + 1))
+    assert.equal(calls.at(-1)?.iat, String(issuedMs + 6251))
 
     // Demoted admin with stale cookie gets 403 on /api/gateway/nodes, export-topology, and POST /api/admin/domains
     roleOnPrimary = "user"
@@ -3217,16 +3227,24 @@ test("round-3 security fixes: canonical register, rollback saga, sync-password, 
     }
     if (url.includes("us.example.test/api/internal/users/sync-password")) {
       if (failUsSyncPassword) return new Response("down", { status: 500 })
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
+      const parsedBody = body ? (JSON.parse(body) as { revokedAfterMs?: number }) : {}
+      return new Response(
+        JSON.stringify({ ok: true, found: true, revokedAfterMs: parsedBody.revokedAfterMs || 0 }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
     }
     if (url.includes("us.example.test/api/internal/users/revoke-sessions")) {
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
+      const parsedBody = body ? (JSON.parse(body) as { revokedAfterMs?: number }) : {}
+      return new Response(
+        JSON.stringify({ ok: true, found: true, revokedAfterMs: parsedBody.revokedAfterMs || 0 }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
     }
     if (url.includes("sg.example.test/api/mail/mailboxes")) {
       return new Response(
@@ -3477,6 +3495,8 @@ test("round-3 security fixes: canonical register, rollback saga, sync-password, 
       env,
     })
     assert.equal(pgpCreate.status, 201)
+    const pgpCreateBody = (await pgpCreate.json()) as { id?: string }
+    assert.equal(pgpCreateBody.id, "pgpk_sec1")
     const pgpCall = calls.find((c) => c.url.includes("sg.example.test/api/internal/pgp/keys"))
     assert.ok(pgpCall)
     assert.equal(pgpCall.headers.get("X-Keaidang-Act-As"), null)

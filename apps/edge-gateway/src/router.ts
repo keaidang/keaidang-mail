@@ -1997,7 +1997,15 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         identityMap,
         clientIP,
       })
-      return passthroughNodeJson(internalRes, primaryNode, false)
+      const internalText = await internalRes.text()
+      return new Response(internalText, {
+        status: internalRes.status,
+        headers: {
+          "Content-Type": resolveResponseContentType(internalRes, internalText),
+          "Cache-Control": "no-store",
+          ...SECURITY_HEADERS,
+        },
+      })
     }
     const primaryRes = await fetchNode({
       node: primaryNode,
@@ -2009,7 +2017,15 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       identityMap,
       clientIP,
     })
-    return passthroughNodeJson(primaryRes, primaryNode, false)
+    const primaryText = await primaryRes.text()
+    return new Response(primaryText, {
+      status: primaryRes.status,
+      headers: {
+        "Content-Type": resolveResponseContentType(primaryRes, primaryText),
+        "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
+      },
+    })
   }
 
   if (pathname === "/api/gateway/nodes" && method === "GET") {
@@ -2938,6 +2954,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           ? Math.floor(issuedAtHeader)
           : Date.now()
       const degradedNodes: string[] = []
+      let maxRevokedAfterMs = nextIssuedAt
       await Promise.all(
         activeNodes
           .filter((n) => n.id !== primaryNode.id)
@@ -2951,7 +2968,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
                     method: "POST",
                     path: "/api/internal/users/sync-password",
                     bodyBytes: encoder.encode(
-                      JSON.stringify({ email: secEmail, password: syncPassword })
+                      JSON.stringify({
+                        email: secEmail,
+                        password: syncPassword,
+                        revokedAfterMs: nextIssuedAt,
+                      })
                     ),
                     identityMap,
                   })
@@ -2969,8 +2990,21 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
                   `[edge-gateway] password sync failed on node ${sec.id} status=${secRes.status}`
                 )
                 degradedNodes.push(sec.id)
+                await cancelBody(secRes)
+              } else {
+                try {
+                  const secData = (await secRes.json()) as { revokedAfterMs?: unknown }
+                  if (
+                    typeof secData.revokedAfterMs === "number" &&
+                    Number.isFinite(secData.revokedAfterMs) &&
+                    secData.revokedAfterMs > maxRevokedAfterMs
+                  ) {
+                    maxRevokedAfterMs = Math.floor(secData.revokedAfterMs)
+                  }
+                } catch {
+                  // Ignore non-JSON body.
+                }
               }
-              await cancelBody(secRes)
             } catch (err) {
               console.error(`[edge-gateway] password sync failed on node ${sec.id}`, err)
               degradedNodes.push(sec.id)
@@ -2983,7 +3017,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         displayName: session.displayName,
         role: session.role,
         twoFactorEnabled: session.twoFactorEnabled,
-        issuedAt: nextIssuedAt + 1,
+        issuedAt: maxRevokedAfterMs + 1,
       })
       const headers: Record<string, string> = {
         "Content-Type": res.headers.get("Content-Type") || "application/json; charset=utf-8",
@@ -3012,6 +3046,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           ? Math.floor(issuedAtHeader)
           : Date.now()
       const degradedNodes: string[] = []
+      let maxRevokedAfterMs = nextIssuedAt
       await Promise.all(
         activeNodes
           .filter((n) => n.id !== primaryNode.id)
@@ -3033,8 +3068,21 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
                   `[edge-gateway] revoke-sessions failed on node ${sec.id} status=${revRes.status}`
                 )
                 degradedNodes.push(sec.id)
+                await cancelBody(revRes)
+              } else {
+                try {
+                  const revData = (await revRes.json()) as { revokedAfterMs?: unknown }
+                  if (
+                    typeof revData.revokedAfterMs === "number" &&
+                    Number.isFinite(revData.revokedAfterMs) &&
+                    revData.revokedAfterMs > maxRevokedAfterMs
+                  ) {
+                    maxRevokedAfterMs = Math.floor(revData.revokedAfterMs)
+                  }
+                } catch {
+                  // Ignore non-JSON body.
+                }
               }
-              await cancelBody(revRes)
             } catch (err) {
               console.error(`[edge-gateway] revoke-sessions failed on node ${sec.id}`, err)
               degradedNodes.push(sec.id)
@@ -3057,7 +3105,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         displayName: session.displayName,
         role: session.role,
         twoFactorEnabled: nextTwoFactorEnabled,
-        issuedAt: nextIssuedAt + 1,
+        issuedAt: maxRevokedAfterMs + 1,
       })
       const headers: Record<string, string> = {
         "Content-Type": resolveResponseContentType(res, text),
@@ -3129,7 +3177,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
                             method: "POST",
                             path: "/api/internal/users/sync-password",
                             bodyBytes: encoder.encode(
-                              JSON.stringify({ email: secEmail, password: syncPassword })
+                              JSON.stringify({
+                                email: secEmail,
+                                password: syncPassword,
+                                revokedAfterMs,
+                              })
                             ),
                             identityMap,
                           })
