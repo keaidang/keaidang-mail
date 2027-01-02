@@ -119,10 +119,13 @@ export async function signPresignedAttachmentURL(params: {
 }): Promise<string> {
   const now = params.nowUnix ?? Math.floor(Date.now() / 1000)
   const exp = String(now + (params.ttlSeconds ?? 90))
+  const iat = String(now * 1000)
   const uid = params.uid.trim().toLowerCase()
-  const canonical = ["GET", "att", params.rawAttachmentId, exp, uid, params.adminFlag].join("\n")
+  const canonical = ["GET", "att", params.rawAttachmentId, exp, iat, uid, params.adminFlag].join(
+    "\n"
+  )
   const sig = await hmacSha256Hex(params.presignSecret, canonical)
-  const qs = new URLSearchParams({ exp, uid, admin: params.adminFlag, sig })
+  const qs = new URLSearchParams({ exp, iat, uid, admin: params.adminFlag, sig })
   return `${params.originUrl.replace(/\/+$/, "")}/api/internal/presigned/attachments/${encodeURIComponent(params.rawAttachmentId)}?${qs.toString()}`
 }
 
@@ -138,6 +141,7 @@ export async function signPresignedSendURL(params: {
 }): Promise<string> {
   const now = params.nowUnix ?? Math.floor(Date.now() / 1000)
   const exp = String(now + (params.ttlSeconds ?? 90))
+  const iat = String(now * 1000)
   const uid = params.uid.trim().toLowerCase()
   const draftId = params.draftId || ""
   const canonical = [
@@ -147,11 +151,13 @@ export async function signPresignedSendURL(params: {
     params.kind,
     draftId,
     exp,
+    iat,
     uid,
   ].join("\n")
   const sig = await hmacSha256Hex(params.presignSecret, canonical)
   const qs = new URLSearchParams({
     exp,
+    iat,
     uid,
     mbx: params.rawMailboxId,
     kind: params.kind,

@@ -2414,7 +2414,7 @@ function ClientSettingsSection({
         : undefined,
     [nodesQuery.data?.items, selected?.nodeId]
   )
-  const nodeHost = matchedNode?.mxHost || matchedNode?.hostname || ""
+  const nodeHost = matchedNode?.mxHost || matchedNode?.hostname || selected?.nodeMxHost || ""
   const hasMultipleNodes = distinctNodeIds.size > 1
   const isKnownPrimary = Boolean(matchedNode?.isPrimary)
   const unresolvedNodeHost =

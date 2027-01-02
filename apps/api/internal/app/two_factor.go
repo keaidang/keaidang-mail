@@ -349,7 +349,28 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("two-factor secret not set"))
 		return
 	}
+	clientIP := r.RemoteAddr
+	if retryAfter, err := a.checkLoginRateLimit(r.Context(), user.Email, clientIP); err != nil {
+		a.log.Warn("failed to check authentication rate limit", "stage", "2fa_enable", "error", err)
+		respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+		return
+	} else if retryAfter > 0 {
+		a.auditLoginAttempt("2fa_enable", "rate_limited", user.Email, clientIP)
+		respondLoginRateLimited(w, retryAfter)
+		return
+	}
 	if !a.consumeTOTP(r.Context(), user.ID, secret, req.Code) {
+		retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
+		if recordErr != nil {
+			a.log.Warn("failed to record authentication failure", "stage", "2fa_enable", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+			return
+		}
+		a.auditLoginAttempt("2fa_enable", "failed", user.Email, clientIP)
+		if retryAfter > 0 {
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
 		respondError(w, http.StatusUnauthorized, "invalid verification code")
 		return
 	}
@@ -371,10 +392,16 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to revoke other sessions")
 		return
 	}
+	revokedAtMs, err := a.recordGatewaySessionRevokedAfter(r.Context(), tx, user.ID, a.now().UTC().UnixMilli())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke gateway sessions")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to enable two-factor authentication")
 		return
 	}
+	w.Header().Set("X-Keaidang-Session-Issued-At", strconv.FormatInt(revokedAtMs, 10))
 	updated, _, err := a.loadUserAuthByID(r.Context(), user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load user")
@@ -406,11 +433,43 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"user": current})
 		return
 	}
+	clientIP := r.RemoteAddr
+	if retryAfter, err := a.checkLoginRateLimit(r.Context(), user.Email, clientIP); err != nil {
+		a.log.Warn("failed to check authentication rate limit", "stage", "2fa_disable", "error", err)
+		respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+		return
+	} else if retryAfter > 0 {
+		a.auditLoginAttempt("2fa_disable", "rate_limited", user.Email, clientIP)
+		respondLoginRateLimited(w, retryAfter)
+		return
+	}
 	if err := a.verifyCurrentPassword(r.Context(), user.ID, req.CurrentPassword); err != nil {
+		retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
+		if recordErr != nil {
+			a.log.Warn("failed to record authentication failure", "stage", "2fa_disable", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+			return
+		}
+		a.auditLoginAttempt("2fa_disable", "failed", user.Email, clientIP)
+		if retryAfter > 0 {
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
 		respondError(w, http.StatusUnauthorized, "当前密码错误")
 		return
 	}
 	if strings.TrimSpace(secret) != "" && current.TwoFactorEnabled && !a.consumeTOTP(r.Context(), user.ID, secret, req.Code) {
+		retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
+		if recordErr != nil {
+			a.log.Warn("failed to record authentication failure", "stage", "2fa_disable", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+			return
+		}
+		a.auditLoginAttempt("2fa_disable", "failed", user.Email, clientIP)
+		if retryAfter > 0 {
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
 		respondError(w, http.StatusUnauthorized, "invalid verification code")
 		return
 	}
@@ -432,10 +491,16 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to revoke other sessions")
 		return
 	}
+	revokedAtMs, err := a.recordGatewaySessionRevokedAfter(r.Context(), tx, user.ID, a.now().UTC().UnixMilli())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke gateway sessions")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to disable two-factor authentication")
 		return
 	}
+	w.Header().Set("X-Keaidang-Session-Issued-At", strconv.FormatInt(revokedAtMs, 10))
 	updated, _, err := a.loadUserAuthByID(r.Context(), user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load user")

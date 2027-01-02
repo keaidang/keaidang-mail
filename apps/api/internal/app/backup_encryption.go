@@ -157,9 +157,33 @@ func (a *App) handleBackupEncryption(w http.ResponseWriter, r *http.Request) {
 		backupEncryptionError(w, errBackupEncryptionInvalid)
 		return
 	}
+	user := currentUser(r)
+	clientIP := r.RemoteAddr
+	if user != nil {
+		if retryAfter, err := a.checkLoginRateLimit(r.Context(), user.Email, clientIP); err != nil {
+			backupEncryptionError(w, errBackupEncryptionUnavailable)
+			return
+		} else if retryAfter > 0 {
+			a.auditLoginAttempt("backup_encryption", "rate_limited", user.Email, clientIP)
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
+	}
 	err := a.saveBackupEncryption(r.Context(), request.Revision, request.Mode, request.Password, request.ConfirmPassword, request.CurrentPassword)
 	request.Password, request.ConfirmPassword, request.CurrentPassword = "", "", ""
 	if err != nil {
+		if errors.Is(err, errBackupEncryptionCurrentPassword) && user != nil {
+			retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
+			if recordErr != nil {
+				backupEncryptionError(w, errBackupEncryptionUnavailable)
+				return
+			}
+			a.auditLoginAttempt("backup_encryption", "failed", user.Email, clientIP)
+			if retryAfter > 0 {
+				respondLoginRateLimited(w, retryAfter)
+				return
+			}
+		}
 		backupEncryptionError(w, err)
 		return
 	}

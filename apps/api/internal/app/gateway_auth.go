@@ -466,6 +466,9 @@ func (a *App) ensureShadowUser(ctx context.Context, email, displayName, role str
 			if retryUser.Role == "admin" && role != "admin" {
 				return nil, errGatewayRoleMismatch
 			}
+			if retryUser.Role != "admin" && role == "admin" {
+				return nil, errGatewayRoleMismatch
+			}
 			return retryUser, nil
 		}
 		return nil, err

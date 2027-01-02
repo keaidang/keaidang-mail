@@ -11,10 +11,18 @@ import {
   stripIdsDeep,
 } from "./composite-id.ts"
 import { createEdgeSession, readEdgeSession, revokeAllUserSessions } from "./session.ts"
-import { hmacSha256Hex, sha256Hex, signGatewayHeaders } from "./signer.ts"
 import {
+  hmacSha256Hex,
+  sha256Hex,
+  signGatewayHeaders,
+  signPresignedAttachmentURL,
+  signPresignedSendURL,
+} from "./signer.ts"
+import {
+  getKV,
   loadNodesFromEnv,
   loadUserIdentityMap,
+  loadUserIdentityMapWithStatus,
   resolveAuthorizedActAsEmail,
   type EdgeEnv,
   type KVNamespaceLike,
@@ -1496,26 +1504,28 @@ test("security hardening: session cookie/secret guards, fresh admin recheck, dom
     assert.equal(mbxList.headers.get("X-Keaidang-Degraded-Nodes"), null)
     usMailboxes403 = false
 
-    // Password change calls /api/internal/users/revoke-sessions on secondary node and refreshes cookie iat strictly > revokedAfterMs
+    // Password change calls /api/internal/users/sync-password on secondary node and refreshes cookie iat strictly > revokedAfterMs
     const pwdRes = await handleGatewayRequest({
       request: new Request("https://work.alpha.test/api/me/password", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: hostCookie },
-        body: JSON.stringify({ currentPassword: "old", newPassword: "new" }),
+        body: JSON.stringify({ currentPassword: "old", newPassword: "NewPassword123!" }),
       }),
       env,
     })
     assert.equal(pwdRes.status, 200)
     const rotatedCookie = (pwdRes.headers.get("Set-Cookie") || "").split(";")[0]
     assert.ok(rotatedCookie.startsWith("__Host-keaidang_edge_session="))
-    const revokeCall = calls.find(
+    const syncPwdCall = calls.find(
       (c) =>
-        c.url === "https://us.example.test/api/internal/users/revoke-sessions" &&
+        c.url === "https://us.example.test/api/internal/users/sync-password" &&
         c.body.includes('"email":"k@beta.test"')
     )
-    assert.ok(revokeCall)
-    const revokedAfterMs = (JSON.parse(revokeCall.body) as { revokedAfterMs: number }).revokedAfterMs
-    assert.equal(revokedAfterMs, issuedMs + 6000)
+    assert.ok(syncPwdCall)
+    assert.deepEqual(JSON.parse(syncPwdCall.body), {
+      email: "k@beta.test",
+      password: "NewPassword123!",
+    })
     const postPwdMe = await handleGatewayRequest({
       request: new Request("https://work.alpha.test/api/me", {
         headers: { Cookie: rotatedCookie },
@@ -1523,7 +1533,7 @@ test("security hardening: session cookie/secret guards, fresh admin recheck, dom
       env,
     })
     assert.equal(postPwdMe.status, 200)
-    assert.equal(calls.at(-1)?.iat, String(revokedAfterMs + 1))
+    assert.equal(calls.at(-1)?.iat, String(issuedMs + 6000 + 1))
 
     // Demoted admin with stale cookie gets 403 on /api/gateway/nodes, export-topology, and POST /api/admin/domains
     roleOnPrimary = "user"
@@ -2764,11 +2774,13 @@ test("invite-gated secondary domains discovery and cross-node registration", asy
             headers: { "Content-Type": "application/json" },
           })
     }
-    if (url.includes("sg.example.test/api/auth/register")) {
+    if (url.includes("sg.example.test/api/internal/registration/create-primary-user")) {
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get("X-Keaidang-Act-As"), null)
       sgRegisterCalled = true
-      assert.equal(body.skipMailbox, true)
-      assert.equal(body.domainId, "")
-      assert.equal(body.localPart, "")
+      assert.equal("skipMailbox" in body, false)
+      assert.equal("domainId" in body, false)
+      assert.equal("localPart" in body, false)
       return new Response(
         JSON.stringify({
           user: {
@@ -2777,6 +2789,7 @@ test("invite-gated secondary domains discovery and cross-node registration", asy
             displayName: body.displayName || "alice",
             role: "user",
           },
+          quotaMb: 2048,
         }),
         {
           status: 201,
@@ -2791,6 +2804,7 @@ test("invite-gated secondary domains discovery and cross-node registration", asy
       assert.equal(body.domainId, "dom_beta")
       assert.equal(body.localPart, "alice")
       assert.equal(body.email, "alice@beta.test")
+      assert.equal(body.quotaMb, 2048)
       return new Response(
         JSON.stringify({ ok: true, userId: "usr_us", mailboxId: "mbx_us", address: "alice@beta.test" }),
         { status: 201, headers: { "Content-Type": "application/json" } }
@@ -2874,7 +2888,7 @@ test("invite-gated secondary domains discovery and cross-node registration", asy
     assert.equal(conflictRes.status, 409)
     assert.equal(sgRegisterCalled, false)
 
-    // 6. Valid secondary registration provisions primary (skipMailbox) + secondary mailbox
+    // 6. Valid secondary registration provisions primary (create-primary-user) + secondary mailbox
     failUsAvailability = false
     sgRegisterCalled = false
     const regRes = await handleGatewayRequest({
@@ -2899,6 +2913,606 @@ test("invite-gated secondary domains discovery and cross-node registration", asy
       calls.some((c) => c.url.includes("us.example.test/api/internal/registration/provision-mailbox")),
       true
     )
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test("round-3 security fixes: canonical register, rollback saga, sync-password, 2FA rotation, secondary PGP, presign iat, corrupt KV, unsafe paths, identity map, nodeMxHost, and degraded header gating", async () => {
+  resetGatewayCachesForTest()
+
+  // 1. Presigned URLs include iat (ms) right after exp in canonical HMAC and query string
+  const nowUnix = 1700000500
+  const expectedExp = String(nowUnix + 90)
+  const expectedIat = String(nowUnix * 1000)
+  const attUrl = new URL(
+    await signPresignedAttachmentURL({
+      originUrl: "https://sg.example.test",
+      presignSecret: "presign-key",
+      rawAttachmentId: "att_42",
+      uid: "K@Alpha.test",
+      adminFlag: "1",
+      nowUnix,
+    })
+  )
+  assert.equal(attUrl.searchParams.get("exp"), expectedExp)
+  assert.equal(attUrl.searchParams.get("iat"), expectedIat)
+  assert.equal(
+    attUrl.searchParams.get("sig"),
+    await hmacSha256Hex(
+      "presign-key",
+      ["GET", "att", "att_42", expectedExp, expectedIat, "k@alpha.test", "1"].join("\n")
+    )
+  )
+
+  const sendUrl = new URL(
+    await signPresignedSendURL({
+      originUrl: "https://us.example.test",
+      presignSecret: "presign-key",
+      rawMailboxId: "mbx_99",
+      kind: "schedule_send",
+      draftId: "drf_7",
+      uid: "K@Beta.test",
+      nowUnix,
+    })
+  )
+  assert.equal(sendUrl.searchParams.get("exp"), expectedExp)
+  assert.equal(sendUrl.searchParams.get("iat"), expectedIat)
+  assert.equal(
+    sendUrl.searchParams.get("sig"),
+    await hmacSha256Hex(
+      "presign-key",
+      ["POST", "send", "mbx_99", "schedule_send", "drf_7", expectedExp, expectedIat, "k@beta.test"].join("\n")
+    )
+  )
+
+  // 2. getKV requires delete(); corrupt KV revoked_after* fails closed
+  const noDeleteEnv: EdgeEnv = {
+    KEAIDANG_ROUTING_KV: {
+      async get() {
+        return null
+      },
+      async put() {},
+    } as unknown as KVNamespaceLike,
+  }
+  assert.equal(getKV(noDeleteEnv), null)
+
+  const kvStore = new Map<string, string>()
+  const kvTtls = new Map<string, number | undefined>()
+  const trackingKV: KVNamespaceLike = {
+    async get(key) {
+      return kvStore.get(key) ?? null
+    },
+    async put(key, val, opts) {
+      kvStore.set(key, val)
+      kvTtls.set(key, opts?.expirationTtl)
+    },
+    async delete(key) {
+      kvStore.delete(key)
+    },
+  }
+  const kvEnv: EdgeEnv = {
+    ...makeEnv(false),
+    KEAIDANG_ROUTING_KV: trackingKV,
+  }
+  const createdSession = await createEdgeSession(
+    new Request("https://work.alpha.test/api/auth/login"),
+    kvEnv,
+    { id: "usr_kv", email: "kv@alpha.test", role: "user" }
+  )
+  const kvCookie = createdSession.setCookieHeader.split(";")[0]
+  kvStore.set("revoked_after:kv@alpha.test", "not-a-timestamp")
+  assert.equal(
+    await readEdgeSession(
+      new Request("https://work.alpha.test/api/me", { headers: { Cookie: kvCookie } }),
+      kvEnv
+    ),
+    null
+  )
+  await assert.rejects(() =>
+    createEdgeSession(new Request("https://work.alpha.test/api/auth/login"), kvEnv, {
+      id: "usr_kv",
+      email: "kv@alpha.test",
+      role: "user",
+    })
+  )
+  kvStore.delete("revoked_after:kv@alpha.test")
+  kvStore.set("revoked_after_uid:usr_kv", "corrupt")
+  assert.equal(
+    await readEdgeSession(
+      new Request("https://work.alpha.test/api/me", { headers: { Cookie: kvCookie } }),
+      kvEnv
+    ),
+    null
+  )
+  kvStore.delete("revoked_after_uid:usr_kv")
+
+  // 3. Malformed USER_IDENTITY_MAP & duplicate (nodeId, targetEmail) collisions fail closed with 503
+  assert.equal(loadUserIdentityMapWithStatus({ USER_IDENTITY_MAP: "{bad" }).malformed, true)
+  const dupMapStatus = loadUserIdentityMapWithStatus({
+    USER_IDENTITY_MAP: JSON.stringify({
+      "a@alpha.test": { us: "shared@beta.test" },
+      "b@alpha.test": { us: "shared@beta.test" },
+    }),
+  })
+  assert.equal(dupMapStatus.malformed, true)
+  assert.equal(dupMapStatus.map["a@alpha.test"], undefined)
+  assert.equal(dupMapStatus.map["b@alpha.test"], undefined)
+  const badMapRes = await handleGatewayRequest({
+    request: new Request("https://work.alpha.test/api/public/settings"),
+    env: { ...makeEnv(false), USER_IDENTITY_MAP: "{bad" },
+  })
+  assert.equal(badMapRes.status, 503)
+
+  // 4. End-to-end tests with trackingKV + NODE_US_MX_HOST
+  const env: EdgeEnv = {
+    ...kvEnv,
+    NODE_SG_MX_HOST: "mx-sg.alpha.test",
+    NODE_US_MX_HOST: "mx-us.beta.test",
+  }
+  const origFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; headers: Headers; body: string }> = []
+  let failUsProvision = false
+  let failRollback = false
+  let failUsDomains = false
+  let failUsSyncPassword = false
+  let failUsMailboxes = false
+  const t0 = Date.now()
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const method = (init?.method || "GET").toUpperCase()
+    const headers = new Headers(init?.headers)
+    const body =
+      typeof init?.body === "string"
+        ? init.body
+        : init?.body instanceof Uint8Array
+          ? new TextDecoder().decode(init.body)
+          : ""
+    calls.push({ url, method, headers, body })
+
+    if (url.endsWith("/api/favicon.ico")) {
+      return new Response("icon", {
+        status: 200,
+        headers: { "Content-Type": "image/x-icon", "Cache-Control": "public, max-age=120" },
+      })
+    }
+    if (url.endsWith("/api/internal/relay-map")) {
+      const domains = url.includes("sg.example.test") ? ["alpha.test"] : ["beta.test"]
+      return new Response(JSON.stringify({ domains }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("sg.example.test/api/auth/register")) {
+      return new Response(JSON.stringify({ user: { id: "usr_p1", email: "new@alpha.test", role: "user" } }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("sg.example.test/api/internal/registration-invites/verify")) {
+      return new Response(JSON.stringify({ valid: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("us.example.test/api/internal/registration/domains")) {
+      if (failUsDomains) return new Response("down", { status: 503 })
+      return new Response(JSON.stringify({ domains: [{ id: "dom_beta", name: "beta.test" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("us.example.test/api/internal/registration/check-availability")) {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("sg.example.test/api/internal/registration/create-primary-user")) {
+      return new Response(
+        JSON.stringify({
+          user: { id: "usr_sec1", email: "bob@beta.test", displayName: "Bob", role: "user" },
+          quotaMb: 2048,
+        }),
+        {
+          status: 201,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Keaidang-Session-Issued-At": String(t0),
+          },
+        }
+      )
+    }
+    if (url.includes("us.example.test/api/internal/registration/provision-mailbox")) {
+      if (failUsProvision) return new Response("boom", { status: 500 })
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("sg.example.test/api/internal/registration/rollback-primary-user")) {
+      if (failRollback) return new Response("fail", { status: 500 })
+      return new Response(JSON.stringify({ ok: true, rolledBack: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("sg.example.test/api/auth/login")) {
+      const parsed = body ? (JSON.parse(body) as { email?: string }) : {}
+      const isAdmin = parsed.email === "k@alpha.test"
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: isAdmin ? "usr_k" : "usr_u",
+            email: isAdmin ? "k@alpha.test" : "u@alpha.test",
+            role: isAdmin ? "admin" : "user",
+            twoFactorEnabled: false,
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Keaidang-Session-Issued-At": String(t0),
+          },
+        }
+      )
+    }
+    if (url.includes("sg.example.test/api/me") && method === "GET") {
+      const actAs = headers.get("X-Keaidang-Act-As") || ""
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: actAs === "k@alpha.test" ? "usr_k" : "usr_u",
+            email: actAs || "u@alpha.test",
+            role: actAs === "k@alpha.test" ? "admin" : "user",
+            disabled: false,
+            permissions: ["mail.access"],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.includes("sg.example.test/api/me/2fa/enable") && method === "POST") {
+      return new Response(
+        JSON.stringify({ user: { id: "usr_u", email: "u@alpha.test", twoFactorEnabled: true } }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Keaidang-Session-Issued-At": String(t0 + 2000),
+          },
+        }
+      )
+    }
+    if (url.includes("sg.example.test/api/me/2fa/disable") && method === "POST") {
+      return new Response(
+        JSON.stringify({ user: { id: "usr_u", email: "u@alpha.test", twoFactorEnabled: false } }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Keaidang-Session-Issued-At": String(t0 + 4000),
+          },
+        }
+      )
+    }
+    if (url.includes("sg.example.test/api/admin/users/usr_u/password") && method === "POST") {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Keaidang-Session-Issued-At": String(t0 + 5000),
+        },
+      })
+    }
+    if (url.includes("sg.example.test/api/admin/users") && method === "GET") {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "usr_u", email: "u@alpha.test", displayName: "U", role: "user", disabled: false }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.includes("us.example.test/api/internal/users/sync-password")) {
+      if (failUsSyncPassword) return new Response("down", { status: 500 })
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("us.example.test/api/internal/users/revoke-sessions")) {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    if (url.includes("sg.example.test/api/mail/mailboxes")) {
+      return new Response(
+        JSON.stringify({ items: [{ id: "mbx_s1", address: "u@alpha.test", status: "active" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.includes("us.example.test/api/mail/mailboxes")) {
+      if (failUsMailboxes) return new Response("down", { status: 503 })
+      return new Response(
+        JSON.stringify({ items: [{ id: "mbx_u1", address: "u@beta.test", status: "active" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    }
+    if (url.includes("sg.example.test/api/internal/pgp/keys")) {
+      return new Response(JSON.stringify({ id: "pgpk_sec1" }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  }) as typeof fetch
+
+  try {
+    // hasUnsafePath rejects %2e, %25, //, and encoded /api/% prefixes
+    for (const badPath of [
+      "/api/mail/a%2eb",
+      "/api/mail/a%252e",
+      "/api/mail//messages",
+      "/api/%69nternal/users/sync",
+    ]) {
+      const bad = await handleGatewayRequest({
+        request: new Request(`https://work.alpha.test${badPath}`),
+        env,
+      })
+      assert.equal(bad.status, 400, `${badPath} must return 400`)
+    }
+
+    // /api/favicon.ico passes through origin Cache-Control
+    const fav = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/favicon.ico"),
+      env,
+    })
+    assert.equal(fav.headers.get("Cache-Control"), "public, max-age=120")
+
+    // Duplicate-cased Password field rejected with 400
+    const dupPwd = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "new@alpha.test",
+          password: "Password123!",
+          Password: "OtherPassword123!",
+        }),
+      }),
+      env,
+    })
+    assert.equal(dupPwd.status, 400)
+
+    // Empty KV domain index {} triggers rebuild and writes expirationTtl: 300
+    kvStore.set("route:domains:index", "{}")
+    const primaryReg = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "new@alpha.test",
+          password: "Password123!",
+          skipMailbox: true,
+          SkipMailbox: true,
+        }),
+      }),
+      env,
+    })
+    assert.equal(primaryReg.status, 201)
+    assert.equal(kvTtls.get("route:domains:index"), 300)
+    const sentPrimaryReg = calls.find((c) => c.url.includes("sg.example.test/api/auth/register"))
+    assert.ok(sentPrimaryReg)
+    const sentPrimaryObj = JSON.parse(sentPrimaryReg.body) as Record<string, unknown>
+    assert.equal("skipMailbox" in sentPrimaryObj, false)
+    assert.equal("SkipMailbox" in sentPrimaryObj, false)
+
+    // Secondary invite-domains marks degraded: true without leaking node IDs
+    failUsDomains = true
+    const degradedInv = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/public/invite-domains", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "EO-Client-IP": "198.51.100.77" },
+        body: JSON.stringify({ inviteCode: "INV-OK" }),
+      }),
+      env,
+    })
+    assert.equal(degradedInv.status, 200)
+    const degJson = (await degradedInv.json()) as { degraded?: boolean; domains: unknown[] }
+    assert.equal(degJson.degraded, true)
+    assert.equal(JSON.stringify(degJson).includes('"us"'), false)
+    failUsDomains = false
+
+    // Secondary registration rollback on provision-mailbox failure (rollback succeeds vs fails)
+    failUsProvision = true
+    failRollback = false
+    const rbOk = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "bob@beta.test",
+          displayName: "Bob",
+          domainId: "us~dom_beta",
+          localPart: "bob",
+          inviteCode: "INV-OK",
+          password: "Password123!",
+        }),
+      }),
+      env,
+    })
+    assert.equal(rbOk.status, 502)
+    assert.equal(((await rbOk.json()) as { error: string }).error, "副节点邮箱开通失败，请稍后重试")
+    const rollbackCall = calls.find((c) =>
+      c.url.includes("sg.example.test/api/internal/registration/rollback-primary-user")
+    )
+    assert.ok(rollbackCall)
+    assert.equal(rollbackCall.headers.get("X-Keaidang-Act-As"), null)
+    assert.deepEqual(JSON.parse(rollbackCall.body), {
+      userId: "usr_sec1",
+      email: "bob@beta.test",
+      inviteCode: "INV-OK",
+    })
+
+    failRollback = true
+    const rbFail = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "bob@beta.test",
+          displayName: "Bob",
+          domainId: "us~dom_beta",
+          localPart: "bob",
+          inviteCode: "INV-OK",
+          password: "Password123!",
+        }),
+      }),
+      env,
+    })
+    assert.equal(rbFail.status, 502)
+    assert.equal(
+      ((await rbFail.json()) as { error: string }).error,
+      "账号已创建，但副节点邮箱开通失败，请联系管理员"
+    )
+    failUsProvision = false
+    failRollback = false
+
+    // User login, nodeMxHost, non-admin degraded header suppression, 2FA rotation, and secondary PGP creation
+    const userLogin = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "u@alpha.test", password: "Password123!" }),
+      }),
+      env,
+    })
+    const userCookie = (userLogin.headers.get("Set-Cookie") || "").split(";")[0]
+
+    const mbxOk = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/mail/mailboxes", {
+        headers: { Cookie: userCookie },
+      }),
+      env,
+    })
+    const mbxData = (await mbxOk.json()) as { items: Array<{ id: string; nodeMxHost?: string }> }
+    assert.equal(mbxData.items.find((m) => m.id === "us~mbx_u1")?.nodeMxHost, "mx-us.beta.test")
+
+    failUsMailboxes = true
+    const nonAdminDegraded = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/mail/mailboxes", {
+        headers: { Cookie: userCookie },
+      }),
+      env,
+    })
+    assert.equal(nonAdminDegraded.headers.get("X-Keaidang-Degraded-Nodes"), null)
+    failUsMailboxes = false
+
+    // 2FA enable rotates cookie (twoFactorEnabled=true, issuedAt=t0+2001) and revokes secondary sessions
+    const tfaOn = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/2fa/enable", {
+        method: "POST",
+        headers: { Cookie: userCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "123456" }),
+      }),
+      env,
+    })
+    assert.equal(tfaOn.status, 200)
+    const tfaOnCookie = (tfaOn.headers.get("Set-Cookie") || "").split(";")[0]
+    const tfaOnSession = await readEdgeSession(
+      new Request("https://work.alpha.test/api/me", { headers: { Cookie: tfaOnCookie } }),
+      env
+    )
+    assert.equal(tfaOnSession?.twoFactorEnabled, true)
+    assert.equal(tfaOnSession?.issuedAt, t0 + 2001)
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.url.includes("us.example.test/api/internal/users/revoke-sessions") &&
+          c.body.includes(`"revokedAfterMs":${t0 + 2000}`)
+      )
+    )
+
+    // 2FA disable rotates cookie back (twoFactorEnabled=false, issuedAt=t0+4001)
+    const tfaOff = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/2fa/disable", {
+        method: "POST",
+        headers: { Cookie: tfaOnCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "123456", currentPassword: "Password123!" }),
+      }),
+      env,
+    })
+    assert.equal(tfaOff.status, 200)
+    const tfaOffCookie = (tfaOff.headers.get("Set-Cookie") || "").split(";")[0]
+    const tfaOffSession = await readEdgeSession(
+      new Request("https://work.alpha.test/api/me", { headers: { Cookie: tfaOffCookie } }),
+      env
+    )
+    assert.equal(tfaOffSession?.twoFactorEnabled, false)
+    assert.equal(tfaOffSession?.issuedAt, t0 + 4001)
+
+    // Secondary PGP key creation forwards machine-only to /api/internal/pgp/keys with canonical allow-list
+    const pgpCreate = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/me/pgp/keys", {
+        method: "POST",
+        headers: { Cookie: tfaOffCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ownerEmail: "spoofed@evil.test",
+          mailboxAddress: "u@beta.test",
+          fingerprint: "ABCD",
+          keyId: "1234",
+          algorithm: "RSA4096",
+          publicKeyArmored: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n-----END PGP PUBLIC KEY BLOCK-----",
+          encryptedPrivateKeyArmored: "enc",
+          isDefault: true,
+          expiresAt: "2030-01-01T00:00:00Z",
+        }),
+      }),
+      env,
+    })
+    assert.equal(pgpCreate.status, 201)
+    const pgpCall = calls.find((c) => c.url.includes("sg.example.test/api/internal/pgp/keys"))
+    assert.ok(pgpCall)
+    assert.equal(pgpCall.headers.get("X-Keaidang-Act-As"), null)
+    assert.deepEqual(JSON.parse(pgpCall.body), {
+      ownerEmail: "u@alpha.test",
+      mailboxAddress: "u@beta.test",
+      fingerprint: "ABCD",
+      keyId: "1234",
+      algorithm: "RSA4096",
+      publicKeyArmored: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n-----END PGP PUBLIC KEY BLOCK-----",
+      encryptedPrivateKeyArmored: "enc",
+      isDefault: true,
+      expiresAt: "2030-01-01T00:00:00Z",
+    })
+
+    // Admin password reset syncs password to secondary and emits X-Keaidang-Degraded-Nodes on failure
+    const adminLogin = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "k@alpha.test", password: "Password123!" }),
+      }),
+      env,
+    })
+    const adminCookie = (adminLogin.headers.get("Set-Cookie") || "").split(";")[0]
+    failUsSyncPassword = true
+    const resetRes = await handleGatewayRequest({
+      request: new Request("https://work.alpha.test/api/admin/users/usr_u/password", {
+        method: "POST",
+        headers: { Cookie: adminCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ password: "ResetPassword123!" }),
+      }),
+      env,
+    })
+    assert.equal(resetRes.status, 200)
+    assert.equal(resetRes.headers.get("X-Keaidang-Degraded-Nodes"), "us")
   } finally {
     globalThis.fetch = origFetch
   }

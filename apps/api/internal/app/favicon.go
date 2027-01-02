@@ -11,7 +11,7 @@ import (
 const maxFaviconSize = 256 * 1024
 
 func (a *App) faviconPath() string {
-	return filepath.Join(a.cfg.DataDir, "favicon.ico")
+	return filepath.Join(a.config().DataDir, "favicon.ico")
 }
 
 func (a *App) handleGetFavicon(w http.ResponseWriter, r *http.Request) {
@@ -27,6 +27,7 @@ func (a *App) handleGetFavicon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/x-icon")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 	http.ServeContent(w, r, "favicon.ico", info.ModTime(), file)
 }
@@ -51,16 +52,34 @@ func (a *App) handleUploadFavicon(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("file must be a valid ICO under 256 KB"))
 		return
 	}
-	if err := os.MkdirAll(a.cfg.DataDir, 0o755); err != nil {
+	dataDir := a.config().DataDir
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to create favicon directory")
 		return
 	}
-	tmp := a.faviconPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tmpFile, err := os.CreateTemp(dataDir, "favicon-*.tmp")
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to store favicon")
 		return
 	}
-	if err := os.Rename(tmp, a.faviconPath()); err != nil {
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		respondError(w, http.StatusInternalServerError, "failed to store favicon")
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
+		respondError(w, http.StatusInternalServerError, "failed to store favicon")
+		return
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		respondError(w, http.StatusInternalServerError, "failed to store favicon")
+		return
+	}
+	if err := os.Rename(tmp, filepath.Join(dataDir, "favicon.ico")); err != nil {
 		_ = os.Remove(tmp)
 		respondError(w, http.StatusInternalServerError, "failed to store favicon")
 		return

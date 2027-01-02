@@ -43,8 +43,12 @@ export function RegisterPage() {
   const [domainId, setDomainId] = React.useState("")
   const [inviteCode, setInviteCode] = React.useState("")
   const [verifiedInviteCode, setVerifiedInviteCode] = React.useState("")
+  const [inviteDegraded, setInviteDegraded] = React.useState(false)
   const [unlockedDomains, setUnlockedDomains] = React.useState<PublicDomain[]>([])
   const [inviteError, setInviteError] = React.useState("")
+  const registeredRef = React.useRef(false)
+  const inviteReqRef = React.useRef(0)
+  const latestInviteCodeRef = React.useRef("")
   const primaryDomains = React.useMemo(
     () => publicSettings.data?.mailboxDomains || [],
     [publicSettings.data?.mailboxDomains]
@@ -59,13 +63,22 @@ export function RegisterPage() {
   const selectedDomain = domains.find((d) => d.id === domainId)
 
   const inviteUnlock = useMutation({
-    mutationFn: (code: string) => api.verifyInviteDomains(code),
-    onSuccess: (res, code) => {
+    mutationFn: ({ code }: { code: string; reqId: number }) => api.verifyInviteDomains(code),
+    onSuccess: (res, { code, reqId }) => {
       const normalized = code.trim().toUpperCase()
+      const latestNormalized = latestInviteCodeRef.current.trim().toUpperCase()
+      if (reqId !== inviteReqRef.current || normalized !== latestNormalized) return
+      const extraDomains = res.domains || []
+      const degraded = Boolean(res.degraded)
       setVerifiedInviteCode(normalized)
-      setUnlockedDomains(res.domains || [])
+      setUnlockedDomains(extraDomains)
+      setInviteDegraded(degraded)
       setInviteError("")
-      const extraCount = (res.domains || []).length
+      const extraCount = extraDomains.length
+      if (degraded && extraCount === 0) {
+        toast({ title: uiText("部分邮箱后缀暂不可用，可稍后重新验证") })
+        return
+      }
       toast({
         title:
           extraCount > 0
@@ -73,32 +86,50 @@ export function RegisterPage() {
             : uiText("邀请码有效"),
       })
     },
-    onError: (e) => {
+    onError: (e, { code, reqId }) => {
+      const normalized = code.trim().toUpperCase()
+      const latestNormalized = latestInviteCodeRef.current.trim().toUpperCase()
+      if (reqId !== inviteReqRef.current || normalized !== latestNormalized) return
       setVerifiedInviteCode("")
+      setInviteDegraded(false)
       setUnlockedDomains([])
+      setDomainId((current) =>
+        current && !primaryDomains.some((d) => d.id === current) ? "" : current
+      )
       setInviteError(errorMessage(e))
     },
   })
 
   const handleInviteChange = (nextVal: string) => {
     setInviteCode(nextVal)
+    latestInviteCodeRef.current = nextVal
+    inviteReqRef.current += 1
     setInviteError("")
     if (verifiedInviteCode && nextVal.trim().toUpperCase() !== verifiedInviteCode) {
       setVerifiedInviteCode("")
+      setInviteDegraded(false)
       setUnlockedDomains([])
-      if (domainId && !primaryDomains.some((d) => d.id === domainId)) {
-        setDomainId("")
-      }
+      setDomainId((current) =>
+        current && !primaryDomains.some((d) => d.id === current) ? "" : current
+      )
     }
   }
 
   const handleUnlockClick = () => {
     const trimmed = inviteCode.trim()
     if (trimmed.length < 4) {
-      setInviteError(uiText("请输入至少 4 位邀请码"))
+      setInviteError("请输入至少 4 位邀请码")
       return
     }
-    inviteUnlock.mutate(trimmed)
+    if (
+      inviteUnlock.isPending ||
+      (verifiedInviteCode && trimmed.toUpperCase() === verifiedInviteCode && !inviteDegraded)
+    ) {
+      return
+    }
+    const reqId = ++inviteReqRef.current
+    latestInviteCodeRef.current = inviteCode
+    inviteUnlock.mutate({ code: trimmed, reqId })
   }
 
   const register = useMutation({
@@ -120,7 +151,8 @@ export function RegisterPage() {
         })
       }
 
-      if (domainId && selectedDomain) {
+      if (domains.length > 0) {
+        if (!domainId || !selectedDomain) throw new Error("请选择邮箱域名")
         const localPart = String(form.get("localPart") || "").trim()
         if (!localPart) throw new Error("请输入邮箱前缀")
         return api.register({
@@ -143,15 +175,16 @@ export function RegisterPage() {
         inviteCode: String(form.get("inviteCode") || ""),
       })
     },
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["me"] })
+    onSuccess: () => {
+      registeredRef.current = true
       toast({ title: linuxDoRegistration ? "Linux.do 账号注册成功" : "注册成功" })
       navigate("/profile", { replace: true })
+      void qc.invalidateQueries({ queryKey: ["me"] })
     },
     onError: (e) => toast({ title: "注册失败", description: errorMessage(e) }),
   })
   const turnstileRequired = !!publicSettings.data?.turnstileEnabled
-  if (me.data?.user) return <Navigate to="/" replace />
+  if (me.data?.user && !registeredRef.current) return <Navigate to="/" replace />
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/20 px-4 py-10">
       <div className="w-full max-w-[420px]">
@@ -194,6 +227,24 @@ export function RegisterPage() {
                   <ArrowLeft className="h-4 w-4" />
                   {uiText("返回登录")}
                 </Link>
+              </Button>
+            </div>
+          ) : !linuxDoRegistration && publicSettings.isError ? (
+            <div className="space-y-5">
+              <div
+                role="alert"
+                className="rounded-md bg-muted/40 px-4 py-3 text-center text-sm text-destructive"
+              >
+                {uiText("加载注册配置失败，请重试")}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 w-full text-base"
+                disabled={publicSettings.isFetching}
+                onClick={() => void publicSettings.refetch()}
+              >
+                {uiText("重试")}
               </Button>
             </div>
           ) : !linuxDoRegistration &&
@@ -245,7 +296,7 @@ export function RegisterPage() {
                       value={inviteCode}
                       onChange={(e) => handleInviteChange(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && inviteCode.trim().length >= 4) {
+                        if (e.key === "Enter") {
                           e.preventDefault()
                           handleUnlockClick()
                         }
@@ -264,13 +315,26 @@ export function RegisterPage() {
                     </Button>
                   </div>
                   {inviteError ? (
-                    <p className="text-xs text-destructive">{inviteError}</p>
-                  ) : verifiedInviteCode ? (
-                    <p className="text-xs text-emerald-600 dark:text-emerald-400">
-                      {unlockedDomains.length > 0
-                        ? uiText("邀请码有效，已解锁 {0} 个更多邮箱后缀", [unlockedDomains.length])
-                        : uiText("邀请码有效")}
+                    <p role="alert" className="text-xs text-destructive">
+                      {uiText(inviteError)}
                     </p>
+                  ) : verifiedInviteCode ? (
+                    inviteDegraded && unlockedDomains.length === 0 ? (
+                      <p aria-live="polite" className="text-xs text-amber-700 dark:text-amber-400">
+                        {uiText("部分邮箱后缀暂不可用，可稍后重新验证")}
+                      </p>
+                    ) : (
+                      <p
+                        aria-live="polite"
+                        className="text-xs text-emerald-700 dark:text-emerald-400"
+                      >
+                        {unlockedDomains.length > 0
+                          ? uiText("邀请码有效，已解锁 {0} 个更多邮箱后缀", [
+                              unlockedDomains.length,
+                            ])
+                          : uiText("邀请码有效")}
+                      </p>
+                    )
                   ) : (
                     <p className="text-xs text-muted-foreground">
                       {uiText("先验证邀请码可解锁全部可用邮箱后缀")}
@@ -292,7 +356,7 @@ export function RegisterPage() {
                       required
                     />
                     <Select value={domainId} onValueChange={setDomainId} required>
-                      <SelectTrigger className="h-11">
+                      <SelectTrigger className="h-11" aria-label={uiText("选择域名")}>
                         <SelectValue placeholder={uiText("选择域名")} />
                       </SelectTrigger>
                       <SelectContent>

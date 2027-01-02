@@ -26,15 +26,17 @@ func (a *App) handleMailboxApplyOptions(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusInternalServerError, "failed to load domains")
 		return
 	}
+	cfg := a.config()
 	respondJSON(w, http.StatusOK, MailboxApplyOptions{
-		Enabled:          a.cfg.UserMailboxApplyEnabled,
+		Enabled:          cfg.UserMailboxApplyEnabled,
 		Domains:          domains,
-		ReservedPrefixes: parseReservedPrefixes(a.cfg.ReservedMailboxPrefixes),
+		ReservedPrefixes: parseReservedPrefixes(cfg.ReservedMailboxPrefixes),
 	})
 }
 
 func (a *App) handleApplyMailbox(w http.ResponseWriter, r *http.Request) {
-	if !a.cfg.UserMailboxApplyEnabled {
+	cfg := a.config()
+	if !cfg.UserMailboxApplyEnabled {
 		respondError(w, http.StatusForbidden, "当前未开放邮箱申请")
 		return
 	}
@@ -69,7 +71,7 @@ func (a *App) handleApplyMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reserved := map[string]bool{}
-	for _, item := range parseReservedPrefixes(a.cfg.ReservedMailboxPrefixes) {
+	for _, item := range parseReservedPrefixes(cfg.ReservedMailboxPrefixes) {
 		reserved[item] = true
 	}
 	if reserved[localPart] {
@@ -122,10 +124,11 @@ func (a *App) handleApplyMailbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) mailboxApplyDomains(ctx context.Context) ([]Domain, error) {
-	if !a.cfg.UserMailboxApplyEnabled {
+	cfg := a.config()
+	if !cfg.UserMailboxApplyEnabled {
 		return []Domain{}, nil
 	}
-	ids := cleanIDList(strings.Split(a.cfg.UserMailboxDomainIDs, ","))
+	ids := cleanIDList(strings.Split(cfg.UserMailboxDomainIDs, ","))
 	if len(ids) == 0 {
 		return []Domain{}, nil
 	}
@@ -200,7 +203,7 @@ func (a *App) handleCreateContact(w http.ResponseWriter, r *http.Request) {
 	}
 	id := newID("ctc")
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	query := upsertSQL(a.cfg.DBDriver, `INSERT INTO contacts(id,user_id,name,email,note,created_at,updated_at)
+	query := upsertSQL(a.config().DBDriver, `INSERT INTO contacts(id,user_id,name,email,note,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?)`, `(user_id,email)`,
 		`name=excluded.name,note=excluded.note,updated_at=excluded.updated_at`,
 		`name=VALUES(name),note=VALUES(note),updated_at=VALUES(updated_at)`)
@@ -616,7 +619,7 @@ func (a *App) handleCreateBlockedSender(w http.ResponseWriter, r *http.Request) 
 	}
 	id := newID("blk")
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	query := upsertSQL(a.cfg.DBDriver, `INSERT INTO blocked_senders(id,user_id,mailbox_id,email,reason,created_at,updated_at)
+	query := upsertSQL(a.config().DBDriver, `INSERT INTO blocked_senders(id,user_id,mailbox_id,email,reason,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?)`, `(user_id,mailbox_id,email)`,
 		`reason=excluded.reason,updated_at=excluded.updated_at`,
 		`reason=VALUES(reason),updated_at=VALUES(updated_at)`)
@@ -1440,7 +1443,7 @@ func (a *App) applyRuleLabel(ctx context.Context, mailboxID, messageID string, a
 			return err
 		}
 	}
-	query := insertIgnoreSQL(a.cfg.DBDriver, `INSERT INTO message_labels(message_id,label_id,created_at) VALUES(?,?,?)`, `(message_id,label_id)`)
+	query := insertIgnoreSQL(a.config().DBDriver, `INSERT INTO message_labels(message_id,label_id,created_at) VALUES(?,?,?)`, `(message_id,label_id)`)
 	_, err = a.db.ExecContext(ctx, query, messageID, label.ID, a.now().UTC().Format(time.RFC3339Nano))
 	return err
 }

@@ -61,7 +61,12 @@ export type UserIdentityMap = Record<string, Record<string, string>>
 
 export function getKV(env: EdgeEnv): KVNamespaceLike | null {
   const kv = env.KEAIDANG_ROUTING_KV || env.KV
-  if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+  if (
+    kv &&
+    typeof kv.get === "function" &&
+    typeof kv.put === "function" &&
+    typeof kv.delete === "function"
+  ) {
     return kv
   }
   return null
@@ -172,35 +177,86 @@ export function loadNodesFromEnv(env: EdgeEnv): NodeConfig[] {
   return nodes
 }
 
-export function loadUserIdentityMap(env: EdgeEnv): UserIdentityMap {
-  if (!env.USER_IDENTITY_MAP) return {}
+export function loadUserIdentityMapWithStatus(env: EdgeEnv): {
+  map: UserIdentityMap
+  malformed: boolean
+} {
+  const raw = env.USER_IDENTITY_MAP
+  if (!raw || !String(raw).trim()) {
+    return { map: {}, malformed: false }
+  }
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(String(env.USER_IDENTITY_MAP))
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const normalized: UserIdentityMap = {}
-      for (const [rawPrimary, rawNodeMap] of Object.entries(parsed)) {
-        const primary = rawPrimary.trim().toLowerCase()
-        if (!primary || !rawNodeMap || typeof rawNodeMap !== "object" || Array.isArray(rawNodeMap)) {
-          continue
-        }
-        const inner: Record<string, string> = normalized[primary] ? { ...normalized[primary] } : {}
-        for (const [rawNodeId, rawTarget] of Object.entries(rawNodeMap as Record<string, unknown>)) {
-          const nodeId = rawNodeId.trim()
-          const target = typeof rawTarget === "string" ? rawTarget.trim().toLowerCase() : ""
-          if (nodeId && target) {
-            inner[nodeId] = target
+    parsed = JSON.parse(String(raw))
+  } catch {
+    console.error("[edge-gateway] invalid USER_IDENTITY_MAP JSON")
+    return { map: {}, malformed: true }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    console.error("[edge-gateway] USER_IDENTITY_MAP must be a JSON object")
+    return { map: {}, malformed: true }
+  }
+
+  let malformed = false
+  const normalized: UserIdentityMap = {}
+  const claimedTargets = new Map<string, string>()
+  const blockedTargets = new Set<string>()
+
+  for (const [rawPrimary, rawNodeMap] of Object.entries(parsed as Record<string, unknown>)) {
+    const primary = rawPrimary.trim().toLowerCase()
+    if (!primary || !rawNodeMap || typeof rawNodeMap !== "object" || Array.isArray(rawNodeMap)) {
+      console.error("[edge-gateway] invalid USER_IDENTITY_MAP entry for", rawPrimary)
+      malformed = true
+      continue
+    }
+    const inner: Record<string, string> = normalized[primary] ? { ...normalized[primary] } : {}
+    for (const [rawNodeId, rawTarget] of Object.entries(rawNodeMap as Record<string, unknown>)) {
+      const nodeId = rawNodeId.trim()
+      if (typeof rawTarget !== "string") {
+        console.error("[edge-gateway] non-string USER_IDENTITY_MAP target for", primary, nodeId)
+        malformed = true
+        continue
+      }
+      const target = rawTarget.trim().toLowerCase()
+      if (!nodeId || !target) continue
+      const pairKey = `${nodeId}\0${target}`
+      const existingOwner = claimedTargets.get(pairKey)
+      if (existingOwner && existingOwner !== primary) {
+        console.error(
+          "[edge-gateway] duplicate USER_IDENTITY_MAP target collision for",
+          nodeId,
+          target
+        )
+        malformed = true
+        blockedTargets.add(pairKey)
+        if (normalized[existingOwner]) {
+          delete normalized[existingOwner][nodeId]
+          if (Object.keys(normalized[existingOwner]).length === 0) {
+            delete normalized[existingOwner]
           }
         }
-        if (Object.keys(inner).length > 0) {
-          normalized[primary] = inner
-        }
+        delete inner[nodeId]
+        continue
       }
-      return normalized
+      if (blockedTargets.has(pairKey)) {
+        continue
+      }
+      claimedTargets.set(pairKey, primary)
+      inner[nodeId] = target
     }
-  } catch {
-    // Ignore invalid JSON.
+    if (Object.keys(inner).length > 0) {
+      normalized[primary] = inner
+    }
   }
-  return {}
+  return { map: normalized, malformed }
+}
+
+export function isIdentityMapMalformed(env: EdgeEnv): boolean {
+  return loadUserIdentityMapWithStatus(env).malformed
+}
+
+export function loadUserIdentityMap(env: EdgeEnv): UserIdentityMap {
+  return loadUserIdentityMapWithStatus(env).map
 }
 
 export function getClaimingPrimaryEmail(

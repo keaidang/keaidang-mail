@@ -28,16 +28,7 @@ import (
 // rules lived in one copy per feature they drifted apart, and the weaker copy
 // silently became the SSRF hole.
 func isPublicUnicastIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	return ip.IsGlobalUnicast() &&
-		!ip.IsLoopback() &&
-		!ip.IsPrivate() &&
-		!ip.IsLinkLocalUnicast() &&
-		!ip.IsLinkLocalMulticast() &&
-		!ip.IsMulticast() &&
-		!ip.IsUnspecified()
+	return isPublicPGPDiscoverIP(ip)
 }
 
 // safeAttachmentContentType reduces a stored MIME type to a well-formed media

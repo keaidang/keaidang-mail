@@ -28,7 +28,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		ChallengeToken string `json:"challengeToken"`
 		TwoFactorCode  string `json:"twoFactorCode"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSONWithLimit(r, &req, 16<<10); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -213,14 +213,11 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		DomainID       string `json:"domainId"`
 		LocalPart      string `json:"localPart"`
 		InviteCode     string `json:"inviteCode"`
-		SkipMailbox    bool   `json:"skipMailbox"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSONWithLimit(r, &req, 16<<10); err != nil {
 		badRequest(w, err)
 		return
 	}
-	gatewayVerified, _ := r.Context().Value(gatewayVerifiedContextKey).(bool)
-	skipMailbox := req.SkipMailbox && gatewayVerified
 	if err := a.verifyTurnstile(r.Context(), req.TurnstileToken, r.RemoteAddr); err != nil {
 		respondError(w, http.StatusUnauthorized, "人机验证失败，请重试")
 		return
@@ -254,31 +251,29 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	var mailboxDomainID string
 	var mailboxLocalPart string
-	if !skipMailbox {
-		if strings.TrimSpace(req.DomainID) != "" && strings.TrimSpace(req.LocalPart) != "" {
-			mailboxDomainID = strings.TrimSpace(req.DomainID)
-			cleaned, err := requireCleanLocalPart(req.LocalPart)
+	if strings.TrimSpace(req.DomainID) != "" && strings.TrimSpace(req.LocalPart) != "" {
+		mailboxDomainID = strings.TrimSpace(req.DomainID)
+		cleaned, err := requireCleanLocalPart(req.LocalPart)
+		if err != nil {
+			badRequest(w, err)
+			return
+		}
+		mailboxLocalPart = cleaned
+	} else {
+		if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM domains WHERE status='active' ORDER BY created_at ASC LIMIT 1`).Scan(&mailboxDomainID); err != nil {
+			mailboxDomainID = ""
+		}
+		if mailboxDomainID != "" {
+			// Self-registration creates the mailbox from the address local part.
+			// Admin-created accounts may use the RFC 5322 set, but self-service
+			// prefixes stay on the narrower allow-list, so reject rather than
+			// silently creating a different address.
+			cleaned, err := requireCleanLocalPart(strings.SplitN(email, "@", 2)[0])
 			if err != nil {
 				badRequest(w, err)
 				return
 			}
 			mailboxLocalPart = cleaned
-		} else {
-			if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM domains WHERE status='active' ORDER BY created_at ASC LIMIT 1`).Scan(&mailboxDomainID); err != nil {
-				mailboxDomainID = ""
-			}
-			if mailboxDomainID != "" {
-				// Self-registration creates the mailbox from the address local part.
-				// Admin-created accounts may use the RFC 5322 set, but self-service
-				// prefixes stay on the narrower allow-list, so reject rather than
-				// silently creating a different address.
-				cleaned, err := requireCleanLocalPart(strings.SplitN(email, "@", 2)[0])
-				if err != nil {
-					badRequest(w, err)
-					return
-				}
-				mailboxLocalPart = cleaned
-			}
 		}
 	}
 	if mailboxDomainID != "" && mailboxLocalPart != "" {
@@ -449,6 +444,16 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	clientIP := r.RemoteAddr
+	if retryAfter, err := a.checkLoginRateLimit(r.Context(), user.Email, clientIP); err != nil {
+		a.log.Warn("failed to check authentication rate limit", "stage", "password_change", "error", err)
+		respondError(w, http.StatusInternalServerError, "操作失败，请稍后重试")
+		return
+	} else if retryAfter > 0 {
+		a.auditLoginAttempt("password_change", "rate_limited", user.Email, clientIP)
+		respondLoginRateLimited(w, retryAfter)
+		return
+	}
 	row := a.db.QueryRowContext(r.Context(), `SELECT password_hash FROM users WHERE id=?`, user.ID)
 	var currentHash string
 	if err := row.Scan(&currentHash); err != nil {
@@ -456,6 +461,17 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(currentHash), []byte(req.CurrentPassword)); err != nil {
+		retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
+		if recordErr != nil {
+			a.log.Warn("failed to record authentication failure", "stage", "password_change", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "操作失败，请稍后重试")
+			return
+		}
+		a.auditLoginAttempt("password_change", "failed", user.Email, clientIP)
+		if retryAfter > 0 {
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
 		respondError(w, http.StatusUnauthorized, "当前密码错误")
 		return
 	}

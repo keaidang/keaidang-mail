@@ -551,9 +551,30 @@ func scanPGPUserKey(row interface{ Scan(...any) error }) (PGPUserKey, error) {
 	return k, nil
 }
 
+type createPGPUserKeyInput struct {
+	MailboxAddress             string `json:"mailboxAddress"`
+	Fingerprint                string `json:"fingerprint"`
+	KeyID                      string `json:"keyId"`
+	Algorithm                  string `json:"algorithm"`
+	PublicKeyArmored           string `json:"publicKeyArmored"`
+	EncryptedPrivateKeyArmored string `json:"encryptedPrivateKeyArmored"`
+	IsDefault                  bool   `json:"isDefault"`
+	ExpiresAt                  string `json:"expiresAt"`
+}
+
 func (a *App) handleCreatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
+	var req createPGPUserKeyInput
+	if err := decodeJSON(r, &req); err != nil {
+		badRequest(w, err)
+		return
+	}
+	a.createPGPUserKey(w, r, user, req, true)
+}
+
+func (a *App) handleInternalCreatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		OwnerEmail                 string `json:"ownerEmail"`
 		MailboxAddress             string `json:"mailboxAddress"`
 		Fingerprint                string `json:"fingerprint"`
 		KeyID                      string `json:"keyId"`
@@ -563,32 +584,56 @@ func (a *App) handleCreatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 		IsDefault                  bool   `json:"isDefault"`
 		ExpiresAt                  string `json:"expiresAt"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSONWithLimit(r, &req, 128<<10); err != nil {
 		badRequest(w, err)
 		return
 	}
+	ownerEmail := normalizeEmail(req.OwnerEmail)
+	if ownerEmail == "" || !strings.Contains(ownerEmail, "@") {
+		badRequest(w, errors.New("valid ownerEmail is required"))
+		return
+	}
+	owner, _, err := a.userByEmail(r.Context(), ownerEmail)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			respondError(w, http.StatusNotFound, "owner user not found")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to load owner user")
+		return
+	}
+	if owner.Disabled {
+		respondError(w, http.StatusForbidden, "owner user is disabled")
+		return
+	}
+	// Mailbox ownership across nodes is verified by the gateway over HMAC V2 before calling this machine-only route.
+	a.createPGPUserKey(w, r, owner, createPGPUserKeyInput{
+		MailboxAddress:             req.MailboxAddress,
+		Fingerprint:                req.Fingerprint,
+		KeyID:                      req.KeyID,
+		Algorithm:                  req.Algorithm,
+		PublicKeyArmored:           req.PublicKeyArmored,
+		EncryptedPrivateKeyArmored: req.EncryptedPrivateKeyArmored,
+		IsDefault:                  req.IsDefault,
+		ExpiresAt:                  req.ExpiresAt,
+	}, false)
+}
+
+func (a *App) createPGPUserKey(w http.ResponseWriter, r *http.Request, user *User, req createPGPUserKeyInput, checkMailboxOwnership bool) {
 	mailboxAddress := normalizeEmail(req.MailboxAddress)
 	if mailboxAddress == "" || !strings.Contains(mailboxAddress, "@") {
 		badRequest(w, errors.New("valid mailboxAddress is required"))
 		return
 	}
-	var ownedMailboxID string
-	if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM mailboxes WHERE user_id=? AND address=? AND status='active'`, user.ID, mailboxAddress).Scan(&ownedMailboxID); errors.Is(err, sql.ErrNoRows) {
-		respondError(w, http.StatusForbidden, "mailbox does not belong to user")
-		return
-	} else if err != nil {
-		respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
-		return
-	}
-	fp, err := normalizePGPFingerprint(req.Fingerprint)
-	if err != nil {
-		badRequest(w, err)
-		return
-	}
-	keyID, err := normalizePGPKeyID(req.KeyID)
-	if err != nil {
-		badRequest(w, err)
-		return
+	if checkMailboxOwnership {
+		var ownedMailboxID string
+		if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM mailboxes WHERE user_id=? AND address=? AND status='active'`, user.ID, mailboxAddress).Scan(&ownedMailboxID); errors.Is(err, sql.ErrNoRows) {
+			respondError(w, http.StatusForbidden, "mailbox does not belong to user")
+			return
+		} else if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to verify mailbox ownership")
+			return
+		}
 	}
 	pub := strings.TrimSpace(req.PublicKeyArmored)
 	primaryBody, err := extractPrimaryPublicKeyBody(pub)
@@ -597,9 +642,33 @@ func (a *App) handleCreatePGPUserKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	derivedFP, derivedKeyID, err := deriveOpenPGPFingerprintAndKeyID(primaryBody)
-	if err != nil || derivedFP != fp || derivedKeyID != keyID {
+	if err != nil {
 		badRequest(w, errors.New("public key fingerprint or key id does not match armored public key"))
 		return
+	}
+	fp := derivedFP
+	if checkMailboxOwnership || strings.TrimSpace(req.Fingerprint) != "" {
+		fp, err = normalizePGPFingerprint(req.Fingerprint)
+		if err != nil {
+			badRequest(w, err)
+			return
+		}
+		if derivedFP != fp {
+			badRequest(w, errors.New("public key fingerprint or key id does not match armored public key"))
+			return
+		}
+	}
+	keyID := derivedKeyID
+	if checkMailboxOwnership || strings.TrimSpace(req.KeyID) != "" {
+		keyID, err = normalizePGPKeyID(req.KeyID)
+		if err != nil {
+			badRequest(w, err)
+			return
+		}
+		if derivedKeyID != keyID {
+			badRequest(w, errors.New("public key fingerprint or key id does not match armored public key"))
+			return
+		}
 	}
 	priv := strings.TrimSpace(req.EncryptedPrivateKeyArmored)
 	if priv != "" {

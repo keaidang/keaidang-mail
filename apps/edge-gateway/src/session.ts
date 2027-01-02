@@ -90,6 +90,16 @@ function sessionSecret(env: EdgeEnv): string {
   return secret
 }
 
+function parseRevokedAfterMs(raw: string | null): { ok: true; value: number } | { ok: false } {
+  if (raw === null) return { ok: true, value: 0 }
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, value: 0 }
+  if (!/^\d+$/.test(trimmed)) return { ok: false }
+  const value = Number(trimmed)
+  if (!Number.isSafeInteger(value) || value < 0) return { ok: false }
+  return { ok: true, value }
+}
+
 export function sessionTTLSeconds(env: EdgeEnv): number {
   const raw = Number(env.SESSION_TTL_SECONDS || 0)
   return Number.isFinite(raw) && raw >= 300 ? Math.floor(raw) : 7 * 24 * 3600
@@ -123,12 +133,12 @@ export async function createEdgeSession(
       kv.get(`revoked_after:${normalizedEmail}`),
       user.id ? kv.get(`revoked_after_uid:${user.id}`) : Promise.resolve(null),
     ])
-    const revokedEmail = revokedEmailRaw ? Number(revokedEmailRaw) : 0
-    const revokedUid = revokedUidRaw ? Number(revokedUidRaw) : 0
-    const maxRevoked = Math.max(
-      Number.isFinite(revokedEmail) ? revokedEmail : 0,
-      Number.isFinite(revokedUid) ? revokedUid : 0
-    )
+    const parsedRevokedEmail = parseRevokedAfterMs(revokedEmailRaw)
+    const parsedRevokedUid = parseRevokedAfterMs(revokedUidRaw)
+    if (!parsedRevokedEmail.ok || !parsedRevokedUid.ok) {
+      throw new Error("corrupt session revocation state")
+    }
+    const maxRevoked = Math.max(parsedRevokedEmail.value, parsedRevokedUid.value)
     if (maxRevoked > 0 && createdAt <= maxRevoked) {
       createdAt = maxRevoked + 1
     }
@@ -209,12 +219,12 @@ export async function readEdgeSession(
         kv.get(`revoked_after:${normalizedEmail}`),
         session.userId ? kv.get(`revoked_after_uid:${session.userId}`) : Promise.resolve(null),
       ])
-      const revokedEmail = revokedEmailRaw ? Number(revokedEmailRaw) : 0
-      const revokedUid = revokedUidRaw ? Number(revokedUidRaw) : 0
-      const maxRevoked = Math.max(
-        Number.isFinite(revokedEmail) ? revokedEmail : 0,
-        Number.isFinite(revokedUid) ? revokedUid : 0
-      )
+      const parsedRevokedEmail = parseRevokedAfterMs(revokedEmailRaw)
+      const parsedRevokedUid = parseRevokedAfterMs(revokedUidRaw)
+      if (!parsedRevokedEmail.ok || !parsedRevokedUid.ok) {
+        return null
+      }
+      const maxRevoked = Math.max(parsedRevokedEmail.value, parsedRevokedUid.value)
       if (maxRevoked > 0) {
         const sessionCreatedAt =
           typeof session.createdAt === "number" && Number.isFinite(session.createdAt)

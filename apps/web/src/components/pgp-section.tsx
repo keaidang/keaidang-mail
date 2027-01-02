@@ -110,10 +110,50 @@ type PublishKeyState = {
 }
 
 const PUBLISH_STATUS_PREFIX = "keaidang:pgp-publish-status:"
+const PUBLISH_NEGATIVE_CHECK_PREFIX = "keaidang:pgp-publish-missing:"
 const PUBLISH_SYNC_TTL_MS = 10 * 60 * 1000
 const PUBLISH_PENDING_TTL_MS = 60 * 1000
 const PUBLISH_RECENT_GRACE_MS = 2 * 60 * 1000
 const DEFAULT_OPENPGP_MANAGE_URL = "https://keys.openpgp.org/manage"
+const negativePublishCheckFallback = new Map<string, number>()
+
+function negativeCheckKey(userId: string, fingerprint: string) {
+  return `${PUBLISH_NEGATIVE_CHECK_PREFIX}${userId}:${fingerprint.toUpperCase()}`
+}
+
+function readNegativePublishCheck(userId: string, fingerprint: string): number | undefined {
+  if (!userId) return undefined
+  const key = negativeCheckKey(userId, fingerprint)
+  try {
+    const raw = window.sessionStorage.getItem(key)
+    if (raw) {
+      const ts = Number(raw)
+      if (Number.isFinite(ts) && ts > 0) return ts
+    }
+  } catch {
+    // fall through to in-memory cache
+  }
+  return negativePublishCheckFallback.get(key)
+}
+
+function writeNegativePublishCheck(userId: string, fingerprint: string, checkedAt: number | null) {
+  if (!userId) return
+  const key = negativeCheckKey(userId, fingerprint)
+  if (checkedAt === null) {
+    negativePublishCheckFallback.delete(key)
+  } else {
+    negativePublishCheckFallback.set(key, checkedAt)
+  }
+  try {
+    if (checkedAt === null) {
+      window.sessionStorage.removeItem(key)
+    } else {
+      window.sessionStorage.setItem(key, String(checkedAt))
+    }
+  } catch {
+    // ignore storage quota or privacy errors
+  }
+}
 const PUBLISHED_BADGE_CLASS =
   "border-transparent bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
 const PENDING_BADGE_CLASS =
@@ -274,6 +314,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
     readPublishStates(user.id)
   )
   const syncedKeyCheckRef = React.useRef<Set<string>>(new Set())
+  const publishVersionRef = React.useRef<Map<string, number>>(new Map())
 
   const [genOpen, setGenOpen] = React.useState(false)
   const [generatedBackup, setGeneratedBackup] = React.useState<{
@@ -339,11 +380,16 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
   React.useEffect(() => {
     setPublishStates(readPublishStates(user.id))
     syncedKeyCheckRef.current = new Set()
+    publishVersionRef.current = new Map()
   }, [user.id])
 
   const setPublishState = React.useCallback(
-    (fingerprint: string, nextState: PublishKeyState | null) => {
+    (fingerprint: string, nextState: PublishKeyState | null, options?: { fromSync?: boolean }) => {
       const fp = fingerprint.toUpperCase()
+      if (!options?.fromSync) {
+        publishVersionRef.current.set(fp, (publishVersionRef.current.get(fp) || 0) + 1)
+        writeNegativePublishCheck(user.id, fp, null)
+      }
       setPublishStates((prev) => {
         const next = { ...prev }
         if (nextState) {
@@ -371,29 +417,43 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
         if (syncedKeyCheckRef.current.has(fp)) continue
         const entry = current[fp]
         const ttl = entry?.state === "pending" ? PUBLISH_PENDING_TTL_MS : PUBLISH_SYNC_TTL_MS
-        if (entry?.checkedAt && now - entry.checkedAt < ttl) {
+        const negCheckedAt = readNegativePublishCheck(user.id, fp)
+        if (
+          (entry?.checkedAt && now - entry.checkedAt < ttl) ||
+          (!entry && negCheckedAt && now - negCheckedAt < PUBLISH_SYNC_TTL_MS)
+        ) {
           syncedKeyCheckRef.current.add(fp)
           continue
         }
         syncedKeyCheckRef.current.add(fp)
+        const startVersion = publishVersionRef.current.get(fp) || 0
         try {
           const byFpr = await api.pgpDiscover(fp, ["openpgp"])
           if (cancelled) return
+          if ((publishVersionRef.current.get(fp) || 0) !== startVersion) continue
           if (byFpr.errors.length > 0) continue
           if (byFpr.items.length === 0) {
-            if (entry && now - entry.updatedAt > PUBLISH_RECENT_GRACE_MS) {
-              setPublishState(fp, null)
+            const latestEntry = readPublishStates(user.id)[fp]
+            const checkedAt = Date.now()
+            if (latestEntry && checkedAt - latestEntry.updatedAt > PUBLISH_RECENT_GRACE_MS) {
+              setPublishState(fp, null, { fromSync: true })
+              writeNegativePublishCheck(user.id, fp, checkedAt)
+            } else if (!latestEntry) {
+              writeNegativePublishCheck(user.id, fp, checkedAt)
             }
             continue
           }
           const byEmail = await api.pgpDiscover(item.mailboxAddress, ["openpgp"])
           if (cancelled) return
+          if ((publishVersionRef.current.get(fp) || 0) !== startVersion) continue
           if (byEmail.errors.length > 0) continue
           let verified = false
           for (const found of byEmail.items) {
             if (!found.publicKeyArmored) continue
             try {
               const meta = await inspectPGPKey(found.publicKeyArmored)
+              if (cancelled) return
+              if ((publishVersionRef.current.get(fp) || 0) !== startVersion) break
               if (meta.fingerprint.toUpperCase() === fp) {
                 verified = true
                 break
@@ -403,18 +463,24 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
             }
           }
           if (cancelled) return
+          if ((publishVersionRef.current.get(fp) || 0) !== startVersion) continue
+          const latestEntry = readPublishStates(user.id)[fp]
           const checkedAt = Date.now()
           const nextState: PublishKeyStatusValue = verified
             ? "published"
-            : entry?.state === "pending"
+            : latestEntry?.state === "pending"
               ? "pending"
               : "unpublished"
-          setPublishState(fp, {
-            state: nextState,
-            updatedAt: entry?.updatedAt || checkedAt,
-            checkedAt,
-            manageUrl: entry?.manageUrl || DEFAULT_OPENPGP_MANAGE_URL,
-          })
+          setPublishState(
+            fp,
+            {
+              state: nextState,
+              updatedAt: latestEntry?.updatedAt || checkedAt,
+              checkedAt,
+              manageUrl: latestEntry?.manageUrl || DEFAULT_OPENPGP_MANAGE_URL,
+            },
+            { fromSync: true }
+          )
         } catch {
           // silent background sync failure
         }
@@ -489,6 +555,7 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
       await lockPGPKey(target.fingerprint)
     },
     onSuccess: (_data, target) => {
+      syncedKeyCheckRef.current.delete(target.fingerprint.toUpperCase())
       setPublishState(target.fingerprint, null)
       void refreshLocalKeys()
       qc.invalidateQueries({ queryKey: ["pgp-user-keys"] })
@@ -561,11 +628,11 @@ export function PGPSection({ mailboxes, user }: { mailboxes: Mailbox[]; user: Us
         revocationCertificate: cert,
         privateKeyFingerprint: revokeTarget.fingerprint,
       })
-      await lockPGPKey(revokeTarget.fingerprint)
       await updateKeyMutation.mutateAsync({
         id: revokeTarget.id,
         payload: { publicKeyArmored: res.publicKeyArmored, revoked: true },
       })
+      await lockPGPKey(revokeTarget.fingerprint)
       setPublishState(revokeTarget.fingerprint, null)
       setRevokeTarget(null)
       setRevokeCertText("")
@@ -1912,7 +1979,13 @@ function PublishKeyDialog({
   const [pending, setPending] = React.useState(false)
   const [result, setResult] = React.useState<PGPPublishApiResponse | null>(null)
 
+  const publishReqRef = React.useRef(0)
+  const activeTargetFpRef = React.useRef("")
+
   React.useEffect(() => {
+    publishReqRef.current += 1
+    activeTargetFpRef.current = target ? target.fingerprint.toUpperCase() : ""
+    setPending(false)
     if (target) {
       setRequestVerify(!target.revokedAt)
       setResult(null)
@@ -1927,6 +2000,10 @@ function PublishKeyDialog({
 
   async function doPublish(sendVerify: boolean) {
     if (!target) return
+    const reqId = ++publishReqRef.current
+    const reqFp = target.fingerprint.toUpperCase()
+    const reqAddr = target.mailboxAddress
+    const reqRevoked = Boolean(target.revokedAt)
     setPending(true)
     try {
       const res = await api.pgpPublish({
@@ -1934,13 +2011,12 @@ function PublishKeyDialog({
         requestVerify: sendVerify,
         locale: localePrefs,
       })
-      setResult(res)
-      const lowerAddr = target.mailboxAddress.trim().toLowerCase()
+      const lowerAddr = reqAddr.trim().toLowerCase()
       const entries = Object.entries(res.status || {})
       const matched = entries.find(([addr]) => addr.trim().toLowerCase() === lowerAddr)
       const rawStatus = matched?.[1] ?? entries[0]?.[1]
       const nextState: PublishKeyStatusValue =
-        target.revokedAt || rawStatus === "revoked"
+        reqRevoked || rawStatus === "revoked"
           ? "revoked"
           : rawStatus === "published"
             ? "published"
@@ -1948,21 +2024,26 @@ function PublishKeyDialog({
               ? "pending"
               : "unpublished"
       const now = Date.now()
-      onPublished(target.fingerprint.toUpperCase(), {
+      onPublished(reqFp, {
         state: nextState,
         updatedAt: now,
         checkedAt: now,
         manageUrl: res.manageUrl || DEFAULT_OPENPGP_MANAGE_URL,
       })
+      if (publishReqRef.current !== reqId || activeTargetFpRef.current !== reqFp) return
+      setResult(res)
       if (res.verificationRequested) {
         toast({ title: uiText("验证邮件已请求发送，请查收收件箱并点击确认链接。") })
       } else {
         toast({ title: uiText("公钥已上传到 keys.openpgp.org") })
       }
     } catch (err) {
+      if (publishReqRef.current !== reqId || activeTargetFpRef.current !== reqFp) return
       toast({ title: uiText("上传失败"), description: errorMessage(err) })
     } finally {
-      setPending(false)
+      if (publishReqRef.current === reqId && activeTargetFpRef.current === reqFp) {
+        setPending(false)
+      }
     }
   }
 

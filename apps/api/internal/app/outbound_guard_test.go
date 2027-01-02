@@ -22,6 +22,14 @@ func TestIsPublicUnicastIPRejectsInternalRanges(t *testing.T) {
 		"ff02::1",          // IPv6 multicast
 		"0.0.0.0",          // unspecified
 		"::",               // IPv6 unspecified
+		"100.64.0.1",       // RFC6598 CGNAT
+		"192.0.2.1",        // TEST-NET-1
+		"198.18.0.1",       // benchmarking
+		"198.51.100.1",     // TEST-NET-2
+		"203.0.113.1",      // TEST-NET-3
+		"240.0.0.1",        // reserved
+		"64:ff9b::1",       // NAT64
+		"2001:db8::1",      // IPv6 documentation
 	}
 	for _, item := range blocked {
 		ip := net.ParseIP(item)

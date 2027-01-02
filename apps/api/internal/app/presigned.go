@@ -25,6 +25,9 @@ func (a *App) presignSecret() string {
 	if s := strings.TrimSpace(cfg.GatewayPresignSecret); s != "" {
 		return s
 	}
+	if cfg.GatewayOnlyMode {
+		return ""
+	}
 	return strings.TrimSpace(cfg.GatewaySecret)
 }
 
@@ -35,8 +38,22 @@ func computePresignedAttachmentSig(secret, attachmentID, exp, uid, adminFlag str
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func computePresignedAttachmentSigWithIat(secret, attachmentID, exp, iat, uid, adminFlag string) string {
+	canonical := strings.Join([]string{"GET", "att", attachmentID, exp, iat, uid, adminFlag}, "\n")
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(canonical))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func computePresignedSendSig(secret, mailboxID, kind, draftID, exp, uid string) string {
 	canonical := strings.Join([]string{"POST", "send", mailboxID, kind, draftID, exp, uid}, "\n")
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(canonical))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func computePresignedSendSigWithIat(secret, mailboxID, kind, draftID, exp, iat, uid string) string {
+	canonical := strings.Join([]string{"POST", "send", mailboxID, kind, draftID, exp, iat, uid}, "\n")
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(canonical))
 	return hex.EncodeToString(mac.Sum(nil))
@@ -61,13 +78,26 @@ func (a *App) handlePresignedAttachment(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusUnauthorized, "invalid presigned parameters")
 		return
 	}
-	nowUnix := a.now().UTC().Unix()
+	nowTime := a.now().UTC()
+	nowUnix := nowTime.Unix()
 	expUnix, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || nowUnix > expUnix || expUnix-nowUnix > presignedMaxTTLSeconds {
 		respondError(w, http.StatusUnauthorized, "presigned link expired or invalid ttl")
 		return
 	}
-	expected := computePresignedAttachmentSig(secret, attID, expStr, uid, adminFlag)
+	iatStr := strings.TrimSpace(q.Get("iat"))
+	var iatMs int64
+	var expected string
+	if iatStr != "" {
+		iatMs, err = strconv.ParseInt(iatStr, 10, 64)
+		if err != nil || iatMs <= 0 || iatMs > nowTime.UnixMilli()+60_000 {
+			respondError(w, http.StatusUnauthorized, "invalid presigned issued-at")
+			return
+		}
+		expected = computePresignedAttachmentSigWithIat(secret, attID, expStr, iatStr, uid, adminFlag)
+	} else {
+		expected = computePresignedAttachmentSig(secret, attID, expStr, uid, adminFlag)
+	}
 	if !hmac.Equal([]byte(sig), []byte(expected)) {
 		respondError(w, http.StatusUnauthorized, "invalid presigned signature")
 		return
@@ -82,7 +112,12 @@ func (a *App) handlePresignedAttachment(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusInternalServerError, "failed to verify session state")
 		return
 	}
-	if revokedAfter > 0 && expUnix*1000 <= revokedAfter {
+	if iatStr != "" {
+		if revokedAfter > 0 && iatMs <= revokedAfter {
+			respondError(w, http.StatusUnauthorized, "session revoked")
+			return
+		}
+	} else if revokedAfter > 0 && (expUnix-presignedMaxTTLSeconds)*1000 <= revokedAfter {
 		respondError(w, http.StatusUnauthorized, "session revoked")
 		return
 	}
@@ -126,13 +161,26 @@ func (a *App) handlePresignedSend(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "invalid presigned parameters")
 		return
 	}
-	nowUnix := a.now().UTC().Unix()
+	nowTime := a.now().UTC()
+	nowUnix := nowTime.Unix()
 	expUnix, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || nowUnix > expUnix || expUnix-nowUnix > presignedMaxTTLSeconds {
 		respondError(w, http.StatusUnauthorized, "presigned upload ticket expired or invalid ttl")
 		return
 	}
-	expected := computePresignedSendSig(secret, mbx, kind, draftID, expStr, uid)
+	iatStr := strings.TrimSpace(q.Get("iat"))
+	var iatMs int64
+	var expected string
+	if iatStr != "" {
+		iatMs, err = strconv.ParseInt(iatStr, 10, 64)
+		if err != nil || iatMs <= 0 || iatMs > nowTime.UnixMilli()+60_000 {
+			respondError(w, http.StatusUnauthorized, "invalid presigned issued-at")
+			return
+		}
+		expected = computePresignedSendSigWithIat(secret, mbx, kind, draftID, expStr, iatStr, uid)
+	} else {
+		expected = computePresignedSendSig(secret, mbx, kind, draftID, expStr, uid)
+	}
 	if !hmac.Equal([]byte(sig), []byte(expected)) {
 		respondError(w, http.StatusUnauthorized, "invalid presigned signature")
 		return
@@ -147,7 +195,12 @@ func (a *App) handlePresignedSend(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to verify session state")
 		return
 	}
-	if revokedAfter > 0 && expUnix*1000 <= revokedAfter {
+	if iatStr != "" {
+		if revokedAfter > 0 && iatMs <= revokedAfter {
+			respondError(w, http.StatusUnauthorized, "session revoked")
+			return
+		}
+	} else if revokedAfter > 0 && (expUnix-presignedMaxTTLSeconds)*1000 <= revokedAfter {
 		respondError(w, http.StatusUnauthorized, "session revoked")
 		return
 	}

@@ -445,6 +445,52 @@ func TestPGPEndpointsIsolationLookupAndRaw(t *testing.T) {
 	if recBadSrc.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unsupported contact source, got %d %s", recBadSrc.Code, recBadSrc.Body.String())
 	}
+
+	// 7. Machine-only POST /api/internal/pgp/keys creates key for remote mailbox under ownerEmail.
+	callMachine := func(payload any) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/internal/pgp/keys", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		signGatewayTestReq(t, req, secret, "", "", body)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call(http.MethodPost, "/api/internal/pgp/keys", "alice@alpha.test", map[string]any{
+		"ownerEmail":       "alice@alpha.test",
+		"mailboxAddress":   "remote@secondary.test",
+		"publicKeyArmored": pub1,
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Act-As call to internal pgp keys, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := callMachine(map[string]any{
+		"ownerEmail":       "missing@alpha.test",
+		"mailboxAddress":   "remote@secondary.test",
+		"publicKeyArmored": pub1,
+	}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown ownerEmail, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := callMachine(map[string]any{
+		"ownerEmail":                 "alice@alpha.test",
+		"mailboxAddress":             "remote@secondary.test",
+		"publicKeyArmored":           pub1,
+		"encryptedPrivateKeyArmored": plainPriv,
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for plaintext private key on internal pgp keys, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := callMachine(map[string]any{
+		"ownerEmail":                 "alice@alpha.test",
+		"mailboxAddress":             "remote@secondary.test",
+		"publicKeyArmored":           pub1,
+		"encryptedPrivateKeyArmored": encPriv1,
+		"isDefault":                  true,
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for internal pgp key creation, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var remoteKeyCount int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pgp_user_keys WHERE user_id=? AND mailbox_address=?`, aliceID, "remote@secondary.test").Scan(&remoteKeyCount); err != nil || remoteKeyCount != 1 {
+		t.Fatalf("expected 1 remote pgp key under alice, got %d err=%v", remoteKeyCount, err)
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

@@ -7042,5 +7042,61 @@
   "请输入至少 4 位邀请码": {
     "zh-TW": "請輸入至少 4 位邀請碼",
     "en": "Enter at least 4 characters for the invite code"
+  },
+  "验证服务暂不可用，请稍后重试": {
+    "zh-TW": "驗證服務暫不可用，請稍後重試",
+    "en": "Verification service is temporarily unavailable. Please try again later."
+  },
+  "注册该邮箱后缀需要有效邀请码": {
+    "zh-TW": "註冊該信箱後綴需要有效邀請碼",
+    "en": "A valid invite code is required to register this email domain."
+  },
+  "邮箱地址与所选前缀不匹配": {
+    "zh-TW": "信箱地址與所選前綴不符",
+    "en": "Email address does not match the selected prefix."
+  },
+  "无法验证目标域名，请稍后重试": {
+    "zh-TW": "無法驗證目標網域，請稍後重試",
+    "en": "Unable to verify the target domain. Please try again later."
+  },
+  "账号已创建，但副节点邮箱开通失败，请联系管理员": {
+    "zh-TW": "帳號已建立，但副節點信箱開通失敗，請聯絡管理員",
+    "en": "Account created, but mailbox provisioning on the secondary node failed. Please contact an administrator."
+  },
+  "副节点邮箱开通失败，请稍后重试": {
+    "zh-TW": "副節點信箱開通失敗，請稍後重試",
+    "en": "Failed to provision mailbox on the secondary node. Please try again later."
+  },
+  "rate limit exceeded": {
+    "zh-TW": "請求過於頻繁，請稍後重試",
+    "en": "Rate limit exceeded. Please try again later."
+  },
+  "验证失败，请稍后重试": {
+    "zh-TW": "驗證失敗，請稍後重試",
+    "en": "Verification failed. Please try again later."
+  },
+  "邀请码注册未开启": {
+    "zh-TW": "邀請碼註冊未開啟",
+    "en": "Invite code registration is not enabled."
+  },
+  "mailbox does not belong to user": {
+    "zh-TW": "該信箱不屬於目前帳號",
+    "en": "This mailbox does not belong to the current account."
+  },
+  "该邮箱不属于当前账号": {
+    "zh-TW": "該信箱不屬於目前帳號",
+    "en": "This mailbox does not belong to the current account."
+  },
+  "请选择邮箱域名": {
+    "zh-TW": "請選擇信箱網域",
+    "en": "Please select an email domain."
+  },
+  "加载注册配置失败，请重试": {
+    "zh-TW": "載入註冊設定失敗，請重試",
+    "en": "Failed to load registration settings. Please try again."
+  },
+  "部分邮箱后缀暂不可用，可稍后重新验证": {
+    "zh-TW": "部分信箱後綴暫不可用，可稍後重新驗證",
+    "en": "Some email domains are temporarily unavailable. You can verify again later."
   }
 }

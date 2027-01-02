@@ -64,25 +64,27 @@ func signGatewayTestReqV2(t *testing.T, req *http.Request, secret, actAs, actAsR
 
 func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	const secret = "test-gateway-secret-32bytes-minimum!"
+	const presignSecret = "test-presign-secret-32bytes-minimum!"
 	const relaySecret = "test-relay-sync-secret-32bytes-min!!"
 	dir := newTestDir(t)
 	a := newTestAppWithConfig(t, Config{
-		Addr:              ":0",
-		DBPath:            filepath.Join(dir, "keaidang.db"),
-		DataDir:           filepath.Join(dir, "data"),
-		CookieName:        "keaidang_test",
-		SessionTTLHours:   24,
-		AdminEmail:        "admin@keaidang.local",
-		AdminPassword:     "ChangeMe123!",
-		PublicHostname:    "mail.example.test",
-		PublicBaseURL:     "http://localhost:5173",
-		AllowInsecureHTTP: true,
-		NodeID:            "us",
-		NodeName:          "Node B",
-		NodeRegion:        "us-east",
-		GatewaySecret:     secret,
-		RelaySyncSecret:   relaySecret,
-		GatewayOnlyMode:   true,
+		Addr:                 ":0",
+		DBPath:               filepath.Join(dir, "keaidang.db"),
+		DataDir:              filepath.Join(dir, "data"),
+		CookieName:           "keaidang_test",
+		SessionTTLHours:      24,
+		AdminEmail:           "admin@keaidang.local",
+		AdminPassword:        "ChangeMe123!",
+		PublicHostname:       "mail.example.test",
+		PublicBaseURL:        "http://localhost:5173",
+		AllowInsecureHTTP:    true,
+		NodeID:               "us",
+		NodeName:             "Node B",
+		NodeRegion:           "us-east",
+		GatewaySecret:        secret,
+		GatewayPresignSecret: presignSecret,
+		RelaySyncSecret:      relaySecret,
+		GatewayOnlyMode:      true,
 	})
 	router := a.Router()
 
@@ -171,7 +173,7 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 
 	// 7. Presigned attachment link rejects expired/invalid sig
 	badExp := strconv.FormatInt(time.Now().UTC().Add(-time.Minute).Unix(), 10)
-	badSig := computePresignedAttachmentSig(secret, "att_123", badExp, "admin@keaidang.local", "0")
+	badSig := computePresignedAttachmentSig(presignSecret, "att_123", badExp, "admin@keaidang.local", "0")
 	reqPresign := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_123?exp=%s&uid=admin@keaidang.local&admin=0&sig=%s", badExp, badSig), nil)
 	recPresign := httptest.NewRecorder()
 	router.ServeHTTP(recPresign, reqPresign)
@@ -181,7 +183,7 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 
 	// 8. Presigned send rejects unknown kind (never falls through to sending immediately)
 	goodExp := strconv.FormatInt(time.Now().UTC().Add(time.Minute).Unix(), 10)
-	unknownSig := computePresignedSendSig(secret, "", "bogus_kind", "", goodExp, "admin@keaidang.local")
+	unknownSig := computePresignedSendSig(presignSecret, "", "bogus_kind", "", goodExp, "admin@keaidang.local")
 	reqUnknownKind := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/send?exp=%s&uid=admin@keaidang.local&mbx=&kind=bogus_kind&draftId=&sig=%s", goodExp, unknownSig), bytes.NewBufferString(`{}`))
 	recUnknownKind := httptest.NewRecorder()
 	router.ServeHTTP(recUnknownKind, reqUnknownKind)
@@ -190,7 +192,7 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	}
 
 	// 9. Presigned schedule-send route validates signature and reaches schedule-send handler
-	schedSig := computePresignedSendSig(secret, "", "schedule_send", "", goodExp, "admin@keaidang.local")
+	schedSig := computePresignedSendSig(presignSecret, "", "schedule_send", "", goodExp, "admin@keaidang.local")
 	reqSched := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/schedule-send?exp=%s&uid=admin@keaidang.local&mbx=&kind=schedule_send&draftId=&sig=%s", goodExp, schedSig), bytes.NewBufferString(`{}`))
 	recSched := httptest.NewRecorder()
 	router.ServeHTTP(recSched, reqSched)
@@ -209,7 +211,7 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	}
 
 	// 11. Presigned send rejects mailboxId mismatch between signed query and JSON body
-	boundSig := computePresignedSendSig(secret, "mbx_allowed", "send", "", goodExp, "admin@keaidang.local")
+	boundSig := computePresignedSendSig(presignSecret, "mbx_allowed", "send", "", goodExp, "admin@keaidang.local")
 	reqMismatch := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/send?exp=%s&uid=admin@keaidang.local&mbx=mbx_allowed&kind=send&draftId=&sig=%s", goodExp, boundSig), bytes.NewBufferString(`{"mailboxId":"mbx_other"}`))
 	recMismatch := httptest.NewRecorder()
 	router.ServeHTTP(recMismatch, reqMismatch)
@@ -259,7 +261,7 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	if _, err := a.db.Exec(`INSERT INTO user_permission_groups(user_id,group_id,created_at) VALUES(?,?,?)`, aliceID, "grp_no_att", now); err != nil {
 		t.Fatalf("assign alice group: %v", err)
 	}
-	attSig := computePresignedAttachmentSig(secret, "att_forbidden", goodExp, "alice@example.com", "0")
+	attSig := computePresignedAttachmentSig(presignSecret, "att_forbidden", goodExp, "alice@example.com", "0")
 	reqAttDenied := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_forbidden?exp=%s&uid=alice@example.com&admin=0&sig=%s", goodExp, attSig), nil)
 	recAttDenied := httptest.NewRecorder()
 	router.ServeHTTP(recAttDenied, reqAttDenied)
@@ -482,5 +484,70 @@ func TestGatewayHMACAuthShadowUserAndOnlyMode(t *testing.T) {
 	// 24. Backup body cap lowered to 1 MiB
 	if got := gatewayMaxBodyBytesForPath("/api/admin/backups/snapshots"); got != 1<<20 {
 		t.Fatalf("expected 1 MiB backup body cap, got %d", got)
+	}
+
+	// 25. Presigned links enforce iat revocation window and fail closed without GatewayPresignSecret in GatewayOnlyMode
+	freshIatStr := strconv.FormatInt(revokedMs+10, 10)
+	staleIatStr := strconv.FormatInt(revokedMs-10, 10)
+	futureIatStr := strconv.FormatInt(time.Now().UTC().Add(2*time.Minute).UnixMilli(), 10)
+	presignExp := strconv.FormatInt(time.Now().UTC().Add(time.Minute).Unix(), 10)
+
+	staleAttSig := computePresignedAttachmentSigWithIat(presignSecret, "att_stale", presignExp, staleIatStr, "alice@example.com", "0")
+	reqStaleAtt := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_stale?exp=%s&iat=%s&uid=alice@example.com&admin=0&sig=%s", presignExp, staleIatStr, staleAttSig), nil)
+	recStaleAtt := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recStaleAtt, reqStaleAtt)
+	if recStaleAtt.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked iat presigned attachment, got %d: %s", recStaleAtt.Code, recStaleAtt.Body.String())
+	}
+
+	freshAttSig := computePresignedAttachmentSigWithIat(presignSecret, "att_fresh", presignExp, freshIatStr, "alice@example.com", "0")
+	reqFreshAtt := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_fresh?exp=%s&iat=%s&uid=alice@example.com&admin=0&sig=%s", presignExp, freshIatStr, freshAttSig), nil)
+	recFreshAtt := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recFreshAtt, reqFreshAtt)
+	// alice lacks mail.attachments.download, so passing revocation yields 403 rather than 401.
+	if recFreshAtt.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 after passing iat revocation check on presigned attachment, got %d: %s", recFreshAtt.Code, recFreshAtt.Body.String())
+	}
+
+	futureAttSig := computePresignedAttachmentSigWithIat(presignSecret, "att_future", presignExp, futureIatStr, "alice@example.com", "0")
+	reqFutureAtt := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_future?exp=%s&iat=%s&uid=alice@example.com&admin=0&sig=%s", presignExp, futureIatStr, futureAttSig), nil)
+	recFutureAtt := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recFutureAtt, reqFutureAtt)
+	if recFutureAtt.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for future iat presigned attachment, got %d: %s", recFutureAtt.Code, recFutureAtt.Body.String())
+	}
+
+	legacyAttSig := computePresignedAttachmentSig(presignSecret, "att_legacy", presignExp, "alice@example.com", "0")
+	reqLegacyAtt := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_legacy?exp=%s&uid=alice@example.com&admin=0&sig=%s", presignExp, legacyAttSig), nil)
+	recLegacyAtt := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recLegacyAtt, reqLegacyAtt)
+	if recLegacyAtt.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for legacy presigned attachment within revocation window, got %d: %s", recLegacyAtt.Code, recLegacyAtt.Body.String())
+	}
+
+	staleSendSig := computePresignedSendSigWithIat(presignSecret, "", "bogus_kind", "", presignExp, staleIatStr, "alice@example.com")
+	reqStaleSend := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/send?exp=%s&iat=%s&uid=alice@example.com&mbx=&kind=bogus_kind&draftId=&sig=%s", presignExp, staleIatStr, staleSendSig), bytes.NewBufferString(`{}`))
+	recStaleSend := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recStaleSend, reqStaleSend)
+	if recStaleSend.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked iat presigned send, got %d: %s", recStaleSend.Code, recStaleSend.Body.String())
+	}
+
+	freshSendSig := computePresignedSendSigWithIat(presignSecret, "", "bogus_kind", "", presignExp, freshIatStr, "alice@example.com")
+	reqFreshSend := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/internal/presigned/send?exp=%s&iat=%s&uid=alice@example.com&mbx=&kind=bogus_kind&draftId=&sig=%s", presignExp, freshIatStr, freshSendSig), bytes.NewBufferString(`{}`))
+	recFreshSend := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recFreshSend, reqFreshSend)
+	if recFreshSend.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 after passing iat revocation check on presigned send, got %d: %s", recFreshSend.Code, recFreshSend.Body.String())
+	}
+
+	noPresignCfg := a.config()
+	noPresignCfg.GatewayPresignSecret = ""
+	a.setConfig(noPresignCfg)
+	reqNoPresign := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/internal/presigned/attachments/att_fresh?exp=%s&iat=%s&uid=alice@example.com&admin=0&sig=%s", presignExp, freshIatStr, freshAttSig), nil)
+	recNoPresign := httptest.NewRecorder()
+	proxyRouter.ServeHTTP(recNoPresign, reqNoPresign)
+	if recNoPresign.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when GatewayPresignSecret missing in GatewayOnlyMode, got %d: %s", recNoPresign.Code, recNoPresign.Body.String())
 	}
 }

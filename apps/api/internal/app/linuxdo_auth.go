@@ -524,19 +524,92 @@ func (a *App) handleLinuxDoTwoFactor(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	clientIP := r.RemoteAddr
+	if retryAfter, err := a.checkLoginRateLimit(r.Context(), "", clientIP); err != nil {
+		a.log.Warn("failed to check authentication rate limit", "stage", "linuxdo_totp", "error", err)
+		respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+		return
+	} else if retryAfter > 0 {
+		a.auditLoginAttempt("linuxdo_totp", "rate_limited", "", clientIP)
+		respondLoginRateLimited(w, retryAfter)
+		return
+	}
 	cookie, err := r.Cookie(a.linuxDoCookieName("2fa"))
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		retryAfter, recordErr := a.recordLoginFailure(r.Context(), "", clientIP)
+		if recordErr != nil {
+			a.log.Warn("failed to record authentication failure", "stage", "linuxdo_totp", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+			return
+		}
+		a.auditLoginAttempt("linuxdo_totp", "failed", "", clientIP)
+		if retryAfter > 0 {
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
 		respondError(w, http.StatusUnauthorized, "验证已过期，请重新登录")
 		return
 	}
 	challenge, err := a.loginChallengeByToken(r.Context(), cookie.Value)
 	if err != nil {
 		a.clearLinuxDoCookie(w, "2fa", "/api/auth/linuxdo")
+		retryAfter, recordErr := a.recordLoginFailure(r.Context(), "", clientIP)
+		if recordErr != nil {
+			a.log.Warn("failed to record authentication failure", "stage", "linuxdo_totp", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+			return
+		}
+		a.auditLoginAttempt("linuxdo_totp", "failed", "", clientIP)
+		if retryAfter > 0 {
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
 		respondError(w, http.StatusUnauthorized, "验证已过期，请重新登录")
 		return
 	}
 	user, secret, err := a.loadUserAuthByID(r.Context(), challenge.UserID)
-	if err != nil || user.Disabled || !user.TwoFactorEnabled || !a.consumeTOTP(r.Context(), user.ID, secret, req.Code) {
+	if err != nil || user.Disabled || !user.TwoFactorEnabled || strings.TrimSpace(secret) == "" {
+		a.deleteLoginChallenge(r.Context(), challenge.ID)
+		a.clearLinuxDoCookie(w, "2fa", "/api/auth/linuxdo")
+		account := ""
+		if user != nil {
+			account = user.Email
+		}
+		retryAfter, recordErr := a.recordLoginFailure(r.Context(), account, clientIP)
+		if recordErr != nil {
+			a.log.Warn("failed to record authentication failure", "stage", "linuxdo_totp", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+			return
+		}
+		a.auditLoginAttempt("linuxdo_totp", "failed", account, clientIP)
+		if retryAfter > 0 {
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
+		respondError(w, http.StatusUnauthorized, "验证已过期，请重新登录")
+		return
+	}
+	if retryAfter, err := a.checkLoginRateLimit(r.Context(), user.Email, clientIP); err != nil {
+		a.log.Warn("failed to check authentication rate limit", "stage", "linuxdo_totp", "error", err)
+		respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+		return
+	} else if retryAfter > 0 {
+		a.auditLoginAttempt("linuxdo_totp", "rate_limited", user.Email, clientIP)
+		respondLoginRateLimited(w, retryAfter)
+		return
+	}
+	if !a.consumeTOTP(r.Context(), user.ID, secret, req.Code) {
+		retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
+		if recordErr != nil {
+			a.log.Warn("failed to record authentication failure", "stage", "linuxdo_totp", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+			return
+		}
+		a.auditLoginAttempt("linuxdo_totp", "failed", user.Email, clientIP)
+		if retryAfter > 0 {
+			respondLoginRateLimited(w, retryAfter)
+			return
+		}
 		respondError(w, http.StatusUnauthorized, "验证码错误")
 		return
 	}
@@ -546,6 +619,10 @@ func (a *App) handleLinuxDoTwoFactor(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
 		return
 	}
+	if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
+		a.log.Warn("failed to clear authentication failures", "stage", "linuxdo_totp", "error", err)
+	}
+	a.auditLoginAttempt("linuxdo_totp", "success", user.Email, clientIP)
 	respondJSON(w, http.StatusOK, map[string]any{"user": user})
 }
 

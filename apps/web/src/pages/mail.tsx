@@ -6949,7 +6949,7 @@ function ComposeDialog({
                 type="button"
                 variant="outline"
                 className="min-h-10 px-3"
-                disabled={send.isPending || scheduleSend.isPending || !mailbox}
+                disabled={send.isPending || scheduleSend.isPending || !effectiveMailbox}
                 onClick={() => setScheduleDialogOpen(true)}
               >
                 <Calendar className="h-4 w-4" />
@@ -6957,7 +6957,7 @@ function ComposeDialog({
               </Button>
             )}
             {canSend && (
-              <Button className="min-h-10 px-4" disabled={send.isPending || !mailbox}>
+              <Button className="min-h-10 px-4" disabled={send.isPending || !effectiveMailbox}>
                 <Send className="h-4 w-4" />
                 {send.isPending ? uiText("发送中...") : uiText("发送")}
               </Button>

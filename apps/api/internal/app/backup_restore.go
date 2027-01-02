@@ -51,10 +51,11 @@ type backupRestoreRequest struct {
 }
 
 func (a *App) backupRestoreRoot() (string, error) {
+	cfg := a.config()
 	if _, err := a.backupMasterKey(); err != nil || a.backupRestoreRequests == nil {
 		return "", errBackupRestoreConfiguration
 	}
-	root, err := resolvedBackupDirectory(a.cfg.BackupRestoreDir)
+	root, err := resolvedBackupDirectory(cfg.BackupRestoreDir)
 	if err != nil {
 		return "", errBackupRestoreConfiguration
 	}
@@ -64,8 +65,8 @@ func (a *App) backupRestoreRoot() (string, error) {
 	}
 	// Recovery data must neither become a live source nor be recursively captured
 	// into a subsequent backup. Reject overlap in BOTH directions.
-	for _, name := range []string{a.cfg.DataDir, a.cfg.MaildirRoot, a.cfg.BackupArtifactDir, a.cfg.BackupWorkspace, filepath.Dir(a.cfg.DBPath)} {
-		if strings.TrimSpace(name) == "" || name == "." && a.cfg.DBPath == "" {
+	for _, name := range []string{cfg.DataDir, cfg.MaildirRoot, cfg.BackupArtifactDir, cfg.BackupWorkspace, filepath.Dir(cfg.DBPath)} {
+		if strings.TrimSpace(name) == "" || name == "." && cfg.DBPath == "" {
 			continue
 		}
 		other, err := backupRestoreConfiguredPath(name)

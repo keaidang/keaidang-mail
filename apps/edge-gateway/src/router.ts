@@ -30,7 +30,7 @@ import {
   getAllMappedTargetEmails,
   getKV,
   loadNodesFromEnv,
-  loadUserIdentityMap,
+  loadUserIdentityMapWithStatus,
   resolveAuthorizedActAsEmail,
   type EdgeContext,
   type EdgeEnv,
@@ -68,15 +68,29 @@ function checkInviteRateLimit(clientIP: string, nowMs = Date.now()): boolean {
     return false
   }
   if (!inviteRateLimits.has(key) && inviteRateLimits.size >= INVITE_RATE_LIMIT_MAX_ENTRIES) {
-    return false
+    const oldestKey = inviteRateLimits.keys().next().value
+    if (oldestKey !== undefined) {
+      inviteRateLimits.delete(oldestKey)
+    }
   }
   existing.push(nowMs)
+  inviteRateLimits.delete(key)
   inviteRateLimits.set(key, existing)
   return true
 }
 
 function isValidInviteSyntax(code: string): boolean {
   return /^[A-Za-z0-9_-]{4,64}$/.test(code)
+}
+
+function resolveResponseContentType(upstream: Response, text: string): string {
+  const raw = (upstream.headers.get("Content-Type") || "").trim()
+  if (raw) return raw
+  const trimmed = text.trimStart()
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return "application/json; charset=utf-8"
+  }
+  return "text/plain; charset=utf-8"
 }
 
 async function issueAuthSessionResponse(
@@ -111,7 +125,14 @@ async function issueAuthSessionResponse(
     }
     return jsonResponse(parsed, res.status)
   } catch {
-    return new Response(text, { status: res.status })
+    return new Response(text, {
+      status: res.status,
+      headers: {
+        "Content-Type": resolveResponseContentType(res, text),
+        "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
+      },
+    })
   }
 }
 
@@ -190,6 +211,7 @@ export function resetGatewayCachesForTest(): void {
   cachedDomainMap = { expiresAt: 0, map: {} }
   inFlightDomainIndex = null
   nodeNativeAllSupport.clear()
+  inviteRateLimits.clear()
   clearMailboxCaches()
   resetPGPRateLimitsForTest()
 }
@@ -368,6 +390,9 @@ const TWO_PART_PUBLIC_SUFFIXES = new Set([
   "fly.dev",
   "railway.app",
   "onrender.com",
+  "edgeone-pages.com",
+  "edgeone.app",
+  "myqcloud.com",
   "eu.org",
 ])
 
@@ -458,11 +483,22 @@ async function resolvePresignSendTarget(params: {
     targetNode = params.nodeById.get(parsedMbx.nodeId) || params.primaryNode
     rawMailboxId = parsedMbx.rawId
   } else if (rawMailboxId === "all" || !rawMailboxId) {
-    rawMailboxId = await resolveDefaultPrimaryMailboxId({
+    const fallbackMbxId = await resolveDefaultPrimaryMailboxId({
       primaryNode: params.primaryNode,
+      activeNodes: Array.from(params.nodeById.values()),
       session: params.session,
       identityMap: params.identityMap,
     })
+    const parsedFallback = parseCompositeId(fallbackMbxId, params.knownNodeIds)
+    if (parsedFallback) {
+      if (parsedDraft && parsedDraft.nodeId !== parsedFallback.nodeId) {
+        return { error: jsonResponse({ error: "cross-node draft reference is not allowed" }, 400) }
+      }
+      targetNode = params.nodeById.get(parsedFallback.nodeId) || params.primaryNode
+      rawMailboxId = parsedFallback.rawId
+    } else {
+      rawMailboxId = fallbackMbxId
+    }
   }
   if (parsedDraft) {
     if (!parsedMbx) targetNode = params.nodeById.get(parsedDraft.nodeId) || params.primaryNode
@@ -499,9 +535,22 @@ function jsonResponse(
 }
 
 function hasUnsafePath(rawPathname: string): boolean {
-  if (!rawPathname || rawPathname.includes("\\") || rawPathname.includes("\0")) return true
+  if (
+    !rawPathname ||
+    rawPathname.includes("\\") ||
+    rawPathname.includes("\0") ||
+    rawPathname.includes("//")
+  ) {
+    return true
+  }
   const rawLower = rawPathname.toLowerCase()
-  if (rawLower.includes("%2e%2e") || rawLower.includes("%5c") || rawLower.includes("%00")) {
+  if (
+    rawLower.includes("%2e") ||
+    rawLower.includes("%25") ||
+    rawLower.includes("%5c") ||
+    rawLower.includes("%00") ||
+    rawLower.startsWith("/api/%")
+  ) {
     return true
   }
   let decoded = rawPathname
@@ -511,58 +560,94 @@ function hasUnsafePath(rawPathname: string): boolean {
     return true
   }
   const lower = decoded.toLowerCase()
+  if (
+    rawPathname !== decoded &&
+    (lower === "/api/internal" ||
+      lower.startsWith("/api/internal/") ||
+      lower === "/api/open" ||
+      lower.startsWith("/api/open/"))
+  ) {
+    return true
+  }
   return (
     rawPathname.includes("..") ||
     lower.includes("..") ||
     lower.includes("\\") ||
-    lower.includes("\0")
+    lower.includes("\0") ||
+    lower.includes("//")
   )
+}
+
+async function resolveDefaultMailboxOnNode(params: {
+  node: NodeConfig
+  session: EdgeSession
+  identityMap: UserIdentityMap
+}): Promise<string> {
+  try {
+    const mbxRes = await fetchNode({
+      node: params.node,
+      method: "GET",
+      path: "/api/mail/mailboxes",
+      rawQuery: "owned=1",
+      session: params.session,
+      identityMap: params.identityMap,
+    })
+    if (!mbxRes.ok) {
+      await cancelBody(mbxRes)
+      return ""
+    }
+    const mbxData = (await mbxRes.json()) as {
+      items?: Array<{ id?: string; address?: string; status?: string }>
+    }
+    const items = (mbxData.items || []).filter((m) => m.id && m.status !== "disabled")
+    if (items.length === 0) return ""
+    const preferredEmail = resolveAuthorizedActAsEmail(
+      params.session.email,
+      params.node.id,
+      params.identityMap
+    )
+    if (preferredEmail === null) return ""
+    const exact = items.find((m) => (m.address || "").trim().toLowerCase() === preferredEmail)
+    return (exact?.id || items[0]?.id || "").trim()
+  } catch {
+    return ""
+  }
 }
 
 async function resolveDefaultPrimaryMailboxId(params: {
   primaryNode: NodeConfig
+  activeNodes?: NodeConfig[]
   session: EdgeSession
   identityMap: UserIdentityMap
 }): Promise<string> {
-  const cacheKey = `${params.primaryNode.id}|${params.session.email.toLowerCase()}`
+  const secondaryNodes = (params.activeNodes || []).filter((n) => n.id !== params.primaryNode.id)
+  const cacheKey = `${params.primaryNode.id}|${params.session.email.toLowerCase()}|${secondaryNodes.map((n) => n.id).join(",")}`
   const cached = cachedPrimaryMailboxId.get(cacheKey)
   if (cached && Date.now() < cached.expiresAt && cached.rawId) {
     return cached.rawId
   }
-  const mbxRes = await fetchNode({
+  const primaryChosen = await resolveDefaultMailboxOnNode({
     node: params.primaryNode,
-    method: "GET",
-    path: "/api/mail/mailboxes",
-    rawQuery: "owned=1",
     session: params.session,
     identityMap: params.identityMap,
   })
-  if (!mbxRes.ok) {
-    await cancelBody(mbxRes)
-    return ""
+  if (primaryChosen) {
+    cachedPrimaryMailboxId.set(cacheKey, { expiresAt: Date.now() + 60_000, rawId: primaryChosen })
+    return primaryChosen
   }
-  let mbxData: { items?: Array<{ id?: string; address?: string; status?: string }> }
-  try {
-    mbxData = (await mbxRes.json()) as {
-      items?: Array<{ id?: string; address?: string; status?: string }>
+  for (const sec of secondaryNodes) {
+    const secChosen = await resolveDefaultMailboxOnNode({
+      node: sec,
+      session: params.session,
+      identityMap: params.identityMap,
+    })
+    if (secChosen) {
+      const composite = encodeCompositeId(sec.id, secChosen)
+      cachedPrimaryMailboxId.set(cacheKey, { expiresAt: Date.now() + 60_000, rawId: composite })
+      return composite
     }
-  } catch {
-    return ""
   }
-  const items = (mbxData.items || []).filter((m) => m.id && m.status !== "disabled")
-  if (items.length === 0) return ""
-  const preferredEmail = resolveAuthorizedActAsEmail(
-    params.session.email,
-    params.primaryNode.id,
-    params.identityMap
-  )
-  if (preferredEmail === null) return ""
-  const exact = items.find((m) => (m.address || "").trim().toLowerCase() === preferredEmail)
-  const chosen = (exact?.id || items[0]?.id || "").trim()
-  if (chosen) {
-    cachedPrimaryMailboxId.set(cacheKey, { expiresAt: Date.now() + 60_000, rawId: chosen })
-  }
-  return chosen
+  return ""
 }
 
 interface PrimaryUserMeta {
@@ -793,13 +878,19 @@ function parseValidIP(raw: string | null): string {
 }
 
 function getClientIP(request: Request): string {
-  // Prefer EdgeOne-injected client IP headers (first valid IP only) before proxy headers.
-  for (const headerName of [
-    "EO-Client-IP",
-    "EO-Connecting-IP",
-    "CF-Connecting-IP",
-    "X-Real-IP",
-  ]) {
+  // Prefer EdgeOne-injected client IP headers (first valid IP only).
+  const eoClient = request.headers.get("EO-Client-IP")
+  const eoConnecting = request.headers.get("EO-Connecting-IP")
+  if (eoClient?.trim() || eoConnecting?.trim()) {
+    for (const raw of [eoClient, eoConnecting]) {
+      if (!raw || /[\r\n\0]/.test(raw)) continue
+      const valid = parseValidIP(raw.split(",")[0])
+      if (valid) return valid
+    }
+    return ""
+  }
+  // Fallback to proxy headers only when neither EdgeOne header is present.
+  for (const headerName of ["CF-Connecting-IP", "X-Real-IP"]) {
     const raw = request.headers.get(headerName)
     if (!raw || /[\r\n\0]/.test(raw)) continue
     const valid = parseValidIP(raw.split(",")[0])
@@ -918,7 +1009,7 @@ async function updateDomainIndexKV(env: EdgeEnv, map: Record<string, string>): P
   cachedDomainMap = { expiresAt: Date.now() + 30_000, map }
   const kv = getKV(env)
   if (kv) {
-    await kv.put("route:domains:index", JSON.stringify(map))
+    await kv.put("route:domains:index", JSON.stringify(map), { expirationTtl: 300 })
   }
 }
 
@@ -946,8 +1037,15 @@ async function loadDomainIndexWithStatus(
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as Record<string, string>
-        cachedDomainMap = { expiresAt: Date.now() + 30_000, map: parsed }
-        return { map: parsed, failedNodes: [] }
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          Object.keys(parsed).length > 0
+        ) {
+          cachedDomainMap = { expiresAt: Date.now() + 30_000, map: parsed }
+          return { map: parsed, failedNodes: [] }
+        }
       } catch {
         // Rebuild below.
       }
@@ -1169,7 +1267,7 @@ async function passthroughNodeJson(
     return new Response(text, {
       status: res.status,
       headers: {
-        "Content-Type": "application/json; charset=utf-8",
+        "Content-Type": resolveResponseContentType(res, text),
         "Cache-Control": "no-store",
         ...SECURITY_HEADERS,
       },
@@ -1193,7 +1291,7 @@ async function passthroughNodeJson(
     return new Response(text, {
       status: res.status,
       headers: {
-        "Content-Type": "application/json; charset=utf-8",
+        "Content-Type": resolveResponseContentType(res, text),
         "Cache-Control": "no-store",
         ...SECURITY_HEADERS,
       },
@@ -1249,7 +1347,10 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
   const nodeById = new Map(activeNodes.map((n) => [n.id, n]))
   const knownNodeIds = new Set(activeNodes.map((n) => n.id))
   const primaryNode = getPrimaryNode(activeNodes, env)
-  const identityMap = loadUserIdentityMap(env)
+  const { map: identityMap, malformed: identityMapMalformed } = loadUserIdentityMapWithStatus(env)
+  if (identityMapMalformed) {
+    return jsonResponse({ error: "identity map configuration is invalid" }, 503)
+  }
 
   // 1. Public unauthenticated endpoints -> Primary Identity Node
   if (pathname === "/api/public/settings" || pathname === "/api/favicon.ico") {
@@ -1267,7 +1368,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         "Content-Type": res.headers.get("Content-Type") || "application/json",
         "Cache-Control":
           pathname === "/api/favicon.ico"
-            ? "public, max-age=3600"
+            ? res.headers.get("Cache-Control") || "public, max-age=60, must-revalidate"
             : "public, max-age=15, stale-while-revalidate=60",
         ...SECURITY_HEADERS,
       },
@@ -1316,6 +1417,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     await cancelBody(verifyRes)
     const secondaryNodes = activeNodes.filter((n) => n.id !== primaryNode.id)
     const extraDomains: Array<{ id: string; name: string }> = []
+    let degraded = false
     await Promise.all(
       secondaryNodes.map(async (node) => {
         try {
@@ -1328,6 +1430,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           })
           if (!domRes.ok) {
             await cancelBody(domRes)
+            degraded = true
             return
           }
           const domData = (await domRes.json()) as {
@@ -1343,13 +1446,16 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           }
         } catch {
           // Skip unreachable secondary node without leaking topology details.
+          degraded = true
         }
       })
     )
     extraDomains.sort((a, b) => a.name.localeCompare(b.name))
-    return jsonResponse({ valid: true, domains: extraDomains }, 200, {
-      "Cache-Control": "no-store",
-    })
+    return jsonResponse(
+      { valid: true, domains: extraDomains, ...(degraded ? { degraded: true } : {}) },
+      200,
+      { "Cache-Control": "no-store" }
+    )
   }
 
   // 2. Authentication endpoints (multi-user + optional TOTP 2FA on Primary Identity Node)
@@ -1365,170 +1471,226 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       try {
         regBody = JSON.parse(new TextDecoder().decode(bodyBytes))
       } catch {
-        // Let backend validate malformed JSON.
-        regBody = null
+        return jsonResponse({ error: "invalid JSON body" }, 400)
       }
-      if (regBody && typeof regBody === "object" && !Array.isArray(regBody)) {
-        const regObj = regBody as Record<string, unknown>
-        const emailMatches = Object.entries(regObj).filter(([k]) => k.toLowerCase() === "email")
-        if (emailMatches.length > 1) {
-          return jsonResponse({ error: "duplicate email field" }, 400)
+      if (!regBody || typeof regBody !== "object" || Array.isArray(regBody)) {
+        return jsonResponse({ error: "invalid JSON body" }, 400)
+      }
+      const regObj = regBody as Record<string, unknown>
+      const canonicalMap: Record<string, string> = {
+        email: "email",
+        displayname: "displayName",
+        password: "password",
+        turnstiletoken: "turnstileToken",
+        domainid: "domainId",
+        localpart: "localPart",
+        invitecode: "inviteCode",
+      }
+      const seenRegKeys = new Set<string>()
+      const canonical: Record<string, string> = {}
+      for (const [k, v] of Object.entries(regObj)) {
+        const lowerKey = k.toLowerCase()
+        const canonicalName = canonicalMap[lowerKey]
+        if (!canonicalName) {
+          // Strictly drop unknown fields, including skipMailbox (any casing).
+          continue
         }
-        const regEmail =
-          emailMatches.length === 1 ? String(emailMatches[0][1] || "").trim().toLowerCase() : ""
-        const rawDomainId = typeof regObj.domainId === "string" ? regObj.domainId.trim() : ""
-        const parsedDom = rawDomainId ? parseCompositeId(rawDomainId, knownNodeIds) : null
-        let ownerNode: string | undefined
-        let regDomain = ""
-        if (regEmail) {
-          const mappedTargets = getAllMappedTargetEmails(identityMap)
-          if (mappedTargets.has(regEmail)) {
-            return jsonResponse({ error: "registration email domain is not allowed" }, 403)
-          }
-          const atIdx = regEmail.lastIndexOf("@")
-          if (atIdx > 0) {
-            regDomain = regEmail.slice(atIdx + 1)
-            const { map: knownMap, failedNodes } = await loadDomainIndexWithStatus(
-              env,
-              activeNodes,
-              null,
-              identityMap,
-              false
+        if (seenRegKeys.has(lowerKey)) {
+          return jsonResponse({ error: `duplicate ${canonicalName} field` }, 400)
+        }
+        seenRegKeys.add(lowerKey)
+        if (v === undefined || v === null) {
+          canonical[canonicalName] = ""
+        } else if (typeof v !== "string") {
+          return jsonResponse({ error: `invalid ${canonicalName} field` }, 400)
+        } else {
+          canonical[canonicalName] = v
+        }
+      }
+
+      const regEmail = (canonical.email || "").trim().toLowerCase()
+      const regDisplayName = (canonical.displayName || "").trim()
+      const regPassword = canonical.password || ""
+      const regTurnstileToken = (canonical.turnstileToken || "").trim()
+      const rawDomainId = (canonical.domainId || "").trim()
+      const regLocalPartInput = (canonical.localPart || "").trim().toLowerCase()
+      const inviteCode = (canonical.inviteCode || "").trim().toUpperCase()
+      const parsedDom = rawDomainId ? parseCompositeId(rawDomainId, knownNodeIds) : null
+
+      let ownerNode: string | undefined
+      let regDomain = ""
+      if (regEmail) {
+        const mappedTargets = getAllMappedTargetEmails(identityMap)
+        if (mappedTargets.has(regEmail)) {
+          return jsonResponse({ error: "registration email domain is not allowed" }, 403)
+        }
+        const atIdx = regEmail.lastIndexOf("@")
+        if (atIdx > 0) {
+          regDomain = regEmail.slice(atIdx + 1)
+          const { map: knownMap, failedNodes } = await loadDomainIndexWithStatus(
+            env,
+            activeNodes,
+            null,
+            identityMap,
+            false
+          )
+          if (failedNodes.length > 0) {
+            return jsonResponse(
+              { error: "unable to verify registration domain availability; please retry" },
+              503
             )
-            if (failedNodes.length > 0) {
+          }
+          ownerNode = knownMap[regDomain]
+          if (!ownerNode) {
+            const { map: refreshedMap, failedNodes: refreshedFailed } =
+              await loadDomainIndexWithStatus(env, activeNodes, null, identityMap, true)
+            if (refreshedFailed.length > 0) {
               return jsonResponse(
                 { error: "unable to verify registration domain availability; please retry" },
                 503
               )
             }
-            ownerNode = knownMap[regDomain]
+            ownerNode = refreshedMap[regDomain]
           }
         }
-        if (ownerNode && parsedDom && parsedDom.nodeId !== ownerNode) {
-          return jsonResponse({ error: "domain does not match email node" }, 400)
+      }
+      if (ownerNode && parsedDom && parsedDom.nodeId !== ownerNode) {
+        return jsonResponse({ error: "domain does not match email node" }, 400)
+      }
+      const targetNodeId =
+        ownerNode || (parsedDom && parsedDom.nodeId !== primaryNode.id ? parsedDom.nodeId : "")
+      if (targetNodeId && targetNodeId !== primaryNode.id) {
+        if (!checkInviteRateLimit(clientIP)) {
+          return jsonResponse({ error: "rate limit exceeded" }, 429)
         }
-        const targetNodeId =
-          ownerNode || (parsedDom && parsedDom.nodeId !== primaryNode.id ? parsedDom.nodeId : "")
-        if (targetNodeId && targetNodeId !== primaryNode.id) {
-          const inviteCode =
-            typeof regObj.inviteCode === "string" ? regObj.inviteCode.trim().toUpperCase() : ""
-          if (!isValidInviteSyntax(inviteCode)) {
-            return jsonResponse({ error: "注册该邮箱后缀需要有效邀请码" }, 403)
-          }
-          const verifyRes = await fetchNode({
-            node: primaryNode,
-            method: "POST",
-            path: "/api/internal/registration-invites/verify",
-            bodyBytes: encoder.encode(JSON.stringify({ inviteCode })),
-            identityMap,
-            clientIP,
-          })
-          if (!verifyRes.ok) {
-            await cancelBody(verifyRes)
-            if (verifyRes.status === 403 || verifyRes.status === 400) {
-              return jsonResponse({ error: "邀请码无效或可用次数已耗尽" }, 403)
-            }
-            return jsonResponse({ error: "验证服务暂不可用，请稍后重试" }, 503)
-          }
+        if (!isValidInviteSyntax(inviteCode)) {
+          return jsonResponse({ error: "注册该邮箱后缀需要有效邀请码" }, 403)
+        }
+        if (regPassword.length < 8) {
+          return jsonResponse({ error: "密码长度至少 8 位" }, 400)
+        }
+        if (Array.from(regDisplayName).length > 80) {
+          return jsonResponse({ error: "显示名称不能超过 80 个字符" }, 400)
+        }
+        const atIdx = regEmail.lastIndexOf("@")
+        const emailLocal = atIdx > 0 ? regEmail.slice(0, atIdx) : ""
+        const localPart = regLocalPartInput || emailLocal
+        if (!localPart || !emailLocal || localPart !== emailLocal) {
+          return jsonResponse({ error: "邮箱地址与所选前缀不匹配" }, 400)
+        }
+        const targetNode = nodeById.get(targetNodeId)
+        if (!targetNode) {
+          return jsonResponse({ error: "registration email domain is not allowed" }, 403)
+        }
+        const verifyRes = await fetchNode({
+          node: primaryNode,
+          method: "POST",
+          path: "/api/internal/registration-invites/verify",
+          bodyBytes: encoder.encode(JSON.stringify({ inviteCode })),
+          identityMap,
+          clientIP,
+        })
+        if (!verifyRes.ok) {
           await cancelBody(verifyRes)
-          const targetNode = nodeById.get(targetNodeId)
-          if (!targetNode) {
-            return jsonResponse({ error: "registration email domain is not allowed" }, 403)
+          if (verifyRes.status === 403 || verifyRes.status === 400) {
+            return jsonResponse({ error: "邀请码无效或可用次数已耗尽" }, 403)
           }
-          const atIdx = regEmail.lastIndexOf("@")
-          const emailLocal = atIdx > 0 ? regEmail.slice(0, atIdx) : ""
-          const localPart =
-            typeof regObj.localPart === "string" && regObj.localPart.trim()
-              ? regObj.localPart.trim().toLowerCase()
-              : emailLocal
-          if (!localPart || !emailLocal || localPart !== emailLocal) {
-            return jsonResponse({ error: "邮箱地址与所选前缀不匹配" }, 400)
-          }
-          let nodeDomainId = parsedDom ? parsedDom.rawId : ""
-          if (!nodeDomainId) {
-            const domRes = await fetchNode({
-              node: targetNode,
-              method: "POST",
-              path: "/api/internal/registration/domains",
-              bodyBytes: encoder.encode("{}"),
-              identityMap,
-            })
-            if (!domRes.ok) {
-              await cancelBody(domRes)
-              return jsonResponse({ error: "无法验证目标域名，请稍后重试" }, 503)
-            }
-            const domData = (await domRes.json()) as {
-              domains?: Array<{ id?: string; name?: string }>
-            }
-            const matched = (domData.domains || []).find(
-              (d) => typeof d.name === "string" && d.name.trim().toLowerCase() === regDomain
-            )
-            if (!matched?.id) {
-              return jsonResponse({ error: "所选域名不可用，请选择其他域名" }, 400)
-            }
-            nodeDomainId = matched.id
-          }
-          const checkRes = await fetchNode({
+          return jsonResponse({ error: "验证服务暂不可用，请稍后重试" }, 503)
+        }
+        await cancelBody(verifyRes)
+        let nodeDomainId = parsedDom ? parsedDom.rawId : ""
+        if (!nodeDomainId) {
+          const domRes = await fetchNode({
             node: targetNode,
             method: "POST",
-            path: "/api/internal/registration/check-availability",
-            bodyBytes: encoder.encode(
-              JSON.stringify({ email: regEmail, domainId: nodeDomainId, localPart })
-            ),
+            path: "/api/internal/registration/domains",
+            bodyBytes: encoder.encode("{}"),
             identityMap,
           })
-          if (!checkRes.ok) {
-            const checkText = await checkRes.text()
-            return new Response(checkText, {
-              status: checkRes.status,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": "no-store",
-                ...SECURITY_HEADERS,
-              },
-            })
+          if (!domRes.ok) {
+            await cancelBody(domRes)
+            return jsonResponse({ error: "无法验证目标域名，请稍后重试" }, 503)
           }
-          await cancelBody(checkRes)
-          const normalizedPrimaryObj: Record<string, unknown> = {}
-          for (const [k, v] of Object.entries(regObj)) {
-            if (k.toLowerCase() === "email") continue
-            normalizedPrimaryObj[k] = v
+          const domData = (await domRes.json()) as {
+            domains?: Array<{ id?: string; name?: string }>
           }
-          normalizedPrimaryObj.email = regEmail
-          normalizedPrimaryObj.inviteCode = inviteCode
-          normalizedPrimaryObj.domainId = ""
-          normalizedPrimaryObj.localPart = ""
-          normalizedPrimaryObj.skipMailbox = true
-          const primaryRegRes = await fetchNode({
-            node: primaryNode,
-            method: "POST",
-            path: "/api/auth/register",
-            bodyBytes: encoder.encode(JSON.stringify(normalizedPrimaryObj)),
-            contentType: "application/json",
-            identityMap,
-            clientIP,
+          const matched = (domData.domains || []).find(
+            (d) => typeof d.name === "string" && d.name.trim().toLowerCase() === regDomain
+          )
+          if (!matched?.id) {
+            return jsonResponse({ error: "所选域名不可用，请选择其他域名" }, 400)
+          }
+          nodeDomainId = matched.id
+        }
+        const checkRes = await fetchNode({
+          node: targetNode,
+          method: "POST",
+          path: "/api/internal/registration/check-availability",
+          bodyBytes: encoder.encode(
+            JSON.stringify({ email: regEmail, domainId: nodeDomainId, localPart })
+          ),
+          identityMap,
+        })
+        if (!checkRes.ok) {
+          const checkText = await checkRes.text()
+          return new Response(checkText, {
+            status: checkRes.status,
+            headers: {
+              "Content-Type": resolveResponseContentType(checkRes, checkText),
+              "Cache-Control": "no-store",
+              ...SECURITY_HEADERS,
+            },
           })
-          const primaryText = await primaryRegRes.text()
-          if (!primaryRegRes.ok) {
-            return new Response(primaryText, {
-              status: primaryRegRes.status,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": "no-store",
-                ...SECURITY_HEADERS,
-              },
+        }
+        await cancelBody(checkRes)
+        const primaryCreateRes = await fetchNode({
+          node: primaryNode,
+          method: "POST",
+          path: "/api/internal/registration/create-primary-user",
+          bodyBytes: encoder.encode(
+            JSON.stringify({
+              email: regEmail,
+              displayName: regDisplayName,
+              password: regPassword,
+              turnstileToken: regTurnstileToken,
+              inviteCode,
             })
+          ),
+          contentType: "application/json",
+          identityMap,
+          clientIP,
+        })
+        const primaryText = await primaryCreateRes.text()
+        if (!primaryCreateRes.ok) {
+          return new Response(primaryText, {
+            status: primaryCreateRes.status,
+            headers: {
+              "Content-Type": resolveResponseContentType(primaryCreateRes, primaryText),
+              "Cache-Control": "no-store",
+              ...SECURITY_HEADERS,
+            },
+          })
+        }
+        let createdUser: { id?: string; displayName?: string } | undefined
+        let createdQuotaMb = 1024
+        try {
+          const parsedCreated = JSON.parse(primaryText) as {
+            user?: { id?: string; displayName?: string }
+            quotaMb?: number
           }
-          let createdDisplayName =
-            typeof regObj.displayName === "string" ? regObj.displayName.trim() : ""
-          try {
-            const parsedCreated = JSON.parse(primaryText) as { user?: { displayName?: string } }
-            if (parsedCreated.user?.displayName) {
-              createdDisplayName = parsedCreated.user.displayName
-            }
-          } catch {
-            // Keep requested displayName fallback.
+          createdUser = parsedCreated.user
+          if (typeof parsedCreated.quotaMb === "number" && parsedCreated.quotaMb > 0) {
+            createdQuotaMb = parsedCreated.quotaMb
           }
+        } catch {
+          return jsonResponse({ error: "注册服务返回异常，请稍后重试" }, 502)
+        }
+        if (!createdUser?.id) {
+          return jsonResponse({ error: "注册服务返回异常，请稍后重试" }, 502)
+        }
+        const createdDisplayName = createdUser.displayName || regDisplayName || localPart
+        let provOk = false
+        try {
           const provRes = await fetchNode({
             node: targetNode,
             method: "POST",
@@ -1536,30 +1698,82 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
             bodyBytes: encoder.encode(
               JSON.stringify({
                 email: regEmail,
-                displayName: createdDisplayName || localPart,
+                displayName: createdDisplayName,
                 domainId: nodeDomainId,
                 localPart,
-                password: typeof regObj.password === "string" ? regObj.password : "",
-                quotaMb: 1024,
+                password: regPassword,
+                quotaMb: createdQuotaMb,
               })
             ),
             identityMap,
           })
-          if (!provRes.ok) {
-            await cancelBody(provRes)
-            return jsonResponse(
-              { error: "账号已创建，但副节点邮箱开通失败，请联系管理员" },
-              502
-            )
-          }
+          provOk = provRes.ok
           await cancelBody(provRes)
-          return issueAuthSessionResponse(request, env, primaryRegRes, primaryText)
+        } catch (err) {
+          console.error(`[edge-gateway] provision-mailbox failed on node ${targetNode.id}`, err)
+          provOk = false
         }
-        if (parsedDom && parsedDom.nodeId === primaryNode.id) {
-          regObj.domainId = parsedDom.rawId
-          bodyBytes = encoder.encode(JSON.stringify(regObj))
+        if (!provOk) {
+          let rollbackOk = false
+          try {
+            const rollbackRes = await fetchNode({
+              node: primaryNode,
+              method: "POST",
+              path: "/api/internal/registration/rollback-primary-user",
+              bodyBytes: encoder.encode(
+                JSON.stringify({
+                  userId: createdUser.id,
+                  email: regEmail,
+                  inviteCode,
+                })
+              ),
+              identityMap,
+              clientIP,
+            })
+            if (rollbackRes.ok) {
+              try {
+                const rbData = (await rollbackRes.json()) as { rolledBack?: boolean }
+                rollbackOk = rbData.rolledBack !== false
+              } catch {
+                rollbackOk = false
+              }
+              if (!rollbackOk) {
+                console.error("[edge-gateway] rollback-primary-user did not roll back user")
+              }
+            } else {
+              console.error(
+                `[edge-gateway] rollback-primary-user failed status=${rollbackRes.status}`
+              )
+              await cancelBody(rollbackRes)
+            }
+          } catch (err) {
+            console.error("[edge-gateway] rollback-primary-user failed", err)
+            rollbackOk = false
+          }
+          return jsonResponse(
+            {
+              error: rollbackOk
+                ? "副节点邮箱开通失败，请稍后重试"
+                : "账号已创建，但副节点邮箱开通失败，请联系管理员",
+            },
+            502
+          )
         }
+        return issueAuthSessionResponse(request, env, primaryCreateRes, primaryText)
       }
+
+      const primaryPayload: Record<string, string> = {}
+      if (seenRegKeys.has("email")) primaryPayload.email = regEmail
+      if (seenRegKeys.has("displayname")) primaryPayload.displayName = regDisplayName
+      if (seenRegKeys.has("password")) primaryPayload.password = regPassword
+      if (seenRegKeys.has("turnstiletoken")) primaryPayload.turnstileToken = regTurnstileToken
+      if (seenRegKeys.has("domainid")) {
+        primaryPayload.domainId =
+          parsedDom && parsedDom.nodeId === primaryNode.id ? parsedDom.rawId : rawDomainId
+      }
+      if (seenRegKeys.has("localpart")) primaryPayload.localPart = regLocalPartInput
+      if (seenRegKeys.has("invitecode")) primaryPayload.inviteCode = inviteCode
+      bodyBytes = encoder.encode(JSON.stringify(primaryPayload))
     }
     const res = await fetchNode({
       node: primaryNode,
@@ -1576,7 +1790,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       return new Response(text, {
         status: res.status,
         headers: {
-          "Content-Type": "application/json; charset=utf-8",
+          "Content-Type": resolveResponseContentType(res, text),
           "Cache-Control": "no-store",
           ...SECURITY_HEADERS,
         },
@@ -1681,6 +1895,121 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     }
     const result = await publishPGPPublicKey(payload, { allowedAddresses })
     return jsonResponse(result.body, result.status)
+  }
+
+  if (pathname === "/api/me/pgp/keys" && method === "POST") {
+    const denied = await requireFreshUserSession({
+      primaryNode,
+      session,
+      identityMap,
+      clientIP,
+      requiredPermission: "mail.access",
+    })
+    if (denied) return denied
+    const parsedReq = await parseJsonObject(request)
+    if (!parsedReq.ok) return parsedReq.response
+    const rawObj = parsedReq.value
+    const pgpKeyFields: Record<string, string> = {
+      mailboxaddress: "mailboxAddress",
+      fingerprint: "fingerprint",
+      keyid: "keyId",
+      algorithm: "algorithm",
+      publickeyarmored: "publicKeyArmored",
+      encryptedprivatekeyarmored: "encryptedPrivateKeyArmored",
+      isdefault: "isDefault",
+      expiresat: "expiresAt",
+    }
+    const seenPgpKeys = new Set<string>()
+    const canonicalPgp: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(rawObj)) {
+      const lowerKey = k.toLowerCase()
+      const canonicalName = pgpKeyFields[lowerKey]
+      if (!canonicalName) continue
+      if (seenPgpKeys.has(lowerKey)) {
+        return jsonResponse({ error: `duplicate ${canonicalName} field` }, 400)
+      }
+      seenPgpKeys.add(lowerKey)
+      if (v === undefined || v === null) continue
+      if (canonicalName === "isDefault") {
+        if (typeof v !== "boolean") {
+          return jsonResponse({ error: "invalid isDefault field" }, 400)
+        }
+        canonicalPgp.isDefault = v
+      } else {
+        if (typeof v !== "string") {
+          return jsonResponse({ error: `invalid ${canonicalName} field` }, 400)
+        }
+        canonicalPgp[canonicalName] = canonicalName === "mailboxAddress" ? v.trim().toLowerCase() : v
+      }
+    }
+    const mailboxAddress =
+      typeof canonicalPgp.mailboxAddress === "string" ? canonicalPgp.mailboxAddress : ""
+    let onPrimary = false
+    let onSecondary = false
+    if (mailboxAddress) {
+      await Promise.all(
+        activeNodes.map(async (node) => {
+          try {
+            const mbxRes = await fetchNode({
+              node,
+              method: "GET",
+              path: "/api/mail/mailboxes",
+              rawQuery: "owned=1",
+              session,
+              identityMap,
+              clientIP,
+              ensureUser: false,
+            })
+            if (!mbxRes.ok) {
+              await cancelBody(mbxRes)
+              return
+            }
+            const mbxData = (await mbxRes.json()) as {
+              items?: Array<{ address?: string; status?: string }>
+            }
+            const owns = (mbxData.items || []).some(
+              (m) =>
+                m.status !== "disabled" &&
+                typeof m.address === "string" &&
+                m.address.trim().toLowerCase() === mailboxAddress
+            )
+            if (owns) {
+              if (node.id === primaryNode.id) onPrimary = true
+              else onSecondary = true
+            }
+          } catch {
+            // Skip unreachable node.
+          }
+        })
+      )
+    }
+    if (onSecondary && !onPrimary) {
+      const internalPayload: Record<string, unknown> = {
+        ownerEmail: session.email.trim().toLowerCase(),
+        ...canonicalPgp,
+      }
+      const internalRes = await fetchNode({
+        node: primaryNode,
+        method: "POST",
+        path: "/api/internal/pgp/keys",
+        bodyBytes: encoder.encode(JSON.stringify(internalPayload)),
+        contentType: "application/json",
+        identityMap,
+        clientIP,
+      })
+      return passthroughNodeJson(internalRes, primaryNode, false)
+    }
+    const primaryRes = await fetchNode({
+      node: primaryNode,
+      method: "POST",
+      path: "/api/me/pgp/keys",
+      bodyBytes: encoder.encode(JSON.stringify(rawObj)),
+      contentType: "application/json",
+      session,
+      identityMap,
+      clientIP,
+    })
+    return passthroughNodeJson(primaryRes, primaryNode, false)
   }
 
   if (pathname === "/api/gateway/nodes" && method === "GET") {
@@ -2372,7 +2701,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       }
 
       const headers: Record<string, string> = {}
-      if (degradedSet.size > 0) {
+      if (degradedSet.size > 0 && session.role === "admin") {
         headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
       }
       const quotaUsedPct =
@@ -2490,7 +2819,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     )
     merged.sort((a, b) => itemTimestamp(b) - itemTimestamp(a))
     const headers: Record<string, string> = {}
-    if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    if (degraded.length > 0 && session.role === "admin") {
+      headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    }
     return jsonResponse({ items: merged }, 200, headers)
   }
 
@@ -2540,13 +2871,51 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       preUser = lookedUp.user
     }
 
-    const bodyBytes = await readBodyBytes(request)
+    let bodyBytes = await readBodyBytes(request)
     const contentType = request.headers.get("Content-Type") || undefined
-    if (bodyBytes.length > 0 && contentType?.includes("application/json")) {
+    let syncPassword = ""
+    const passwordField =
+      pathname === "/api/me/password" && method === "POST"
+        ? "newPassword"
+        : isPasswordReset
+          ? "password"
+          : ""
+    if (
+      bodyBytes.length > 0 &&
+      (contentType?.toLowerCase().includes("application/json") ||
+        (Boolean(passwordField) && !contentType))
+    ) {
+      let parsedBody: unknown
       try {
-        JSON.parse(new TextDecoder().decode(bodyBytes))
+        parsedBody = JSON.parse(new TextDecoder().decode(bodyBytes))
       } catch {
         return jsonResponse({ error: "invalid JSON body" }, 400)
+      }
+      if (passwordField) {
+        if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+          return jsonResponse({ error: "invalid JSON body" }, 400)
+        }
+        const matches = Object.entries(parsedBody as Record<string, unknown>).filter(
+          ([k]) => k.toLowerCase() === passwordField.toLowerCase()
+        )
+        if (matches.length > 1) {
+          return jsonResponse({ error: `duplicate ${passwordField} field` }, 400)
+        }
+        if (matches.length === 1) {
+          if (typeof matches[0][1] !== "string") {
+            return jsonResponse({ error: `invalid ${passwordField} field` }, 400)
+          }
+          syncPassword = matches[0][1]
+          if (matches[0][0] !== passwordField) {
+            const normalizedObj: Record<string, unknown> = {}
+            for (const [k, v] of Object.entries(parsedBody as Record<string, unknown>)) {
+              if (k.toLowerCase() === passwordField.toLowerCase()) continue
+              normalizedObj[k] = v
+            }
+            normalizedObj[passwordField] = syncPassword
+            bodyBytes = encoder.encode(JSON.stringify(normalizedObj))
+          }
+        }
       }
     }
     const res = await fetchNode({
@@ -2568,21 +2937,44 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         Number.isFinite(issuedAtHeader) && issuedAtHeader > 0
           ? Math.floor(issuedAtHeader)
           : Date.now()
-      await Promise.allSettled(
+      const degradedNodes: string[] = []
+      await Promise.all(
         activeNodes
           .filter((n) => n.id !== primaryNode.id)
-          .map((sec) => {
+          .map(async (sec) => {
             const secEmail = resolveAuthorizedActAsEmail(session.email, sec.id, identityMap)
-            if (!secEmail) return Promise.resolve()
-            return fetchNode({
-              node: sec,
-              method: "POST",
-              path: "/api/internal/users/revoke-sessions",
-              bodyBytes: encoder.encode(
-                JSON.stringify({ email: secEmail, revokedAfterMs: nextIssuedAt })
-              ),
-              identityMap,
-            })
+            if (!secEmail) return
+            try {
+              const secRes = syncPassword
+                ? await fetchNode({
+                    node: sec,
+                    method: "POST",
+                    path: "/api/internal/users/sync-password",
+                    bodyBytes: encoder.encode(
+                      JSON.stringify({ email: secEmail, password: syncPassword })
+                    ),
+                    identityMap,
+                  })
+                : await fetchNode({
+                    node: sec,
+                    method: "POST",
+                    path: "/api/internal/users/revoke-sessions",
+                    bodyBytes: encoder.encode(
+                      JSON.stringify({ email: secEmail, revokedAfterMs: nextIssuedAt })
+                    ),
+                    identityMap,
+                  })
+              if (!secRes.ok) {
+                console.error(
+                  `[edge-gateway] password sync failed on node ${sec.id} status=${secRes.status}`
+                )
+                degradedNodes.push(sec.id)
+              }
+              await cancelBody(secRes)
+            } catch (err) {
+              console.error(`[edge-gateway] password sync failed on node ${sec.id}`, err)
+              degradedNodes.push(sec.id)
+            }
           })
       )
       const { setCookieHeader } = await createEdgeSession(request, env, {
@@ -2593,14 +2985,92 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         twoFactorEnabled: session.twoFactorEnabled,
         issuedAt: nextIssuedAt + 1,
       })
+      const headers: Record<string, string> = {
+        "Content-Type": res.headers.get("Content-Type") || "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Set-Cookie": setCookieHeader,
+        ...SECURITY_HEADERS,
+      }
+      if (degradedNodes.length > 0 && session.role === "admin") {
+        headers["X-Keaidang-Degraded-Nodes"] = degradedNodes.join(",")
+      }
       return new Response(res.body, {
         status: res.status,
-        headers: {
-          "Content-Type": res.headers.get("Content-Type") || "application/json; charset=utf-8",
-          "Cache-Control": "no-store",
-          "Set-Cookie": setCookieHeader,
-          ...SECURITY_HEADERS,
-        },
+        headers,
+      })
+    }
+
+    if (
+      res.status === 200 &&
+      method === "POST" &&
+      (pathname === "/api/me/2fa/enable" || pathname === "/api/me/2fa/disable")
+    ) {
+      await revokeAllUserSessions(env, session.email, session.userId)
+      const issuedAtHeader = Number(res.headers.get("X-Keaidang-Session-Issued-At") || 0)
+      const nextIssuedAt =
+        Number.isFinite(issuedAtHeader) && issuedAtHeader > 0
+          ? Math.floor(issuedAtHeader)
+          : Date.now()
+      const degradedNodes: string[] = []
+      await Promise.all(
+        activeNodes
+          .filter((n) => n.id !== primaryNode.id)
+          .map(async (sec) => {
+            const secEmail = resolveAuthorizedActAsEmail(session.email, sec.id, identityMap)
+            if (!secEmail) return
+            try {
+              const revRes = await fetchNode({
+                node: sec,
+                method: "POST",
+                path: "/api/internal/users/revoke-sessions",
+                bodyBytes: encoder.encode(
+                  JSON.stringify({ email: secEmail, revokedAfterMs: nextIssuedAt })
+                ),
+                identityMap,
+              })
+              if (!revRes.ok) {
+                console.error(
+                  `[edge-gateway] revoke-sessions failed on node ${sec.id} status=${revRes.status}`
+                )
+                degradedNodes.push(sec.id)
+              }
+              await cancelBody(revRes)
+            } catch (err) {
+              console.error(`[edge-gateway] revoke-sessions failed on node ${sec.id}`, err)
+              degradedNodes.push(sec.id)
+            }
+          })
+      )
+      const text = await res.text()
+      let nextTwoFactorEnabled = pathname === "/api/me/2fa/enable"
+      try {
+        const parsed = JSON.parse(text) as { user?: { twoFactorEnabled?: boolean } }
+        if (typeof parsed.user?.twoFactorEnabled === "boolean") {
+          nextTwoFactorEnabled = parsed.user.twoFactorEnabled
+        }
+      } catch {
+        // Keep pathname-derived state.
+      }
+      const { setCookieHeader } = await createEdgeSession(request, env, {
+        id: session.userId,
+        email: session.email,
+        displayName: session.displayName,
+        role: session.role,
+        twoFactorEnabled: nextTwoFactorEnabled,
+        issuedAt: nextIssuedAt + 1,
+      })
+      const headers: Record<string, string> = {
+        "Content-Type": resolveResponseContentType(res, text),
+        "Cache-Control": "no-store",
+        "Set-Cookie": setCookieHeader,
+        ...SECURITY_HEADERS,
+      }
+      if (degradedNodes.length > 0 && session.role === "admin") {
+        headers["X-Keaidang-Degraded-Nodes"] = degradedNodes.join(",")
+      }
+      return new Response(text, {
+        status: res.status,
+        headers,
       })
     }
 
@@ -2612,6 +3082,7 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           ? Math.floor(revokedAtHeader)
           : Date.now()
       const text = await res.text()
+      const degradedNodes: string[] = []
       try {
         const parsed = JSON.parse(text) as {
           user?: Partial<PrimaryUserMeta>
@@ -2644,21 +3115,44 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         if (targetEmail) {
           clearMailboxCaches()
           if (isPasswordReset || isTwoFactorReset) {
-            await Promise.allSettled(
+            await Promise.all(
               activeNodes
                 .filter((n) => n.id !== primaryNode.id)
-                .map((sec) => {
+                .map(async (sec) => {
                   const secEmail = resolveAuthorizedActAsEmail(targetEmail, sec.id, identityMap)
-                  if (!secEmail) return Promise.resolve()
-                  return fetchNode({
-                    node: sec,
-                    method: "POST",
-                    path: "/api/internal/users/revoke-sessions",
-                    bodyBytes: encoder.encode(
-                      JSON.stringify({ email: secEmail, revokedAfterMs })
-                    ),
-                    identityMap,
-                  })
+                  if (!secEmail) return
+                  try {
+                    const secRes =
+                      isPasswordReset && syncPassword
+                        ? await fetchNode({
+                            node: sec,
+                            method: "POST",
+                            path: "/api/internal/users/sync-password",
+                            bodyBytes: encoder.encode(
+                              JSON.stringify({ email: secEmail, password: syncPassword })
+                            ),
+                            identityMap,
+                          })
+                        : await fetchNode({
+                            node: sec,
+                            method: "POST",
+                            path: "/api/internal/users/revoke-sessions",
+                            bodyBytes: encoder.encode(
+                              JSON.stringify({ email: secEmail, revokedAfterMs })
+                            ),
+                            identityMap,
+                          })
+                    if (!secRes.ok) {
+                      console.error(
+                        `[edge-gateway] admin user sync failed on node ${sec.id} status=${secRes.status}`
+                      )
+                      degradedNodes.push(sec.id)
+                    }
+                    await cancelBody(secRes)
+                  } catch (err) {
+                    console.error(`[edge-gateway] admin user sync failed on node ${sec.id}`, err)
+                    degradedNodes.push(sec.id)
+                  }
                 })
             )
           } else {
@@ -2706,20 +3200,26 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           await revokeAllUserSessions(env, preUser?.email || "", targetAdminUserId)
         }
       }
+      const headers: Record<string, string> = {
+        "Content-Type": resolveResponseContentType(res, text),
+        "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
+      }
+      if (degradedNodes.length > 0 && session.role === "admin") {
+        headers["X-Keaidang-Degraded-Nodes"] = degradedNodes.join(",")
+      }
       return new Response(text, {
         status: res.status,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "no-store",
-          ...SECURITY_HEADERS,
-        },
+        headers,
       })
     }
 
     return new Response(res.body, {
       status: res.status,
       headers: {
-        "Content-Type": res.headers.get("Content-Type") || "application/json; charset=utf-8",
+        "Content-Type":
+          res.headers.get("Content-Type") ||
+          (res.ok ? "application/json; charset=utf-8" : "text/plain; charset=utf-8"),
         "Cache-Control": "no-store",
         ...SECURITY_HEADERS,
       },
@@ -2891,7 +3391,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       return jsonResponse({ error: "primary node unavailable" }, primaryErrorStatus)
     }
     const headers: Record<string, string> = {}
-    if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    if (degraded.length > 0 && session.role === "admin") {
+      headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    }
     return jsonResponse(totals, 200, headers)
   }
 
@@ -3034,7 +3536,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       await updateDomainIndexKV(env, domainMap)
     }
     const headers: Record<string, string> = {}
-    if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    if (degraded.length > 0 && session.role === "admin") {
+      headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    }
     if (isAdminCursorPaged) {
       const pageLimit = 50
       entries.sort((a, b) => {
@@ -3115,6 +3619,11 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           }
           const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
           const prefixed = prefixIdsDeep(data.items || [], node.id, node.name, true)
+          if (node.mxHost) {
+            for (const item of prefixed) {
+              if (!item.nodeMxHost) item.nodeMxHost = node.mxHost
+            }
+          }
           if (prefixed.length > 0) nodesWithMailboxes.add(node.id)
           allItems.push(...prefixed)
         } catch {
@@ -3141,7 +3650,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       })
     }
     const headers: Record<string, string> = {}
-    if (degraded.length > 0) headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    if (degraded.length > 0 && session.role === "admin") {
+      headers["X-Keaidang-Degraded-Nodes"] = degraded.join(",")
+    }
     return jsonResponse({ items: allItems }, 200, headers)
   }
 
@@ -3288,7 +3799,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
           ? encodeMergedCursor({ __sendQueueOffset: String(nextOffset) })
           : ""
       const headers: Record<string, string> = {}
-      if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      if (degradedSet.size > 0 && session.role === "admin") {
+        headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      }
       return jsonResponse(
         { items: pageItems, ...(nextCursor ? { nextCursor } : {}) },
         200,
@@ -3435,7 +3948,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         }
       })
       const headers: Record<string, string> = {}
-      if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      if (degradedSet.size > 0 && session.role === "admin") {
+        headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      }
       return jsonResponse({ items: Array.from(folderMap.values()) }, 200, headers)
     }
 
@@ -3481,7 +3996,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
         }
       })
       const headers: Record<string, string> = {}
-      if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      if (degradedSet.size > 0 && session.role === "admin") {
+        headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+      }
       return jsonResponse({ items: labels }, 200, headers)
     }
 
@@ -3659,7 +4176,9 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
 
     const nextCursor = anyMore ? encodeMergedCursor(nextCursors) : ""
     const headers: Record<string, string> = {}
-    if (degradedSet.size > 0) headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+    if (degradedSet.size > 0 && session.role === "admin") {
+      headers["X-Keaidang-Degraded-Nodes"] = Array.from(degradedSet).join(",")
+    }
     return jsonResponse(
       {
         items: pageItems,
@@ -3703,11 +4222,28 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       if (method !== "GET" && method !== "HEAD") {
         const resolvedId = await resolveDefaultPrimaryMailboxId({
           primaryNode,
+          activeNodes,
           session,
           identityMap,
         })
-        if (resolvedId) forwardQuery.set(k, resolvedId)
-        else forwardQuery.delete(k)
+        if (resolvedId) {
+          const parsedResolved = parseCompositeId(resolvedId, knownNodeIds)
+          if (parsedResolved) {
+            if (
+              (pathMatch && parsedResolved.nodeId !== pathMatch.nodeId) ||
+              (queryNodeId && parsedResolved.nodeId !== queryNodeId)
+            ) {
+              return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
+            }
+            queryNodeId = parsedResolved.nodeId
+            if (!pathMatch) targetNode = nodeById.get(parsedResolved.nodeId) || primaryNode
+            forwardQuery.set(k, parsedResolved.rawId)
+          } else {
+            forwardQuery.set(k, resolvedId)
+          }
+        } else {
+          forwardQuery.delete(k)
+        }
       } else {
         forwardQuery.delete(k)
       }
@@ -3745,10 +4281,24 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
     ) {
       const resolvedId = await resolveDefaultPrimaryMailboxId({
         primaryNode,
+        activeNodes,
         session,
         identityMap,
       })
-      if (resolvedId) (parsedRaw as Record<string, unknown>).mailboxId = resolvedId
+      if (resolvedId) {
+        const parsedResolved = parseCompositeId(resolvedId, knownNodeIds)
+        if (parsedResolved) {
+          if (hasDirectedNode && parsedResolved.nodeId !== targetNode.id) {
+            return jsonResponse({ error: "cross-node resource reference is not allowed" }, 400)
+          }
+          if (!hasDirectedNode) {
+            targetNode = nodeById.get(parsedResolved.nodeId) || primaryNode
+          }
+          ;(parsedRaw as Record<string, unknown>).mailboxId = parsedResolved.rawId
+        } else {
+          ;(parsedRaw as Record<string, unknown>).mailboxId = resolvedId
+        }
+      }
     }
     const strippedRaw = stripIdsDeep(parsedRaw, knownNodeIds)
     const strippedObj =
@@ -3792,6 +4342,14 @@ export async function handleGatewayRequest(context: EdgeContext): Promise<Respon
       typeof strippedObj.toUserId === "string" &&
       strippedObj.toUserId
     ) {
+      const denied = await requireFreshUserSession({
+        primaryNode,
+        session,
+        identityMap,
+        clientIP,
+        requiredPermission: "mail.access",
+      })
+      if (denied) return denied
       const synced = await resolveSecondaryNodeUserId({
         primaryNode,
         targetNode,

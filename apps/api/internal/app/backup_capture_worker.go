@@ -20,30 +20,31 @@ func (a *App) backupCaptureCapability() (string, string) {
 }
 
 func (a *App) backupCaptureCapabilityFor(ctx context.Context) (string, string) {
-	driver := normalizeDatabaseConfig(a.cfg).DBDriver
+	cfg := a.config()
+	driver := normalizeDatabaseConfig(cfg).DBDriver
 	if driver != databaseDriverSQLite && driver != databaseDriverMySQL && driver != databaseDriverPostgres {
 		return "", "database_unsupported"
 	}
 	encryption, err := a.backupEncryptionConfiguration(ctx)
-	if err != nil || encryption.Mode != "password" || !validStoredBackupPassword(encryption.Password) || !passwordDescriptor(encryption.Recipient) || a.cfg.BackupWorkspace == "" || a.cfg.BackupArtifactDir == "" {
+	if err != nil || encryption.Mode != "password" || !validStoredBackupPassword(encryption.Password) || !passwordDescriptor(encryption.Recipient) || cfg.BackupWorkspace == "" || cfg.BackupArtifactDir == "" {
 		return "", "configuration_required"
 	}
 	if _, err := a.backupMasterKey(); err != nil {
 		return "", "configuration_required"
 	}
-	data, err := resolvedBackupDirectory(a.cfg.DataDir)
+	data, err := resolvedBackupDirectory(cfg.DataDir)
 	if err != nil {
 		return "", "workspace_unavailable"
 	}
-	mail, err := resolvedBackupDirectory(a.cfg.MaildirRoot)
+	mail, err := resolvedBackupDirectory(cfg.MaildirRoot)
 	if err != nil {
 		return "", "workspace_unavailable"
 	}
-	work, err := resolvedBackupDirectory(a.cfg.BackupWorkspace)
+	work, err := resolvedBackupDirectory(cfg.BackupWorkspace)
 	if err != nil {
 		return "", "workspace_unavailable"
 	}
-	objects, err := resolvedBackupDirectory(a.cfg.BackupArtifactDir)
+	objects, err := resolvedBackupDirectory(cfg.BackupArtifactDir)
 	if err != nil || backupPathWithin(data, work) || backupPathWithin(mail, work) || backupPathWithin(data, objects) || backupPathWithin(mail, objects) {
 		return "", "workspace_unavailable"
 	}
@@ -142,11 +143,12 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	if prepare == nil {
 		prepare = PrepareOnlineBackup
 	}
+	cfg := a.config()
 	opts := DefaultOnlineBackupOptions()
 	// Reserve transport/container overhead, with a second hard ciphertext cap.
 	// Long PAX paths can still exceed the cap; such output is safely rejected.
 	opts.MaxBytes = backupMaxBytes - (128 << 20)
-	prepared, err := prepare(ctx, a.cfg, a.cfg.BackupWorkspace, opts)
+	prepared, err := prepare(ctx, cfg, cfg.BackupWorkspace, opts)
 	if err != nil {
 		return job, "snapshot_failed"
 	}
@@ -155,7 +157,7 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	if err != nil {
 		return job, "capture_interrupted"
 	}
-	file, err := os.CreateTemp(a.cfg.BackupWorkspace, ".keaidang-encrypted-*")
+	file, err := os.CreateTemp(cfg.BackupWorkspace, ".keaidang-encrypted-*")
 	if err != nil {
 		return job, "encryption_failed"
 	}
@@ -164,7 +166,7 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	digest := sha256.New()
 	bounded := backupCipherWriter{dst: io.MultiWriter(file, digest), remaining: backupMaxBytes}
 	limits := backup.Limits{MaxBytes: opts.MaxBytes, MaxEntries: opts.MaxEntries}
-	driver := normalizeDatabaseConfig(a.cfg).DBDriver
+	driver := normalizeDatabaseConfig(cfg).DBDriver
 	if driver == databaseDriverSQLite {
 		_, err = backup.WriteOnlinePassword(ctx, prepared.Path, &bounded, encryption.Password, limits)
 	} else {
@@ -197,7 +199,7 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	if err != nil {
 		return job, "key_unavailable"
 	}
-	entry, err := catalog.Publish(ctx, a.cfg.BackupArtifactDir, file.Name(), hex.EncodeToString(digest.Sum(nil)), key, backupMaxBytes)
+	entry, err := catalog.Publish(ctx, cfg.BackupArtifactDir, file.Name(), hex.EncodeToString(digest.Sum(nil)), key, backupMaxBytes)
 	if err != nil {
 		return job, "artifact_publication_failed"
 	}

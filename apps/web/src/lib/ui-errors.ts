@@ -45,6 +45,8 @@ const knownErrors: Record<string, string> = {
   "failed to load remote messages": "无法读取远端邮件，请稍后重试",
   "failed to load remote message": "无法读取远端邮件，请稍后重试",
   "failed to update remote message": "无法更新远端邮件，请稍后重试",
+  "rate limit exceeded": "请求过于频繁，请稍后重试",
+  "mailbox does not belong to user": "该邮箱不属于当前账号",
 }
 
 /** Keep a safe source message in query state; translate only when rendering it. */

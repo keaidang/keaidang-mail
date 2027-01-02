@@ -168,6 +168,7 @@ export type Mailbox = {
   shareAllowsAttachments?: boolean
   nodeId?: string
   nodeName?: string
+  nodeMxHost?: string
 }
 export type ShareUser = { id: string; email: string; displayName: string }
 export type MailboxPushRequest = {
